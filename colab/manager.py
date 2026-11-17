@@ -72,7 +72,9 @@ class Supervisor:
         with (self.state_path.parent/'deploy.log').open('ab') as log:
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
                                        start_new_session=True)
-        deadline = time.monotonic() + 1800
+        now = time.monotonic()
+        deadline = now + 1800
+        heartbeat_at = now
         while process.poll() is None:
             cancel = read(self.power_path).get('desired') == 'off'
             if cancel or time.monotonic() > deadline:
@@ -83,6 +85,10 @@ class Supervisor:
                     process.wait(timeout=10)
                 if cancel: return False
                 raise RuntimeError('deployment timed out')
+            now = time.monotonic()
+            if now - heartbeat_at >= 10:
+                self.save()
+                heartbeat_at = now
             self.sleep(1)
         if process.returncode: raise RuntimeError('deployment failed')
         tunnel = read(ROOT/'output/colab/tunnel.json')

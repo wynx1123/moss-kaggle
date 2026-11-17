@@ -60,6 +60,36 @@ def set_intent(s, desired, request_id='request1'):
     s.power_path.write_text(json.dumps({'desired': desired, 'colab_request_id': request_id}))
 
 
+def test_long_model_deployment_keeps_panel_state_fresh(supervisor, monkeypatch, tmp_path):
+    s = supervisor
+    s.save(endpoint='owned', phase='deploying', detail='Downloading models')
+    clock = {'seconds': 1000.0}
+    process = SimpleNamespace(returncode=0, pid=123)
+    process.poll = lambda: None if clock['seconds'] < 1120 else 0
+    monkeypatch.setattr(manager.subprocess, 'Popen', lambda *args, **kwargs: process)
+    monkeypatch.setattr(manager.time, 'monotonic', lambda: clock['seconds'])
+    monkeypatch.setattr(manager.time, 'time', lambda: clock['seconds'])
+    monkeypatch.setattr(manager, 'ROOT', tmp_path)
+    monkeypatch.setenv('MOSS_COLAB_KAGGLE_CONFIG', str(tmp_path/'kaggle.json'))
+    monkeypatch.setenv('MOSS_COLAB_ACCESS_FILE', str(tmp_path/'access.json'))
+    tunnel = tmp_path/'output/colab/tunnel.json'
+    tunnel.parent.mkdir(parents=True)
+    tunnel.write_text(json.dumps({'url':'https://owned-runtime.example'}))
+    s.save()
+    controller = ColabControl(s.state_path, sys.executable, tmp_path, None)
+    monkeypatch.setattr(controller, 'ensure_worker', lambda: None)
+    observed = []
+    def advance(_):
+        clock['seconds'] += 5
+        observed.append(controller.snapshot()['phase'])
+        state = manager.read(s.state_path)
+        assert state['endpoint'] == 'owned' and state['detail'] == 'Downloading models'
+    s.sleep = advance
+    assert s.deployment()
+    assert len(observed) == 24 and set(observed) == {'deploying'}
+    assert manager.read(s.state_path)['phase'] == 'ready'
+
+
 def test_adopts_only_named_existing_session_and_reuses_kernel(supervisor):
     s = supervisor
     s.tick()
