@@ -1,18 +1,18 @@
 # 上传和分享自定义工作流
 
-每个用户都可以使用自己的底模、LoRA 和节点组合。工作流库保存在服务器，Kaggle 和 Colab 各自检查当前环境并执行。页面分别显示「已保存」与「GPU 已确认生效」；生效确认会比对实际工作流内容的 SHA256，避免同名流程被误认为已启用。
+每个用户都可以使用自己的底模、LoRA 和节点组合。工作流保存到服务器磁盘或独立 Cloudflare 部署的 D1，Kaggle 和 Colab 各自检查当前环境并执行。页面分别显示「已保存」与「GPU 已确认生效」；生效确认会比对实际工作流内容的 SHA256，避免同名流程被误认为已启用。
 
-[Kaggle 工作台](https://wynx1123.cc.cd/moss/) 与 [Colab 工作台](https://wynx1123.cc.cd/moss-colab/) 共用登录和画师串库，电源与工作流选择独立；切换入口不会关闭另一平台。相同 API 工作流可以导入两个平台，依赖需分别检查，下载发生在当前选中的 GPU。
+打开自己的控制台域名，通过顶部平台入口切换；默认 Kaggle 路径为 `/moss/`，Colab 为 `/moss-colab/`，自定义路径以部署输出为准。同一部署共用登录、画师串库和图库，电源与工作流选择独立，切换入口不会关闭另一平台。相同 API 工作流可以导入两个平台，依赖需分别检查，下载发生在当前选中的 GPU。服务器与 Cloudflare 是两种可自由选择的独立部署，数据不会自动跨部署同步。
 
 ## 页面操作
 
 1. 在 ComfyUI 设置中开启开发者选项，使用 **Export (API)** / **Save (API Format)** 导出 JSON。普通界面 JSON 里的 `nodes`、`links` 和自定义节点的 widget 参数无法可靠通用转换，上传时会给出重新导出的说明。
-2. 打开首页「工作流」，选择或拖入 JSON，填写保存名称，点击「保存并检查依赖」。机器关机时也能保存；此时模型显示「尚未确认」，不能启用。
+2. 打开首页「工作流」，选择或拖入 JSON，填写保存名称，点击「保存并检查依赖」。机器关机时也能保存；此时模型显示「尚未确认」。独立 Cloudflare 可以再点「检查并启用」保存下次开机的选择，页面显示「待恢复」；GPU 就绪并检查通过后才确认生效。
 3. 检查依赖列表。每个模型显示文件名、所在节点、模型目录和当前状态；缺失插件显示节点类型、作者仓库或 GitHub 搜索入口。
 4. 缺模型或节点时点击「自动补齐依赖」。项目已配置 MOSS 基础组件、六个常用 LoRA、Anime LoRA 和 RealESRGAN 来源，并识别 `easy cleanGpuUsed` 对应的 ComfyUI-Easy-Use 节点仓库。启用或恢复已选工作流时，也会尝试自动补齐有明确来源的依赖。
-5. 其他文件请在依赖卡片填写 **模型文件直链** 或 **HTTPS GitHub 节点仓库链接**。私有 / 需授权文件可在「下载访问权限」填写 Hugging Face、Civitai 或 GitHub 令牌。令牌单独保存在服务器权限为 600 的私有配置，不包含在工作流导出中。下载在当前 Kaggle/Colab GPU 中进行，支持模型续传和复用已存在文件；安装节点依赖后会等当前生图完成，在确认队列空闲时重启 ComfyUI。页面显示下载字节数、安装结果及重新检查报告；需要令牌、链接失效或缺少来源时明确提示用户。
+5. 其他文件请在依赖卡片填写 **模型文件直链** 或 **HTTPS GitHub 节点仓库链接**。私有或需授权文件可在「下载访问权限」填写 Hugging Face、Civitai 或 GitHub 令牌。服务器把令牌保存到权限为 600 的私有配置，独立 Cloudflare 部署加密保存到 KV；都不包含在工作流导出中。下载在当前 Kaggle/Colab GPU 中进行，支持模型续传和复用已存在文件；安装节点依赖后会等当前生图完成，在确认队列空闲时重启 ComfyUI。页面显示下载字节数、安装结果及重新检查报告；需要令牌、链接失效或缺少来源时提示用户。
 6. 如果实例里已有唯一同名文件，自动补齐会在工作流要求的目录建立符号链接复用，包含 Kaggle 只读 dataset 中的模型，无需重新下载。多个同名候选需要用户选择名称并点击「保存模型名称映射」。映射只修改选中节点的模型输入。
-7. 检查通过后点击「检查并启用」。启用前会重新校验；缺依赖、缺必需参数或非法下拉选项会阻止切换。检查其他工作流不会改变当前使用的流程。
+7. 在线时点击「检查并启用」会重新校验；缺依赖、缺必需参数或非法下拉选项会阻止切换。独立 Cloudflare 的工作流依赖模式需要先保存并离线选择流程，再开机自动下载；离线选择不等于 GPU 已确认生效。检查其他工作流不会改变当前使用的流程。
 
 可以在每个模型、缺失节点下填写下载来源并保存，再点列表中的「导出」分享。导出的工作流包包含模型名称映射和来源，其他用户可直接上传。
 
@@ -43,8 +43,8 @@
   },
   "sources": {
     "models": {
-      "loras/my_style/style.safetensors": "https://example.com/author/model-page",
-      "diffusion_models/my_base.safetensors": "https://example.com/author/base-page"
+      "loras/my_style/style.safetensors": "https://example.com/models/style.safetensors",
+      "diffusion_models/my_base.safetensors": "https://example.com/models/my_base.safetensors"
     },
     "nodes": {
       "MyCustomNode": "https://github.com/example/ComfyUI-CustomNodes"
@@ -73,13 +73,15 @@
 
 ## 持久化、重启和迁移
 
-默认库文件位于 `panel/workflow_data/library.json`，平铺部署则是 `workflow_data/library.json`；可通过 `MOSS_WORKFLOW_LIBRARY` 配置绝对路径。备份这个 JSON 即可备份已保存流程、来源及选中状态。写入采用临时文件和原子替换，读取失败时保留原文件并报告错误。
+服务器新向导默认把每个平台的库保存到 `server-data/<平台>/library.json`；旧手动部署默认为 `panel/workflow_data/library.json` 或平铺的 `workflow_data/library.json`，可通过 `MOSS_WORKFLOW_LIBRARY` 配置绝对路径。备份两套库 JSON 可保留已保存流程、来源及选中状态。下载令牌在相邻的私有 credentials JSON，需要另行保护和备份。
 
-Kaggle 或 Colab 新实例就绪后，管理服务器的面板会重新检查并恢复已选工作流；生成前也会确认恢复成功。Colab 本地观察面板只读取当前 GPU 的选择和 hash、保存工作流镜像，自动轮询不会切换服务器已选流程，避免两个面板互相覆盖。如果缺少所需模型，选中状态仍保留在服务器，有已知来源时会尝试下载；其他依赖会提示填写来源或令牌。恢复成功前生成接口返回明确错误，用户也可以切回内置流程。运行状态、依赖检查和实际生成统计分别包含工作流 hash；`/stats` 的 `last_workflow` 与 `last_workflow_hash` 记录最后一次真正生成的流程。
+独立 Cloudflare 部署把工作流库和两平台的选中状态保存到 D1，下载凭据加密保存到 KV。两个平台共用库列表，选中状态独立；备份应包含 D1、KV 和解密所需的 `MOSS_SECRET`。迁移单个流程时直接导出、导入 `moss-workflow/v1` JSON，令牌另行配置。
 
-Colab managed 模式以服务器保存的电源意图和工作流选择为权威，并控制运行时申请、部署及释放；observer 模式用于观察已有运行时，不提供 GPU 开关机或自动恢复工作流。同时打开本地观察面板时，工作流启用、依赖安装和电源操作统一使用服务器入口。
+Kaggle 或 Colab 新实例就绪后，控制台在生成前重新检查并恢复已选工作流。Colab 本地观察面板只读取当前 GPU 的选择和 hash、保存工作流镜像，自动轮询不会切换管理控制台的选择。如果缺少所需模型，持久选择仍保留，有已知来源时会尝试下载；其他依赖会提示填写来源或令牌。恢复成功前生成接口返回错误，用户也可以切回内置流程。运行状态与依赖检查包含工作流 hash；网关 `/stats` 的 `last_workflow` 与 `last_workflow_hash` 记录最后一次真正生成的流程，独立 Worker 不透传该管理接口。
 
-服务器管理的 Colab 图片在首次成功读取后保存到 `MOSS_IMAGE_CACHE`，建议使用持久目录 `/home/ubuntu/moss/image-cache`。已缓存 PNG 可在 GPU 关机后继续通过认证图片接口下载，尚未读入缓存的图仍依赖原运行时。图片目录不属于工作流 JSON 备份；需要保留作品时单独备份该目录。
+Colab managed 模式由服务器或独立 Worker 保存电源意图与工作流选择，并控制运行时申请、部署及释放；observer 模式用于观察已有运行时，不提供 GPU 开关机或自动恢复工作流。同时打开本地观察面板时，工作流启用、依赖安装和电源操作统一使用管理控制台入口。
+
+服务器图片保存到 `MOSS_IMAGE_CACHE`，新向导默认为 `server-data/<平台>/images`；独立 Worker 在标记生成完成前把 PNG 保存到 R2。已保存图片在 GPU 关机后仍可通过认证图片接口下载，服务器尚未读入缓存的图片仍依赖原运行时。作品不包含在工作流 JSON 备份中，需要单独备份缓存或 R2；图库元数据还需备份 SQLite 或 D1。
 
 首次升级时，如果 VPS 尚未建立工作流库，面板会尝试从在线网关导入已保存流程。这个迁移需要网关支持新的 `/workflow/export/{name}`；旧网关请先更新 notebook 或重新上传原始 JSON。模型文件、插件、生成图片不包含在工作流备份中。
 
@@ -107,10 +109,10 @@ Colab managed 模式以服务器保存的电源意图和工作流选择为权威
 | POST | `/api/workflows/install` | `{name, credentials?:{huggingface?,civitai?,github?}}`，启动后台依赖安装 |
 | GET | `/api/workflows/install` | 安装状态、逐文件进度、错误和安装后的检查报告 |
 | GET | `/api/workflows/export/{name}` | 导出可再次上传的工作流包 |
-| DELETE | `/api/workflows/{name}` | 从 VPS 库删除；删除当前流程时切回内置 |
+| DELETE | `/api/workflows/{name}` | 从持久库删除，并清除对应选中状态 |
 
-旧 `/api/up/workflow...` 路径会转到工作流库；其上传行为也变为只保存，请再调用 `/use` 启用。
+旧服务器 `/api/up/workflow...` 路径会转到工作流库；其上传行为也变为只保存，请再调用 `/use` 启用。独立 Worker 使用表中的接口，不提供旧透传别名。
 
-网关直连接口需要 `MOSS_GATEWAY_KEY` 的 Bearer 认证。`POST /workflow` 的 `use` 默认 true，此时先检查再保存并启用；`use:false` 可仅保存。支持按名称 `POST /workflow/check` 以及 `GET /workflow/export/{name}`。网关自身保存到 Kaggle 临时目录；VPS 库才负责跨实例持久化。
+网关直连接口需要管理网关的 Bearer 认证。`POST /workflow` 的 `use` 默认 true，此时先检查再保存并启用；`use:false` 可仅保存。支持按名称 `POST /workflow/check` 以及 `GET /workflow/export/{name}`。网关自身保存到 GPU 临时目录，服务器库或 Cloudflare D1 才负责跨实例持久化。
 
 检查报告保留旧 `missing_nodes` / `missing_models` 字段，并新增 `verified`、`dependencies`、`node_dependencies`、`invalid_inputs`、`unverified_models`、`warnings`。`ok:false` 既可能是缺依赖，也可能是无法确认当前环境，请结合 `verified` 和详细报告判断。

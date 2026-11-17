@@ -1,5 +1,6 @@
 // Keep test helpers out of the deployed module's named Worker entrypoints.
-import worker from './worker.js';
+import worker from './standalone/router.js';
+export { MossRuntime } from './standalone/runtime.js';
 
 export default {
   async fetch(request, env, ctx) {

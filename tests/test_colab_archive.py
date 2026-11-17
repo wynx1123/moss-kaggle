@@ -35,6 +35,9 @@ def test_build_archive_handles_staged_moves_and_excludes_runtime_data(tmp_path, 
     private = [".panel.env", "kaggle.json", "colab/.env", "colab/__pycache__/secret.pyc",
                "colab/output/secrets.txt", "cloudflare/.dev.vars", "cloudflare/node_modules/private.js",
                "output/result.png", "panel/workflow_data/private.json",
+               "cloudflare/.deploy.secrets.json", "cloudflare/wrangler.deploy.jsonc", "cloudflare/wrangler.local.jsonc",
+               ".colab-panel.env", "colab/colab-private/oauth-adc.json", "kaggle-private/session.json", "server-data/gallery.sqlite",
+               "colab/.kaggle/credentials.txt", "cloudflare/runtime-source.tar.gz", "cloudflare/runtime-source-manifest.json",
                "dataset/moss-models/loras/style.safetensors", "colab/model.safetensors"]
     for name in private:
         write(tmp_path, name, "private")
@@ -63,3 +66,19 @@ def test_build_archive_rebuilds_old_fallback_manifest_with_or_without_migration(
     assert archive_contents(tmp_path) == expected
     # The newly emitted fallback list can rebuild the same archive again.
     assert archive_contents(tmp_path) == expected
+
+
+def test_no_git_archive_filters_private_paths_even_when_old_manifest_lists_them(tmp_path, monkeypatch):
+    private = ["cloudflare/.deploy.secrets.json", "cloudflare/wrangler.deploy.jsonc", "cloudflare/wrangler.local.jsonc",
+               ".colab-panel.env", "colab-private/oauth-adc.json", "kaggle-private/session.json", "server-data/images/photo.png",
+               "COLAB-PRIVATE/key.json", "cloudflare/.DEPLOY.SECRETS.JSON"]
+    safe = ["colab/model-manifest.json", "cloudflare/scripts/setup.mjs", "scripts/setup_server.py", "cloudflare/.dev.vars.example"]
+    for filename in private + safe:
+        write(tmp_path, filename, "[]" if filename == "colab/model-manifest.json" else "source")
+    write(tmp_path, "colab/source-files.json", json.dumps(private + safe))
+
+    def unavailable(*args, **kwargs):
+        raise subprocess.CalledProcessError(128, "git")
+
+    monkeypatch.setattr(build_bundle.subprocess, "check_output", unavailable)
+    assert archive_contents(tmp_path) == set(safe) | {"colab/source-files.json"}

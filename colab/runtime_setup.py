@@ -5,6 +5,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -50,7 +51,10 @@ def weights():
     if marker.exists():
         report(models='ready', cached=True)
         return
-    url = 'https://www.kaggle.com/api/v1/datasets/download/parklijie/moss-image-6lora-8step-dmd-models'
+    dataset = os.environ.get('MOSS_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', dataset):
+        raise RuntimeError('Invalid model dataset name')
+    url = 'https://www.kaggle.com/api/v1/datasets/download/' + dataset
     partial = archive.with_suffix('.zip.part')
     if not archive.exists():
         headers = {}

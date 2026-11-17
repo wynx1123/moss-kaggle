@@ -14,7 +14,7 @@ export async function localConfig({ vars, build = true } = {}) {
     ...(production.assets ? { assets: { ...production.assets, directory: path.resolve(root, production.assets.directory) } } : {}),
     routes: [], workers_dev: false, preview_urls: false,
     dev: { ip: '127.0.0.1', port: 8787, local_protocol: 'http' },
-    vars: vars ?? { MOSS_BACKEND_URL: 'http://127.0.0.1:25678', MOSS_PUBLIC_BASE_PATH: '/moss', MOSS_SHARED_SESSION: 'false' },
+    vars: vars ?? production.vars,
   };
   delete config.env;
   if (build && production.build) config.build = { ...production.build, cwd: root };

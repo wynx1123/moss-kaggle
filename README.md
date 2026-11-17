@@ -1,115 +1,104 @@
 # MOSS Studio
 
-一个同时支持 **Kaggle 和 Colab** 的 MOSS-Image 生图工作台。写提示词、切换画师串、导入工作流、管理 GPU，再把作品保存在图库中；手机和电脑使用同一套界面。
+支持 **Kaggle 和 Colab** 的 MOSS-Image 生图工作台：输入提示词、自由更换画师串、导入工作流、管理 GPU，并把图片与参数保存在图库。两个平台可以只用一个，也可以同时使用；各自的 GPU、开关机状态和工作流选择互不影响。
 
-Cloudflare Workers 提供网页和 API 入口，常驻 Python 控制台负责 GPU 管理与持久数据，ComfyUI 在 Kaggle / Colab GPU 上生成图片。
+## 选择部署方式
 
-## 使用入口
-
-| 入口 | Kaggle | Colab |
+| 方式 | 需要准备 | 配置与图片保存在哪里 |
 |---|---|---|
-| Cloudflare 工作台 | [打开](https://moss.wynx1123y.cc.cd/moss/) | [打开](https://moss.wynx1123y.cc.cd/moss-colab/) |
-| 服务器工作台 | [打开](https://wynx1123.cc.cd/moss/) | [打开](https://wynx1123.cc.cd/moss-colab/) |
-| Cloudflare OpenAI Base URL | `https://moss.wynx1123y.cc.cd/moss/v1` | `https://moss.wynx1123y.cc.cd/moss-colab/v1` |
-| Cloudflare NovelAI Base URL | `https://moss.wynx1123y.cc.cd/moss` | `https://moss.wynx1123y.cc.cd/moss-colab` |
+| **独立 Cloudflare** | Cloudflare 账号、Node.js 22+、自己的 GPU 平台凭据 | 图片在 R2，图库与工作流在 D1，小配置与加密凭据在 KV；Durable Objects 管理 GPU 和任务 |
+| **自己的服务器** | Linux / macOS / Windows、Python、自己的 GPU 平台凭据 | 服务器私有目录、SQLite 和图片缓存；不需要 Cloudflare 账号 |
 
-Cloudflare 配置见 [Cloudflare 部署说明](cloudflare/README.md)。服务器地址同样支持 `/v1` 和 `/ai/generate-image`。登录使用控制台密码；第三方客户端使用 `MOSS_API_KEY`。
+两种方式都直接管理 Kaggle / Colab。选择 Cloudflare 时不需要另租 VPS 或运行 Python 控制台；选择服务器时不需要安装 Worker、D1、KV 或 R2。ComfyUI 和模型运行在 GPU 平台上，网页与图库保存在所选部署环境。
 
-## 可以做什么
+## 部署到 Cloudflare
 
-| 功能 | 说明 |
-|---|---|
-| 生图 | 正负提示词、尺寸、步数、种子、连续生成、放大和实时采样进度；生成按钮固定在提示词下方 |
-| 双 GPU | Kaggle / Colab 同时配置，独立开关机、工作流和运行状态；切换页面不会关闭另一台 |
-| 自动开关机 | 点击生成时先开机、空闲关机、启动等待和运行时限；关机等待平台确认 |
-| 工作流 | 导入、保存、启用、导出、删除、模型映射及实际内容 hash 验证 |
-| 补齐依赖 | 自动安装已识别节点和模型；支持自定义下载地址与私有平台访问令牌 |
-| 画师串 | TXT / JSON / 粘贴导入，编辑、选择、停用、导出，保留权重并避免复用时重复追加 |
-| 图库 | 跨平台浏览、搜索、收藏、看大图、左右切换、下载及复用参数 |
-| 删除作品 | 单张或勾选批量删除，保存删除标记，防止旧缓存重新加入 |
-| API | OpenAI 图片接口、NovelAI JSON / ZIP / SSE；网页流式请求断线后不会自动重复提交 |
-| Cloudflare | 自动同步全部工作台资源、登录和管理页，提供双平台入口与连接状态页 |
-
-新作品的图片和提示词、尺寸、步数、种子、工作流等参数保存在服务器，GPU 关机后仍可浏览。旧缓存若没有提示词，会显示参数未知。收藏、预设和自定义壁纸等浏览器设置保存在当前域名；服务器图库、画师库和工作流可从两个入口继续使用。
-
-## 日常使用
-
-1. 登录，选择 Kaggle 或 Colab。已开启自动启动时可以直接点击生成。
-2. 填写提示词，选择或导入画师串；在工作流卡片确认流程已保存、依赖完整、GPU hash 已验证。
-3. 点击提示词下方的生成按钮。首次请求需要加载模型，后续请求可复用缓存。
-4. 在作品集中查看图片与参数。勾选作品后点击“删除所选”，或在缩略图 / 大图中单张删除。
-
-“清空记录”只清当前浏览器历史；作品删除会移除服务器图库记录和缓存图片。旧外链 / data 图片只删除当前浏览器记录。
-
-## 部署
-
-### Cloudflare 面板
-
-需要 Node.js 22+、Cloudflare 账户和可访问的 Python 后端。
-
-```powershell
-npm --prefix cloudflare ci
-npm --prefix cloudflare run check
+```bash
 cd cloudflare
-npx wrangler whoami
-# 尚未登录时：npx wrangler login
+npm ci
+npm run setup
+```
+
+向导会处理 Cloudflare 登录，询问项目名、可选域名和工作台密码，并部署 Worker、D1、KV、R2、GPU 管理与运行时源码。默认可用 `workers.dev` 地址，不必购买域名。Cloudflare 账号需要先启用 R2；若首次部署提示启用，完成后重跑同一个命令。
+
+打开部署结果中的地址，登录后进入 **“配置引擎”**：导入 Google Colab 可刷新凭据 JSON、`kaggle.json`，或同时导入两者。填写自己的 Kaggle 项目名，选择模型数据集或“只下载当前工作流的依赖”，保存后即可返回工作台开机。
+
+更新源码后，在 `cloudflare/` 运行一个命令：
+
+```bash
 npm run deploy
 ```
 
-生产配置在 [cloudflare/wrangler.jsonc](cloudflare/wrangler.jsonc)，同时设置 Kaggle 和 Colab 后端。每次构建自动读取 `panel/`，无需维护另一份工作台。完整配置、登录模式、本地运行和验证方式见 [Cloudflare 指南](cloudflare/README.md)。
+更新复用已有部署配置、密钥和存储，不需要重新导入凭据。完整步骤、凭据导出、数据保存、开发与限制见 [Cloudflare 部署指南](cloudflare/README.md)。
 
-### Python 控制台与 GPU
+## 部署到自己的服务器
 
-- [服务器部署指南](docs/DEPLOYMENT.md)：常驻后端、独立状态、持久图库及更新步骤。
-- [Colab 指南](colab/README.md)：本地 CLI、复用已有运行时与服务器自动管理模式。
-- [Kaggle 模型数据集](docs/DATASET.md)：模型布局、来源及数据集准备。
-- [工作流指南](docs/WORKFLOWS.md)：导入格式、校验、依赖安装、模型映射及 API。
+Kaggle 模式需要 Python 3.10+；包含 Colab 时需要 Python 3.12+。从项目目录运行：
 
-凭据与权重单独配置，不进入源码归档。先部署后端，再让 Cloudflare 指向后端的 HTTPS 控制台地址。
-
-## 项目结构
-
-```text
-moss-kaggle/
-├── panel/               网页、登录、管理和持久数据接口
-├── cloudflare/          Worker、资源同步脚本与边缘入口测试
-├── colab/               Colab CLI 部署、模型校验与运行时管理
-├── batch/               Kaggle notebook 与元数据
-├── docs/                API、部署、工作流、模型和提示词说明
-│   └── archive/         历史交接与审查资料
-├── scripts/             模型下载、取消 kernel 等命令
-│   └── legacy/          保留的早期探测脚本
-├── tests/               Python / JavaScript 与真实 HTTP 测试
-├── examples/            示例图片、请求及旧诊断结果
-├── build_batch.py       重建 Kaggle notebook
-├── moss_api.py          ComfyUI 图片网关
-├── moss_*.py            安全、进度、电源及模型缓存支持
-└── workflow_*.py        工作流解析与依赖安装
+```bash
+python scripts/setup_server.py
+python scripts/run_server.py
 ```
 
-本地凭据、GPU 权重、缓存图片、验证输出、`node_modules` 和 Cloudflare 构建产物已排除提交。
+向导让你选择 Kaggle / Colab / 两者，输入凭据文件路径和隐藏的登录密码，再安装独立虚拟环境。前台入口使用一个端口，默认 `http://127.0.0.1:8765`：Kaggle 为 `/moss/`，Colab 为 `/moss-colab/`。Linux 可选当前用户的 systemd 后台服务。
 
-## 接口与开发
+Kaggle 自动开机需要可从 GPU 访问的服务器公网地址。默认九模型由 Kaggle 数据集提供，因此服务器 Colab 模式也需可读取该数据集的 `kaggle.json`。重跑向导会更新依赖和启动 notebook，同时保留已有密码、密钥、电源意图、工作流和图库。详细参数、公网转发与备份见 [服务器部署指南](docs/DEPLOYMENT.md)。
 
-标准图片接口为 `POST /v1/images/generations`；NovelAI 兼容接口为 `POST /ai/generate-image`。访问 CF 或服务器时均使用 `Authorization: Bearer <MOSS_API_KEY>`。`response_format=url` 返回鉴权图片地址，下载时也应携带 API key；管理工作流、画师和图库使用登录会话。
+## 工作台功能
 
-完整字段、错误码、SSE 和兼容范围见 [API 说明](docs/API_COMPATIBILITY.md)，提示词资源见 [提示词库说明](docs/PROMPT_LIBRARY.md)。
+| 功能 | 说明 |
+|---|---|
+| 生图 | 正负提示词、尺寸、步数、种子、连续生成、放大及真实采样进度；生成按钮位于提示词下方 |
+| 双平台 | 独立开关机、工作流选择、运行状态和任务；切换页面不会关闭另一台 GPU |
+| 自动开关机 | 按配置自动启动、空闲关机、启动超时和运行时限；释放经平台确认才显示关机 |
+| 工作流 | 导入、保存、检查、启用、导出和模型映射；分别显示“已保存”和 GPU 实际 hash 验证结果 |
+| 依赖下载 | 已知模型和节点自动拉取；支持自定义直链、GitHub 节点仓库及 Hugging Face / Civitai / GitHub 令牌 |
+| 画师串 | TXT / JSON / 粘贴导入，自由编辑、选择、停用和导出，保留权重，复用参数时避免重复追加 |
+| 图库 | 跨平台浏览、搜索、收藏、放大、下载、复用参数和单张 / 批量删除 |
+| API | OpenAI 图片接口和 NovelAI 兼容 JSON / ZIP / SSE；支持客户端 API key |
 
-```powershell
+机器离线也可以保存工作流；依赖完整、GPU 接受实际内容并确认 SHA256 后才显示生效。缺失模型优先复用当前机器已有文件，再按保存的来源下载；授权文件可在管理页填写访问令牌。详见 [工作流指南](docs/WORKFLOWS.md)。
+
+新作品保存图片及提示词、尺寸、步数、种子、工作流等参数；成功缓存后，GPU 关机仍可浏览。删除作品会保存删除标记，迟到的旧缓存不会把它重新加入图库。“清空记录”只清当前浏览器历史。
+
+## 凭据与 API
+
+Colab 自动管理需要 Google `authorized_user` JSON，包含 `client_id`、`client_secret` 和 `refresh_token`。已有本地 Colab CLI 登录时可导出：
+
+```bash
+python scripts/authorize_colab.py --output output/colab-credentials.json
+```
+
+需要先安装 `google-colab-cli==0.8.0`；工具可复用本地登录或打开 Google 授权页，不申请 GPU。Kaggle 使用设置页创建的 Legacy API Key 文件 `kaggle.json`，账号需要满足平台 GPU 验证和数据集权限要求。
+
+网页使用控制台密码登录；第三方客户端使用 `Authorization: Bearer <MOSS_API_KEY>`。Kaggle 的 OpenAI Base URL 为 `https://你的地址/moss/v1`，Colab 为 `https://你的地址/moss-colab/v1`；NovelAI Base URL 使用对应平台路径。返回的鉴权图片地址下载时也携带 API key，管理接口使用登录会话。完整字段见 [API 兼容说明](docs/API_COMPATIBILITY.md)。
+
+## 运行边界
+
+Kaggle / Colab 可能排队、额度不足、拒绝分配或提前结束运行时。模型下载、校验和冷加载需要时间；原六 LoRA、T4、512×512、8 步的历史热请求约 14–20 秒，冷请求约 94 秒，开机与下载另计。
+
+每个平台的单实例串行执行任务。关闭网页或网络断开不会自动重新提交；先查看状态与图库，再决定是否提交新任务。停止请求不等于已释放 GPU，网页会等待平台核实。独立 Cloudflare 的流式接口每次生成一张，单张 PNG 保存上限 32 MB；平台 API 与 Cloudflare 服务额度仍然适用。
+
+两种部署的数据各自独立，不自动共享数据库或图片；迁移时明确导出需要保留的数据。浏览器历史、预设和自定义壁纸还受当前域名与浏览器存储影响。
+
+## 开发与文档
+
+```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
 node --test tests/progress.test.js tests/artists.test.js
+npm --prefix cloudflare ci
 npm --prefix cloudflare run check
-python build_batch.py
-python colab/build_bundle.py
 ```
 
-大部分测试使用模拟 GPU 和真实本地 HTTP 服务，不需要消耗 Kaggle / Colab 额度；线上生图与开关机另行验证。
+自动测试使用本地 HTTP 服务、workerd / Miniflare 持久存储及模拟 GPU 边界，不需要申请 GPU。真实生图与平台开关机单独验证。
 
-## 性能与运行边界
+- [服务器部署](docs/DEPLOYMENT.md)
+- [独立 Cloudflare 部署](cloudflare/README.md)
+- [Colab CLI 与已有运行时](colab/README.md)
+- [模型数据集](docs/DATASET.md)
+- [工作流与依赖](docs/WORKFLOWS.md)
+- [提示词资源](docs/PROMPT_LIBRARY.md)
+- [第三方声明](docs/THIRD_PARTY_NOTICES.md)
 
-2026-11-17，Colab T4、原六 LoRA 工作流、512×512、8 步：服务器首次请求约 **94 秒**，模型热缓存时实测约 **14–20 秒**。开机、下载约 17 GB 模型、校验和部署另计；其他尺寸与工作流耗时会不同。
-
-GPU 平台仍可能排队、额度不足或提前结束运行时。网页显示实际状态；无法核实时不会把停止请求当成已关机。单实例串行执行，断线后先检查任务与图库再决定是否提交新任务。
-
-第三方模型、节点与资源说明见 [第三方声明](docs/THIRD_PARTY_NOTICES.md)。
+源码主要位于 `panel/`、`cloudflare/`、`colab/` 与根目录运行时模块；安装和授权工具在 `scripts/`。本地私有配置、凭据、权重、生成图片、`server-data/`、`output/` 和构建产物不进入源码提交与 GPU 源码归档。

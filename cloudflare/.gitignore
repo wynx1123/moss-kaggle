@@ -7,3 +7,7 @@ wrangler.local.jsonc
 !.dev.vars.example
 .env
 test-results/
+wrangler.deploy.jsonc
+.deploy.secrets.json
+runtime-source.tar.gz
+runtime-source-manifest.json

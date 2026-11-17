@@ -43,13 +43,15 @@ def source_path(root, relative):
     if migrated and (root / migrated).is_file():
         relative = migrated
     name = PurePosixPath(relative)
-    excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output",
+    excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output", ".kaggle",
                 "node_modules", "dist", ".wrangler", "test-results", "_klog", ".wfout",
-                ".playwright-mcp", "workflow_data"}
-    if excluded.intersection(name.parts) or relative.startswith("dataset/moss-models/"):
+                ".playwright-mcp", "workflow_data", "server-data", "colab-private", "kaggle-private"}
+    if excluded.intersection(part.lower() for part in name.parts) or relative.lower().startswith("dataset/moss-models/"):
         return None
-    filename = name.name
-    if (filename in {"kaggle.json", ".secret", ".panel.env", ".env", ".dev.vars"}
+    filename = name.name.lower()
+    if (filename in {"kaggle.json", ".secret", ".panel.env", ".colab-panel.env", ".env", ".dev.vars",
+                     ".deploy.secrets.json", "wrangler.deploy.jsonc", "wrangler.local.jsonc",
+                     "runtime-source.tar.gz", "runtime-source-manifest.json"}
             or filename.startswith(".env.") and filename != ".env.example"
             or filename.startswith(".dev.vars.") and filename != ".dev.vars.example"
             or name.suffix.lower() in {".pyc", ".pem", ".key", ".safetensors", ".ckpt", ".pt", ".pth"}):

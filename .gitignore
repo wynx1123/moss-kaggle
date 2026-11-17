@@ -21,3 +21,4 @@ kaggle.json
 *.key
 .venv/
 venv/
+server-data/

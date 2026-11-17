@@ -73,8 +73,8 @@
   .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#22182a;border:1px solid #4a2b52;
     color:#ffd9f2;padding:10px 14px;border-radius:12px;font-size:13px;max-width:88vw;display:none;z-index:99}
 </style>
-<link rel="stylesheet" href="studio.css?v=2.6.3" />
-<script src="studio.js?v=2.6.3"></script>
+<link rel="stylesheet" href="studio.css?v=3.0.0" />
+<script src="studio.js?v=3.0.0"></script>
 </head>
 <body class="admin-page">
 
@@ -112,7 +112,7 @@
     <button id="wfCheckAll" class="btn-primary">校验当前</button>
     <button id="wfOff">切回内置</button>
   </div>
-  <div class="hint">工作流保存在 VPS；「校验」不会切换当前流程，检查通过才能启用。下载来源、名称映射及导出分享可在首页「工作流」卡片管理。</div>
+  <div class="hint">工作流保存在当前部署的存储中；「校验」不会切换当前流程，检查通过才能启用。下载来源、名称映射及导出分享可在首页「工作流」卡片管理。</div>
 </div>
 
 <!-- 运行信息 -->
@@ -222,7 +222,7 @@ async function readStatus() {
     pill.textContent = p[0];
     pill.className = p[1];
     $("#stPhase").textContent = s.phase || "—";
-    $("#stKernel").textContent = s.kaggle || "—";
+    $("#stKernel").textContent = s.kernel || s.kaggle || "—";
     $("#stPlatformLabel").textContent = s.runtime_provider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
     $("#stUrl").textContent = s.url || "—";
     $("#stElapsed").textContent = s.phase === "off" ? "—" : fmtDur(s.elapsed);
@@ -482,7 +482,7 @@ loadInfo();
 setInterval(refreshStatus, 3000);
 setInterval(function () { if (!document.hidden) loadInfo(); }, 10000);
 </script>
-<script src="power_controls.js?v=2.6.3"></script>
-<script src="runtime_switch.js?v=2.6.3"></script>
+<script src="power_controls.js?v=3.0.0"></script>
+<script src="runtime_switch.js?v=3.0.0"></script>
 </body>
 </html>

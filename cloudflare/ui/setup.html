@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <base href="__BASE__/">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>配置创作引擎 · MOSS Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="studio.js"></script>
+  <link rel="stylesheet" href="setup.css">
+  <script defer src="setup.js"></script>
+</head>
+<body class="moss-setup">
+  <header class="setup-header"><a href="./" class="setup-brand">m<span>MOSS STUDIO</span></a><nav aria-label="面板导航"><a href="./">工作台</a><a href="admin">引擎管理</a><a href="cloudflare">连接状态</a><a href="logout">退出</a></nav></header>
+  <main>
+    <div class="setup-heading"><span class="setup-caption">你的创作空间 / 首次配置</span><h1>选择你要用的 GPU。</h1><p>Colab 和 Kaggle 可以只配置一个，也可以同时使用。配置一次，之后在工作台直接开机和生成。</p></div>
+    <div class="setup-storage" id="storageState" role="status">正在检查图片与设置存储…</div>
+    <form id="setupForm">
+      <div class="setup-providers">
+        <section class="setup-card" aria-labelledby="colabTitle"><div class="setup-card-heading"><h2 id="colabTitle">Colab</h2><span id="colabState" class="setup-state">读取中</span></div><p>使用你的 Google 账户申请运行时，支持自动开关机。</p><label class="setup-file">导入 Colab 凭据 JSON<input id="colabFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="colabFileStatus" role="status">尚未选择文件</p><details><summary>如何获取凭据？</summary><p>在本地安装 <code>google-colab-cli</code>，运行项目的授权导出工具。它会复用已有登录，未登录时打开 Google 授权页。</p><code class="setup-command">python scripts/authorize_colab.py</code><p>导入导出的 <code>colab-credentials.json</code>。自动管理需要可刷新的账户凭据，临时访问令牌和服务账户不能使用。</p></details></section>
+        <section class="setup-card" aria-labelledby="kaggleTitle"><div class="setup-card-heading"><h2 id="kaggleTitle">Kaggle</h2><span id="kaggleState" class="setup-state">读取中</span></div><p>使用你的 Kaggle GPU 额度；也用于读取你授权访问的模型数据集。</p><label class="setup-file">导入 kaggle.json<input id="kaggleFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="kaggleFileStatus" role="status">尚未选择文件</p><label class="setup-field">用于运行的项目名<input id="kaggleKernel" placeholder="用户名/moss-cloudflare" autocomplete="off"></label><details><summary>如何获取凭据？</summary><p>打开 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a>，在 API 中创建 Legacy API Key，下载 <code>kaggle.json</code>。先在 Kaggle 完成手机验证并确认可用 GPU 额度。</p><p>项目名默认使用“你的用户名/moss-cloudflare”。请给此部署独立的名字，避免覆盖其他运行中的项目。</p></details></section>
+      </div>
+      <section class="setup-models"><div><h2>模型来源</h2><p>内置流程需要授权访问模型数据集，也可填写自己的“用户名/数据集名”。使用自定义工作流时，可选择只下载流程需要的模型。模型在 GPU 上运行，图片保存在 Cloudflare。</p></div><div><label class="setup-field">Kaggle 模型数据集<input id="modelDataset" placeholder="用户名/数据集名" autocomplete="off"></label><label class="setup-field"><input id="workflowModels" type="checkbox"> 只下载当前工作流的依赖</label></div></section>
+      <div class="setup-save"><button type="submit" id="saveSetup">保存配置</button><a href="./">返回工作台 ↗</a><span id="setupMessage" role="status" aria-live="polite"></span></div>
+      <p class="setup-note">凭据加密保存，页面只显示配置状态。重新导入可更新凭据；本页保存不会自动申请 GPU。</p>
+    </form>
+  </main>
+</body>
+</html>

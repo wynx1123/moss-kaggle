@@ -1,32 +1,34 @@
 # API 兼容范围与链路验证
 
-控制台 2.3.0 支持稳定 VPS 地址转发 OpenAI Images 和 NovelAI 生图协议。所有生成仍由当前 MOSS 模型或用户启用的 ComfyUI 工作流执行。这里提供的是生图协议适配，`model` 字段不会下载或切换到 OpenAI/NovelAI 的模型。
+项目提供两种独立部署：Python 服务器控制台与 Cloudflare Workers 控制台，都支持 OpenAI Images 和 NovelAI 生图协议，并可分别控制 Kaggle 与 Colab。部署入口见 [服务器指南](DEPLOYMENT.md) 和 [Cloudflare 指南](../cloudflare/README.md)。所有生成由当前 MOSS 模型或用户启用的 ComfyUI 工作流执行；`model` 字段不会下载或切换到 OpenAI/NovelAI 的模型。
 
 ## 地址与鉴权
 
 | 连接方式 | Base URL 示例 | Bearer 密钥 |
 |---|---|---|
-| OpenAI 客户端访问 VPS | `https://example.com/moss/v1` | VPS 的 `MOSS_API_KEY` |
-| NovelAI 协议客户端访问 VPS | `https://example.com/moss` | VPS 的 `MOSS_API_KEY` |
+| OpenAI 客户端访问服务器或独立 Worker | `https://example.com/moss/v1` | 控制台的 `MOSS_API_KEY` |
+| NovelAI 协议客户端访问服务器或独立 Worker | `https://example.com/moss` | 控制台的 `MOSS_API_KEY` |
 | OpenAI 客户端直连网关 | `https://xxx.trycloudflare.com/v1` | Kaggle 的 `MOSS_GATEWAY_KEY` |
 | NovelAI 协议客户端直连网关 | `https://xxx.trycloudflare.com` | Kaggle 的 `MOSS_GATEWAY_KEY` |
 
-网关进程接收的环境变量名是 `MOSS_API_KEY`；notebook 从 Kaggle Secret `MOSS_GATEWAY_KEY` 读取后传给它。控制台使用自己的网关密钥转发，不把客户端的密钥透传给 Kaggle。VPS 未设置 `MOSS_API_KEY` 时关闭客户端 Bearer 通道，已登录网页仍可使用。
+把示例域名改成自己的地址；Colab 默认路径为 `/moss-colab`，自定义路径以安装向导输出为准。客户端密钥使用控制台的 `MOSS_API_KEY`，网关进程接收的环境变量也叫 `MOSS_API_KEY`，但网关的值属于独立管理凭据。控制台不会把客户端密钥透传给 GPU。服务器未设置客户端密钥时关闭 Bearer 通道，已登录网页仍可使用；Cloudflare 安装脚本会生成客户端密钥并保存在本机私有 secrets JSON。
 
-nginx 配置应剥掉 `/moss/` 前缀后再转给控制台，`MOSS_BASE_PATH=/moss` 用于页面和登录跳转。标准生图返回的图片 URL 指向当前隧道的 `/files/...`，可直接下载；Kaggle 重启后旧图片直链会失效，应及时保存图片。
+服务器新向导提供统一入口，nginx 应保留平台前缀；已有双进程手动部署须剥离对应前缀，见部署指南。Cloudflare 直接处理平台前缀，不依赖服务器转发。返回图片 URL 需要登录 cookie 或客户端 Bearer；控制台图片分别存入服务器缓存或 Cloudflare R2，已保存图片可在 GPU 关机后读取。直接访问 GPU 隧道的图片依赖临时运行时，释放后失效。
 
 ## 接口矩阵
 
-| 接口 | 网关 | VPS | 返回 |
+| 接口 | 网关 | 服务器 / 独立 Worker | 返回 |
 |---|---|---|---|
 | `GET /v1/models` | 支持 | 支持 | OpenAI model list |
 | `POST /v1/images/generations` | 支持 | 支持 | OpenAI `created` + `data[]` |
 | `POST /images/generations` | 别名 | 别名 | 同上 |
-| `POST /api/generate` | 无 | 网页接口 | 强制 `data[].url` |
+| `POST /api/generate` | 无 | 网页接口 | 强制 `data[].url`，独立 Worker 仅允许登录 cookie |
 | `POST /ai/generate-image` | 支持 | 支持 | 默认 PNG ZIP；指定 JSON Accept 时为 JSON |
 | `POST /ai/generate-image-stream` | 支持 | 支持 | SSE 保活 + 最终图片事件 |
 | `POST /ai/upscale` | HTTP 501 | 转发 HTTP 501 | 暂未实现 |
 | 工作流、电源、管理、状态 | 网关管理密钥 | 登录 cookie | 管理接口不接受客户端 Bearer |
+
+独立 Worker 的 Bearer 权限仅覆盖生图协议和 `/files/` 的 GET/HEAD；`/api/runtime-jobs` 也需要登录。它不提供旧 `/api/up/*` 透传路径或网关管理端口。工作流、画师串和图库记录存入 D1，图片存入 R2，凭据加密存入 KV；这些内容不会自动从另一套服务器部署迁移。
 
 不支持 OpenAI Chat/Responses、图片编辑/变体，也不支持完整 NovelAI 账户、订阅、标签建议、img2img、inpaint、参考图和角色区域控制。不要让客户端为了连接测试调用这些接口。
 
@@ -40,7 +42,7 @@ nginx 配置应剥掉 `/moss/` 前缀后再转给控制台，`MOSS_BASE_PATH=/mo
 - 每个 `data[]` 额外带实际 `seed` 十进制字符串；网页历史会保存它，随机生成也可复用。
 - 仅 PNG；请求 `output_format=jpeg/webp`、透明背景或 `stream=true` 会返回 422。`quality`、`style`、`user` 等附加字段不会驱动 MOSS 的质量档位或模型选择。需要可复现的效果，请用受支持的参数及工作流。
 
-OpenAI Python SDK 示例（VPS）：
+OpenAI Python SDK 示例（两种部署通用）：
 
 ```python
 import base64
@@ -64,13 +66,13 @@ with open("out.png", "wb") as out:
     out.write(base64.b64decode(result.data[0].b64_json))
 ```
 
-生成接口没有幂等请求/取消机制，自动重试超时请求可能重复计算，因此示例关闭 SDK 重试。
+服务器生成接口没有幂等重试机制，因此示例关闭 SDK 重试。独立 Worker 支持 `Idempotency-Key`：同一平台、相同 key 和请求内容复用原任务；内容不同返回 409。只有重复请求带同一 key 才能避免重新计算。关闭页面不等于取消已经接收的任务。
 
 ## 网页实时进度接口
 
-控制台 `POST /api/generate-stream` 透传网关 `POST /generate-stream`，沿用 OpenAI 图片请求参数，但每次仅支持 `n=1`；返回图片 URL。控制台支持登录 cookie 或客户端 Bearer，网关要求网关 Bearer。原 OpenAI / NovelAI 接口保持原响应协议。
+控制台 `POST /api/generate-stream` 沿用 OpenAI 图片请求参数，每次仅支持 `n=1`，返回图片 URL。服务器透传 GPU 流；独立 Worker 通过 Durable Object 查询 GPU 的真实任务回执。独立 Worker 网页接口需要登录 cookie，协议客户端可使用 `/v1/images/generations` 的 Bearer 认证。原 OpenAI / NovelAI 接口保持原响应协议。
 
-SSE 事件分为 `progress`、`final`、`error`，都带 `job_id`、递增 `seq` 和服务器时间 `at`。采样进度示例：
+SSE 事件分为 `progress`、`final`、`error`，网页流带 `job_id`。GPU 进度可包含递增 `seq` 和时间 `at`；独立 Worker 的最终事件不保证这些附加字段。采样进度示例：
 
 ```text
 event: progress
@@ -83,7 +85,7 @@ data: {"job_id":"…","seq":9,"at":124,"data":[{"url":"https://gateway/files/mos
 
 `current/total/percent` 是 ComfyUI 实际发送的**当前节点**进度，未上报数值时为 null，不估算整个工作流百分比。`transport=connected/reconnecting` 表示 WebSocket 状态；每 10 秒 SSE 注释心跳只确认传输。断线时保留真实 history 检查；原 WebSocket client ID 用于重连，事件按 prompt ID 隔离。
 
-浏览器仅在 404/405 明确表示接口不存在时回退旧 `/api/generate`，其余网络错误和流中断不会重复 POST。断线前尚未提交给引擎的工作取消；已提交的单张图片继续执行至结束或既有超时，继续持有 GPU 锁。流开始前鉴权/校验错误使用 HTTP 状态码；流开始后失败使用 `event: error` 的 `message`。
+浏览器仅在 404/405 明确表示接口不存在时回退旧 `/api/generate`，其余网络错误和流中断不会重复 POST。服务器直连流在尚未提交引擎时可以取消；已提交图片继续执行。独立 Worker 一旦创建 Durable Object 任务，关闭页面也会继续排队、生成并保存到 R2，用户可登录查看 `/api/runtime-jobs` 的状态；GPU 重启导致中断时记录错误，不重新提交原计算。流开始前鉴权/校验错误使用 HTTP 状态码；流开始后失败使用 `event: error` 的 `message`。
 
 测试 `tests/test_progress_stack.py` 使用本地协议模拟器和真实 socket，断言「3/8」在引擎完成前、发送后 1 秒内抵达控制台，并验证重连没有多提交。它不消耗 GPU。
 
@@ -113,18 +115,18 @@ data: {"event_type":"final","gen_id":0,"samp_ix":0,"image":"base64 PNG"}
 
 ## 工作流和超时
 
-网页接口和 VPS 标准生成接口都会先恢复用户选中的工作流。恢复失败时返回错误；选中工作流文件丢失/损坏时网关也不会回退到内置流程。
+两种控制台在生成前都会恢复用户选中的工作流，并核对 GPU 内容。恢复失败时返回错误；选中工作流文件丢失或损坏时不会回退到内置流程。
 
 无占位符的自定义工作流保留其原有 steps/CFG，只有客户端显式传入时才覆盖。带占位符的工作流会用请求值或网关默认值填充。提示词中的 `%seed%` 等字样保持原文，不会被重复替换。
 
 网关每张图片的 `MOSS_TIMEOUT` 默认 900 秒，包含等待 GPU 锁的时间；VPS 的 `MOSS_PROXY_TIMEOUT` 默认 3700 秒，为最多 4 张顺序生成留出余量。nginx 示例及修复脚本的读写超时也更新为 3700 秒。升级已有 nginx 配置时需运行对应修复脚本并通过 `nginx -t`；自定义网关超时时应同时调整 VPS、nginx 和客户端超时。
 
-外部 CDN/隧道仍有独立超时和带宽限制，本地的超时调整不会取消它们。阻塞式 JSON/ZIP 请求应优先用低步数；网页走 URL 返回，避免大型 base64 经过 VPS。SSE 带保活但仍依赖代理允许流式响应。
+外部 CDN/隧道仍有独立超时和带宽限制，本地的超时调整不会取消它们。独立 Worker 的 JSON/ZIP 响应也受 Cloudflare 请求限制；浏览器断连不会停止已接收的 DO 任务。网页走 URL 返回，避免大型 base64；独立 Worker 每张 PNG 保存上限为 32 MiB。SSE 带保活但仍依赖连接允许流式响应。
 
-错误码：401 鉴权失败，422 参数不合法，409 工作流依赖/选择异常，502 后端或转发失败，503 机器未启动，504 等待/生成超时，501 未实现功能。OpenAI 错误使用 `error.message/type`；NovelAI 错误使用 `message/statusCode`。上游已有的 JSON 错误和状态码由 VPS 保留。
+错误码：401 鉴权失败，400/422 参数不合法，409 工作流依赖、选择或幂等内容冲突，429 配额或队列限制，502 后端失败，503 机器未就绪，504 等待/生成超时，501 未实现功能。OpenAI 错误使用 `error.message/type`；NovelAI 使用 `message`，状态字段在服务器为 `statusCode`、独立 Worker 为 `status`。流开始后的错误应按事件内容处理。
 
 ## 验证依据
 
-`tests/test_api_compatibility.py` 覆盖协议格式、鉴权边界、前缀剥离、精确种子、参数覆盖、工作流损坏、ComfyUI 终态以及超时；`tests/test_live_stack.py` 启动真实本地 HTTP 服务验证 mock ComfyUI → 网关 → VPS → 图片下载、ZIP、JSON、SSE 和工作流恢复。它们无需 GPU或真实第三方账号。未用真实 OpenAI SDK、NovelAI 客户端或线上 GPU 验证。
+`tests/test_api_compatibility.py`、`tests/test_live_stack.py`、`tests/test_progress_stack.py` 验证服务器协议与本地 HTTP 链路。`cloudflare/tests/standalone-router.test.mjs` 使用实际入口和构建资源验证登录与权限，`standalone-gateway.test.mjs` 使用真实本地 DO/D1/R2/KV、Python 网关和 GPU 回执验证协议、任务去重及断连保存。推理使用本地 ComfyUI 协议模拟器；这些测试不消耗 GPU，不代表所有真实客户端或线上 GPU 已验证。
 
 协议格式参考：[NovelAI 官方 Swagger](https://image.novelai.net/docs/index.html)、[流式客户端源码项目的说明](https://github.com/yuanhuakk/novelai-sdk-unofficial/blob/master/docs/en/image-generation/streaming.md)；SillyTavern 接线限制参考其 [release 服务端源码](https://github.com/SillyTavern/SillyTavern/blob/release/src/endpoints/novelai.js)。核对日期：2026-11-15。

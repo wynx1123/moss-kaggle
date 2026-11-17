@@ -18,6 +18,7 @@
     link.setAttribute('aria-label', 'Cloudflare 连接状态');
     link.innerHTML = '<span aria-hidden="true">☁</span><b class="edge-link-text">连接状态</b>';
     target.before(link);
+    const setup = document.createElement('a'); setup.href = 'setup'; setup.className = 'edge-nav-link'; setup.textContent = '配置引擎'; target.before(setup);
   }
   addNavigation();
   if (!$('#edgeDashboard')) return;
@@ -42,12 +43,12 @@
     text('#edgeColo', edge.colo);
     text('#edgeCountry', edge.country ? `请求来源 · ${edge.country}` : '本地开发环境');
     text('#edgePhase', phase);
-    text('#edgeProvider', provider + ' · ' + (status.runtime_managed === false ? '手动管理' : '控制台管理'));
+    text('#edgeProvider', provider + ' · 独立运行');
     text('#edgeRevision', '界面版本 · ' + frontend.revision);
-    text('#edgeBackend', backend.url);
+    text('#edgeBackend', '图片和设置直接保存在 Cloudflare');
     state('#edgeBackendState', '已连接', 'good');
     text('#edgeGpuTitle', provider + ' GPU 创作引擎');
-    text('#edgeGpuDetail', status.detail || (status.phase === 'off' ? '打开工作台或引擎管理页，启动创作引擎。' : '当前状态由 Python 控制台确认。'));
+    text('#edgeGpuDetail', status.detail || (status.phase === 'off' ? '打开工作台或引擎管理页，启动创作引擎。' : '当前状态由 GPU 平台确认。'));
     text('#edgeKernel', status.kernel);
     state('#edgeGpuState', phase, status.phase === 'ready' ? 'good' : status.phase === 'error' ? 'bad' : ['booting', 'deploying', 'stopping'].includes(status.phase) ? 'wait' : '');
     text('#edgeBuildRevision', frontend.revision);

@@ -1,11 +1,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "moss-panel",
+  "name": "moss-studio",
   "main": "src/index.js",
   "compatibility_date": "2026-11-17",
-  "workers_dev": false,
+  "workers_dev": true,
   "preview_urls": false,
-  "routes": [{ "pattern": "moss.wynx1123y.cc.cd", "custom_domain": true }],
   "build": { "command": "node scripts/build.mjs" },
   "assets": {
     "directory": "./dist",
@@ -15,11 +14,13 @@
     "not_found_handling": "none"
   },
   "vars": {
-    "MOSS_BACKEND_URL": "https://wynx1123.cc.cd/moss",
     "MOSS_PUBLIC_BASE_PATH": "/moss",
-    "MOSS_COLAB_BACKEND_URL": "https://wynx1123.cc.cd/moss-colab",
-    "MOSS_COLAB_PUBLIC_BASE_PATH": "/moss-colab",
-    "MOSS_SHARED_SESSION": "true"
+    "MOSS_COLAB_PUBLIC_BASE_PATH": "/moss-colab"
   },
+  "d1_databases": [{ "binding": "MOSS_DB" }],
+  "kv_namespaces": [{ "binding": "MOSS_CONFIG" }],
+  "r2_buckets": [{ "binding": "MOSS_IMAGES" }],
+  "durable_objects": { "bindings": [{ "name": "MOSS_RUNTIMES", "class_name": "MossRuntime" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MossRuntime"] }],
   "observability": { "enabled": true }
 }

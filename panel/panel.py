@@ -60,7 +60,7 @@ else:
     from image_cache import ImageCache, ImageFetchError
     from gallery_library import GalleryLibrary
 
-PANEL_VERSION = "2.6.3"
+PANEL_VERSION = "3.0.0"
 PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
 BASE = pathlib.Path(__file__).parent
 CFG = {

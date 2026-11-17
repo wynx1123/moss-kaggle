@@ -1,0 +1,484 @@
+import { ColabClient, KaggleClient, RuntimeApiError, jsonFetch, kaggleCredentials, safeRuntimeError } from './runtime-providers.js';
+import { WorkflowError } from './workflows.js';
+
+const utf8 = new TextEncoder();
+const DEFAULT_POLICY = { idle_minutes: 30, auto_start: true, startup_minutes: 30, max_runtime_minutes: 120 };
+const TERMINAL_KAGGLE = new Set(['COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED']);
+const hex = bytes => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
+const randomId = () => crypto.randomUUID().replaceAll('-', '');
+export const digest = async value => hex(await crypto.subtle.digest('SHA-256', utf8.encode(value)));
+function sorted(value) {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])]));
+  return value;
+}
+export async function signed(key, purpose, payload) {
+  const imported = await crypto.subtle.importKey('raw', utf8.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const raw = JSON.stringify(sorted(payload)).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+  return hex(await crypto.subtle.sign('HMAC', imported, utf8.encode(purpose + '\n' + raw)));
+}
+export async function equalSecret(left, right) { return typeof left === 'string' && typeof right === 'string' && await digest(left) === await digest(right); }
+
+export function validatePolicy(values) {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new RuntimeApiError('power policy', 400);
+  for (const [name, value] of Object.entries(values)) {
+    if (!(name in DEFAULT_POLICY)) throw new RuntimeApiError('power policy field', 400);
+    if (name === 'auto_start' ? typeof value !== 'boolean' : !Number.isInteger(value) || value < (name === 'idle_minutes' ? 0 : 1) || value > (name === 'idle_minutes' ? 1440 : 720))
+      throw new RuntimeApiError('power policy value', 400);
+  }
+  return values;
+}
+
+export function publicRuntime(state) {
+  const { provider, phase, detail, endpoint, desired, policy, boot_at, since, confirmed_at, activity, quota,
+    request_id, instance, last_error, runtime_url } = state;
+  return { runtime_provider: provider, runtime_managed: true, provider, phase, detail, endpoint,
+    desired, policy, power_policy: { ...policy, desired }, boot_at, since, confirmed_at, activity, quota, request_id, instance, last_error,
+    runtime_url, stop_requested: desired === 'off' && phase !== 'off',
+    elapsed: boot_at ? Math.max(0, Date.now() / 1000 - boot_at) : 0,
+    kaggle: state.kaggle_status || (provider === 'colab' ? 'COLAB' : 'UNKNOWN'),
+    url: state.url || '', confirmed: phase === 'off' && Boolean(confirmed_at),
+    control_pending: Boolean(state.pending_allocation || state.submit_uncertain) };
+}
+
+export function bootstrapCode({ provider, controlUrl, requestId, ticket, background = false, marker = '' }) {
+  // The notebook stores a single-use ticket, never the long-lived OAuth/API key.
+  const code = `import json,pathlib,urllib.request,hashlib,tarfile,subprocess,sys,runpy,os
+_moss_request_id=${JSON.stringify(requestId)}
+_moss_control=${JSON.stringify(controlUrl)}
+_moss_body=json.dumps({'ticket':${JSON.stringify(ticket)},'request_id':_moss_request_id,'provider':${JSON.stringify(provider)}}).encode()
+_moss_req=urllib.request.Request(_moss_control+'/api/runtime-bootstrap',data=_moss_body,headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0'})
+with urllib.request.urlopen(_moss_req,timeout=30) as _moss_response: _moss_config=json.loads(_moss_response.read())
+_moss_work=pathlib.Path('/content/moss-edge' if ${JSON.stringify(provider)}=='colab' else '/kaggle/working/moss-edge')
+_moss_work.mkdir(parents=True,exist_ok=True)
+_moss_archive=_moss_work/'source.tar.gz'
+_moss_source_req=urllib.request.Request(_moss_config['source_url'],headers={'User-Agent':'Mozilla/5.0'})
+with urllib.request.urlopen(_moss_source_req,timeout=120) as _moss_source_response, _moss_archive.open('wb') as _moss_source_file:
+ import shutil as _moss_shutil; _moss_shutil.copyfileobj(_moss_source_response,_moss_source_file)
+if hashlib.sha256(_moss_archive.read_bytes()).hexdigest()!=_moss_config['source_sha256']: raise RuntimeError('MOSS source checksum mismatch')
+_moss_root=_moss_work/'source'; _moss_root.mkdir(exist_ok=True)
+with tarfile.open(_moss_archive) as _moss_tar: _moss_tar.extractall(_moss_root,filter='data')
+_moss_config_path=_moss_work/'runtime.json'; _moss_config_path.write_text(json.dumps(_moss_config)); _moss_config_path.chmod(0o600)
+`;
+  if (background) return code + `with (_moss_work/'runtime.log').open('ab') as _moss_log:
+ _moss_process=subprocess.Popen([sys.executable,'-u',str(_moss_root/'cloudflare/runtime-bootstrap/main.py'),str(_moss_config_path)],stdout=_moss_log,stderr=subprocess.STDOUT,start_new_session=True)
+print(${JSON.stringify(marker)})
+`;
+  return code + `sys.argv=[str(_moss_root/'cloudflare/runtime-bootstrap/main.py'),str(_moss_config_path)]
+runpy.run_path(sys.argv[0],run_name='__main__')
+`;
+}
+
+export function kaggleNotebook(code) {
+  return { cells: [{ cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source: code }],
+    metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' }, language_info: { name: 'python' } }, nbformat: 4, nbformat_minor: 5 };
+}
+
+export class RuntimeController {
+  constructor(ctx, env, dependencies = {}) {
+    this.ctx = ctx; this.env = env; this.fetch = dependencies.fetch || fetch;
+    this.now = dependencies.now || Date.now;
+    this.configLoader = dependencies.loadCredentials || (async () => (await import('./storage.js')).loadDeploymentCredentials(env));
+    this.workflowLoader = dependencies.loadWorkflow || (async provider => (await import('./storage.js')).getActiveWorkflow(env, provider));
+    this.workflowByName = dependencies.workflowByName || (async name => (await import('./storage.js')).getWorkflow(env, name));
+    this.dependencyLoader = dependencies.loadDependencyCredentials || (async () => (await import('./storage.js')).loadCredentials(env));
+    this.syncWorkflow = dependencies.syncWorkflow || (async context => (await import('./workflows.js')).ensureWorkflowSync(context));
+    this.persistResult = dependencies.persistResult || (async (context, result, body) => (await import('./gateway.js')).persistGatewayResult(context, result, body));
+    this.active = false;
+  }
+  async initialize(provider) {
+    const name = provider || this.ctx.id?.name;
+    return this.ctx.storage.transaction(async storage => {
+      const existing = await storage.get('runtime');
+      if (existing) {
+        if (name && existing.provider !== name) throw new RuntimeApiError('provider ownership', 409);
+        return existing;
+      }
+      if (!['kaggle', 'colab'].includes(name)) throw new RuntimeApiError('runtime provider', 400);
+      const state = { provider: name, phase: 'off', desired: 'off', confirmed_at: 0, since: this.now() / 1000,
+        detail: 'GPU 尚未启动', policy: { ...DEFAULT_POLICY }, endpoint: '', pending_allocation: '', url: '', gateway_key: randomId() + randomId() };
+      await storage.put('runtime', state); return state;
+    });
+  }
+  async read() { const state = await this.ctx.storage.get('runtime'); if (!state) throw new RuntimeApiError('runtime not initialized', 409); return state; }
+  async update(values) {
+    return this.ctx.storage.transaction(async storage => {
+      const old = await storage.get('runtime');
+      const next = { ...old, ...values, updated_at: this.now() / 1000 };
+      if (values.phase && values.phase !== old.phase) next.since = this.now() / 1000;
+      await storage.put('runtime', next); return next;
+    });
+  }
+  async schedule(delay = 1000) {
+    const next = this.now() + delay, existing = await this.ctx.storage.getAlarm();
+    if (!existing || next < existing) await this.ctx.storage.setAlarm(next);
+  }
+  async snapshot(provider) {
+    const state = await this.initialize(provider);
+    const { start_config, bootstrap_ticket, bootstrap_hash, allocation_token, assignment, ...snapshot } = state;
+    return snapshot;
+  }
+  async publicSnapshot(provider) { return publicRuntime(await this.initialize(provider)); }
+  async settings(provider, changes) {
+    const state = await this.initialize(provider);
+    if (changes) await this.update({ policy: { ...state.policy, ...validatePolicy(changes) } });
+    const fresh = await this.read();
+    return { ...fresh.policy, desired: fresh.desired, activity: fresh.activity || null,
+      elapsed: fresh.boot_at ? this.now() / 1000 - fresh.boot_at : 0, stop_requested: fresh.desired === 'off' && fresh.phase !== 'off' };
+  }
+  async power(provider, action, origin, base) {
+    const state = await this.initialize(provider);
+    if (!['on', 'off'].includes(action)) throw new RuntimeApiError('power action', 400);
+    if (action === 'off') {
+      await this.ctx.storage.transaction(async storage => {
+        const current = await storage.get('runtime');
+        await storage.put('runtime', { ...current, desired: 'off', phase: current.phase === 'off' ? 'off' : 'stopping',
+          intent_revision: (current.intent_revision || 0) + 1, updated_at: this.now() / 1000, detail: '正在核实并释放本控制台拥有的 GPU' });
+      });
+      await this.schedule(); return { ok: true, confirmed: state.phase === 'off' && Boolean(state.confirmed_at), action };
+    }
+    if (state.phase !== 'off' && state.phase !== 'error') return { ok: true, confirmed: state.phase === 'ready', action, message: '当前开机请求已记录' };
+    if (state.endpoint || state.pending_allocation || state.submit_uncertain) throw new RuntimeApiError('previous ownership unresolved', 409);
+    const configured = { ...this.env, ...await this.configLoader() };
+    const keys = ['MOSS_COLAB_OAUTH', 'MOSS_KAGGLE_CREDENTIALS', 'MOSS_KAGGLE_USERNAME', 'MOSS_KAGGLE_KEY', 'MOSS_KAGGLE_API_TOKEN',
+      'MOSS_KAGGLE_KERNEL', 'MOSS_MODEL_DATASET', 'MOSS_COLAB_ACCELERATOR', 'MOSS_RUNTIME_SOURCE_URL', 'MOSS_RUNTIME_SOURCE_SHA256'];
+    const config = Object.fromEntries(keys.filter(key => configured[key] !== undefined).map(key => [key, configured[key]]));
+    // Validate source and essential credentials before applying any GPU request.
+    config.MOSS_RUNTIME_SOURCE_URL ||= new URL('/api/runtime-source', origin).href;
+    if (!config.MOSS_RUNTIME_SOURCE_SHA256 && this.env.MOSS_IMAGES) {
+      const source = await this.env.MOSS_IMAGES.head('runtime/source.tar.gz');
+      config.MOSS_RUNTIME_SOURCE_SHA256 = source?.customMetadata?.sha256;
+    }
+    if (!/^https:\/\//.test(config.MOSS_RUNTIME_SOURCE_URL || '') || !/^[a-f0-9]{64}$/.test(config.MOSS_RUNTIME_SOURCE_SHA256 || ''))
+      throw new RuntimeApiError('runtime source is not published', 503);
+    const credentials = kaggleCredentials(config);
+    const workflowMode = config.MOSS_MODEL_DATASET === '';
+    const active = workflowMode ? await this.workflowLoader(provider) : null;
+    if (workflowMode && !active) throw new RuntimeApiError('请先导入并选择工作流，或在配置页指定模型数据集', 409);
+    if ((!workflowMode || provider === 'kaggle') && (!credentials.username || !credentials.key)) throw new RuntimeApiError('模型数据集不可访问，请授权或在配置页更换', 401);
+    if (provider === 'colab' && !config.MOSS_COLAB_OAUTH) throw new RuntimeApiError('Colab OAuth configuration required', 401);
+    const source = new URL(origin);
+    if (source.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(source.hostname)) throw new RuntimeApiError('HTTPS controller required', 400);
+    const requestId = randomId(), ticket = randomId() + randomId();
+    const next = { desired: 'on', phase: 'booting', detail: '正在申请 GPU 并部署独立网关', request_id: requestId,
+      instance: randomId(), gateway_key: randomId() + randomId(), bootstrap_ticket: ticket, bootstrap_hash: await digest(ticket),
+      bootstrap_expires: this.now() / 1000 + state.policy.startup_minutes * 60,
+      start_config: config, origin: source.origin, base, control_url: source.origin + (base || ''),
+      boot_at: this.now() / 1000, confirmed_at: 0, ready_at: 0, last_error: null, bootstrap_claimed: false,
+      deploy_dispatched: false, deployment_uncertain: false, allocation_started: false, allocation_inflight_until: 0,
+      submit_uncertain: false, kaggle_version: null, kaggle_session_id: null, kaggle_owned_latest: false,
+      kernel_id: '', assignment: null, activity: null, provider_checked_at: 0,
+      setup_mode: workflowMode ? 'workflow' : 'dataset', boot_workflow: active ? { name: active.name, workflow_hash: active.workflow_hash } : null };
+    const applied = await this.ctx.storage.transaction(async storage => {
+      const current = await storage.get('runtime');
+      if ((current.intent_revision || 0) !== (state.intent_revision || 0) || !['off', 'error'].includes(current.phase) || current.endpoint || current.pending_allocation || current.submit_uncertain) return false;
+      await storage.put('runtime', { ...current, ...next, since: this.now() / 1000, updated_at: this.now() / 1000 }); return true;
+    });
+    await this.schedule(); return { ok: true, confirmed: false, action, request_id: applied ? requestId : (await this.read()).request_id, message: 'GPU 开机请求已保存' };
+  }
+  clients(state) {
+    const config = { ...this.env, ...state.start_config };
+    return { colab: new ColabClient(config, this.ctx.storage, this.fetch), kaggle: new KaggleClient(config, this.fetch) };
+  }
+  async bootstrap(body) {
+    const state = await this.read();
+    if (state.desired !== 'on' || body.request_id !== state.request_id || body.provider !== state.provider ||
+        !state.bootstrap_hash || this.now() / 1000 >= state.bootstrap_expires || await digest(String(body.ticket || '')) !== state.bootstrap_hash)
+      throw new RuntimeApiError('startup ticket expired or used', 403);
+    const sourceTicket = randomId() + randomId();
+    const config = state.start_config;
+    const workflow = state.boot_workflow ? await this.workflowByName(state.boot_workflow.name) : null;
+    if (state.boot_workflow && workflow?.workflow_hash !== state.boot_workflow.workflow_hash)
+      throw new RuntimeApiError('启动工作流已改变，请停止并重新开机', 409);
+    const downloadCredentials = workflow ? await this.dependencyLoader() : undefined;
+    const sourceHash = await digest(sourceTicket);
+    // Validate dependencies before consuming the ticket; one transaction claims
+    // it and rechecks ownership if another bootstrap or a stop happened meanwhile.
+    await this.ctx.storage.transaction(async storage => {
+      const current = await storage.get('runtime');
+      if (current.desired !== 'on' || current.request_id !== state.request_id || current.bootstrap_hash !== state.bootstrap_hash ||
+          this.now() / 1000 >= current.bootstrap_expires) throw new RuntimeApiError('startup ticket expired or used', 403);
+      await storage.put('runtime', { ...current, bootstrap_hash: '', bootstrap_ticket: '', bootstrap_claimed: true,
+        deployment_uncertain: false, source_ticket_hash: sourceHash, source_ticket_expires: this.now() / 1000 + 20 * 60,
+        updated_at: this.now() / 1000 });
+    });
+    const sourceUrl = new URL(config.MOSS_RUNTIME_SOURCE_URL);
+    sourceUrl.searchParams.set('provider', state.provider);
+    sourceUrl.searchParams.set('request_id', state.request_id);
+    sourceUrl.searchParams.set('source_token', sourceTicket);
+    return { provider: state.provider, request_id: state.request_id, instance: state.instance, kernel: state.provider === 'colab' ? 'colab:moss-cloudflare' : new KaggleClient(config).ref(),
+      control_url: state.control_url, gateway_key: state.gateway_key, policy: state.policy,
+      source_url: sourceUrl.href, source_sha256: config.MOSS_RUNTIME_SOURCE_SHA256,
+      model_dataset: config.MOSS_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
+      setup_mode: state.setup_mode || 'dataset', workflow_bundle: workflow?.bundle,
+      download_credentials: downloadCredentials,
+      kaggle_credentials: state.provider === 'colab' && state.setup_mode !== 'workflow' ? kaggleCredentials(config) : undefined };
+  }
+  async checkSourceTicket(token, requestId) {
+    const state = await this.read();
+    return state.desired === 'on' && requestId === state.request_id && this.now() / 1000 < state.source_ticket_expires &&
+      typeof token === 'string' && await digest(token) === state.source_ticket_hash;
+  }
+  async policyProof(challenge, kernel, kind = 'policy') {
+    const state = await this.read();
+    const expected = state.provider === 'colab' ? 'colab:moss-cloudflare' : this.clients(state).kaggle.ref();
+    if (kernel !== expected || !/^[a-f0-9]{32}$/.test(challenge)) throw new RuntimeApiError('power challenge', 404);
+    const payload = { challenge, kernel, desired: state.desired, ...(kind === 'policy' ? { policy: state.policy } : {}) };
+    return { ...payload, proof: await signed(state.gateway_key, 'moss-power-v1', payload) };
+  }
+  async runtimeReport(body, authorization) {
+    const state = await this.read();
+    if (!await equalSecret(authorization, state.gateway_key) || body.request_id !== state.request_id || state.desired !== 'on')
+      throw new RuntimeApiError('runtime report authentication', 403);
+    const details = { installing_environment: '正在安装 ComfyUI 环境', verifying_models: '正在校验 GPU 模型文件', installing_workflow: '正在安装当前工作流的模型和节点', workflow_needs_input: '工作流文件缺少下载来源，请提供模型链接或访问令牌', starting_engine: '正在启动 ComfyUI 引擎', gateway_ready: '独立 GPU 网关已启动', runtime_setup_failed: 'GPU 部署失败，正在释放运行时' };
+    if (!(body.detail in details) || !['deploying', 'ready', 'error'].includes(body.phase)) throw new RuntimeApiError('runtime report schema', 400);
+    if (body.phase === 'ready') {
+      if (body.instance !== state.instance || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(body.url || '')) throw new RuntimeApiError('runtime gateway URL', 400);
+      await this.checkIdentity({ ...state, url: body.url });
+      await this.update({ phase: 'ready', detail: '独立 Cloudflare 网关就绪', url: body.url, ready_at: this.now() / 1000,
+        runtime_url: state.provider === 'kaggle' ? 'https://www.kaggle.com/code/' + this.clients(state).kaggle.ref() : 'https://colab.research.google.com/' });
+    } else if (body.phase === 'error') await this.update({ phase: 'stopping', desired: 'off', detail: body.error_type === 'ModelDatasetAccessError' ? '模型数据集不可访问，请授权或在配置页更换；正在释放 GPU' : details[body.detail], last_error: { type: /^[A-Za-z0-9_]+$/.test(body.error_type || '') ? body.error_type : 'RuntimeError' } });
+    else await this.update({ phase: 'deploying', detail: details[body.detail], model_progress: body.verified_models ? { verified: body.verified_models, total: body.model_count } : null });
+    await this.schedule(); return { ok: true };
+  }
+  async gateway(state, path, method = 'GET', body, timeout = 20000) {
+    if (!state.url) throw new RuntimeApiError('GPU gateway not ready', 503);
+    return jsonFetch(this.fetch, state.url + path, { method, headers: { Authorization: 'Bearer ' + state.gateway_key,
+      'Content-Type': 'application/json', Accept: 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeout);
+  }
+  async checkIdentity(state) {
+    const challenge = randomId(), kernel = state.provider === 'colab' ? 'colab:moss-cloudflare' : this.clients(state).kaggle.ref();
+    const identity = await this.gateway(state, '/identity?challenge=' + challenge);
+    const payload = { challenge, instance: state.instance, kernel };
+    if (identity.challenge !== challenge || identity.instance !== state.instance || identity.kernel !== kernel ||
+        !await equalSecret(identity.proof, await signed(state.gateway_key, 'moss-identity-v1', payload))) throw new RuntimeApiError('gateway ownership proof', 403);
+    const health = await this.gateway(state, '/health');
+    if (!health.comfy_ready) throw new RuntimeApiError('ComfyUI not ready', 503);
+    return health;
+  }
+  async stop(state) {
+    const { colab, kaggle } = this.clients(state);
+    if (state.provider === 'colab') {
+      let endpoint = state.endpoint;
+      if (state.pending_allocation) {
+        const assignment = await colab.reconcile(state.pending_allocation);
+        if (assignment.endpoint) { endpoint = assignment.endpoint; await this.update({ endpoint, pending_allocation: '', assignment }); }
+        else {
+          // A POST may still complete. Do not erase its UUID during the HTTP wait.
+          if (state.allocation_inflight_until > this.now()) return;
+          await this.update({ pending_allocation: '' });
+        }
+      }
+      const assignments = await colab.list();
+      if (endpoint && assignments.some(item => item.endpoint === endpoint)) { await colab.release(endpoint); return; }
+      await this.finishOff();
+    } else {
+      if (!state.kaggle_version && !state.kaggle_owned_latest) {
+        if (state.submit_uncertain) { await this.reconcileKaggle(state); return; }
+        await this.finishOff(); return;
+      }
+      const status = await kaggle.status(state.kaggle_version);
+      await this.update({ kaggle_status: status });
+      if (TERMINAL_KAGGLE.has(status)) { await this.finishOff(); return; }
+      if (state.kaggle_session_id) await kaggle.cancel(state.kaggle_session_id);
+      if (state.url) {
+        const activity = await this.gateway(state, '/activity');
+        if (activity.pending === 0) await this.gateway(state, '/shutdown', 'POST', {});
+      }
+      // A signed notebook watchdog receives desired=off while queued/deploying.
+      // Only terminal status of this owned version confirms release.
+    }
+  }
+  async finishOff() {
+    await this.update({ desired: 'off', phase: 'off', detail: '官方平台已确认本控制台 GPU 运行结束',
+      endpoint: '', pending_allocation: '', url: '', assignment: null, confirmed_at: this.now() / 1000,
+      bootstrap_hash: '', bootstrap_ticket: '', submit_uncertain: false, allocation_inflight_until: 0 });
+    const jobs = await this.ctx.storage.list({ prefix: 'job:' });
+    for (const [key, job] of jobs) if (!['complete', 'error'].includes(job.phase)) await this.ctx.storage.put(key, { ...job, phase: 'error', error: { message: 'GPU 已停止，任务未完成；未重复提交' } });
+  }
+  async reconcileKaggle(state) {
+    const metadata = await this.clients(state).kaggle.currentMetadata();
+    const source = metadata.blob?.source || '';
+    if (!source.includes(state.request_id)) return false;
+    await this.update({ kaggle_owned_latest: true, submit_uncertain: false,
+      kaggle_version: metadata.versionNumber || metadata.metadata?.currentVersionNumber || metadata.metadata?.versionNumber || null });
+    return true;
+  }
+  async bootColab(state) {
+    let stage = 'colab-client';
+    try {
+    const { colab } = this.clients(state);
+    if (!state.endpoint) {
+      if (!state.pending_allocation) { await this.update({ pending_allocation: crypto.randomUUID() }); return; }
+      const result = await colab.reconcile(state.pending_allocation);
+      if (result.endpoint) { await this.update({ endpoint: result.endpoint, assignment: result, pending_allocation: '', allocation_inflight_until: 0, phase: 'deploying' }); return; }
+      if (state.allocation_started) return; // Uncertain allocation only reconciles; never blindly repeats POST.
+      if (!result.token) throw new RuntimeApiError('colab allocation handshake', 502);
+      await this.update({ allocation_started: true, allocation_inflight_until: this.now() + 15 * 60 * 1000 });
+      const assignment = await colab.allocate(state.pending_allocation, result.token);
+      await this.update({ endpoint: assignment.endpoint, assignment, pending_allocation: '', allocation_inflight_until: 0, phase: 'deploying' });
+      return;
+    }
+    if (state.deploy_dispatched || state.bootstrap_claimed) return;
+    stage = 'colab-assignment-check';
+    const assignment = (await colab.list()).find(item => item.endpoint === state.endpoint);
+    if (!assignment) { await this.update({ phase: 'error', desired: 'off', endpoint: '', detail: 'Colab 运行时已结束，点击开机可重新部署' }); return; }
+    stage = 'colab-kernel';
+    const kernel = await colab.kernel(assignment, state.kernel_id);
+    stage = 'colab-persist-dispatch';
+    await this.update({ kernel_id: kernel.id, deploy_dispatched: true, deployment_uncertain: true, phase: 'deploying', detail: '正在下载源码并启动 Colab 部署' });
+    const marker = 'MOSS_BOOTSTRAP_ACCEPTED_' + state.request_id;
+    stage = 'colab-bootstrap-prepare';
+    const code = bootstrapCode({ provider: 'colab', controlUrl: state.control_url,
+      requestId: state.request_id, ticket: state.bootstrap_ticket, background: true, marker });
+    stage = 'colab-execute';
+    await colab.execute(assignment, kernel.id, code, marker);
+    await this.update({ deployment_uncertain: false });
+    } catch (error) { error.moss_stage ||= stage; throw error; }
+  }
+  async bootKaggle(state) {
+    const { kaggle } = this.clients(state);
+    if (state.submit_uncertain) { await this.reconcileKaggle(state); return; }
+    if (state.kaggle_version || state.kaggle_owned_latest) {
+      const status = await kaggle.status(state.kaggle_version); await this.update({ kaggle_status: status });
+      if (TERMINAL_KAGGLE.has(status)) await this.update({ phase: 'error', desired: 'off', detail: 'Kaggle 已结束本次运行，请检查模型和启动配置' });
+      return;
+    }
+    const quota = await kaggle.quota();
+    if (quota.available_seconds < 180) throw new RuntimeApiError('Kaggle GPU quota below 3 minutes', 429);
+    const seconds = Math.min(state.policy.max_runtime_minutes * 60, Math.floor(quota.available_seconds - 60));
+    await this.update({ submit_uncertain: true, quota: { ...quota, session_limit_seconds: seconds }, phase: 'booting', detail: '正在提交私有 Kaggle GPU notebook' });
+    const result = await kaggle.submit(kaggleNotebook(bootstrapCode({ provider: 'kaggle', controlUrl: state.control_url,
+      requestId: state.request_id, ticket: state.bootstrap_ticket })), seconds);
+    await this.update({ submit_uncertain: false, kaggle_version: result.version, endpoint: `${result.ref}/${result.version}`,
+      kaggle_kernel_id: result.kernel_id, phase: 'deploying', detail: 'Kaggle notebook 已提交，正在启动网关' });
+  }
+  async advance() {
+    if (this.active) return;
+    this.active = true;
+    try {
+      let state = await this.read();
+      if (state.phase === 'off' && !state.endpoint && !state.pending_allocation && !state.submit_uncertain) return;
+      if (state.desired === 'off') await this.stop(state);
+      else {
+        if (!state.ready_at && this.now() / 1000 - state.boot_at >= state.policy.startup_minutes * 60 ||
+            this.now() / 1000 - state.boot_at >= state.policy.max_runtime_minutes * 60) {
+          await this.update({ desired: 'off', phase: 'stopping', detail: '运行保护到期，正在确认释放 GPU' });
+        } else if (state.phase === 'ready') {
+          // Job progress is polled frequently, while official ownership checks
+          // stay bounded to avoid turning every progress tick into an API query.
+          if (this.now() / 1000 - (state.provider_checked_at || 0) >= 15) {
+            if (state.provider === 'colab') {
+              const alive = (await this.clients(state).colab.list()).some(item => item.endpoint === state.endpoint);
+              if (!alive) { await this.finishOff(); return; }
+            } else {
+              const status = await this.clients(state).kaggle.status(state.kaggle_version);
+              if (TERMINAL_KAGGLE.has(status)) { await this.finishOff(); return; }
+            }
+            await this.update({ provider_checked_at: this.now() / 1000 });
+          }
+          const activity = await this.gateway(state, '/activity');
+          await this.update({ activity: { ...activity, checked_at: this.now() / 1000 }, last_error: null });
+          const hasJobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].some(job => !['complete', 'error'].includes(job.phase));
+          if (!hasJobs && state.policy.idle_minutes && activity.ready && !activity.pending && activity.idle_seconds >= state.policy.idle_minutes * 60) {
+            const stopped = await this.gateway(state, '/shutdown-if-idle', 'POST', { idle_seconds: state.policy.idle_minutes * 60 });
+            if (stopped.stopping) await this.update({ desired: 'off', phase: 'stopping', detail: '空闲自动关机，正在确认 GPU 释放' });
+          } else await this.drainJobs(state);
+        } else if (state.provider === 'colab') await this.bootColab(state);
+        else await this.bootKaggle(state);
+      }
+    } catch (error) {
+      const state = await this.read();
+      console.error('MOSS_COLAB_DIAGNOSTIC', JSON.stringify({ provider: state.provider,
+        stage: error.moss_stage || 'runtime-advance', type: error.name || 'Error', status: error.status || 0,
+        message: safeRuntimeError(error, state.start_config) }));
+      const permanent = error instanceof RuntimeApiError && [400, 401, 403, 412, 429].includes(error.status);
+      // Publish only controlled service/status/class fields, never response text.
+      await this.update({ last_error: { type: error.name || 'Error', status: error.status || 0 },
+        ...(permanent && state.desired === 'on' && state.phase !== 'ready' ? { desired: 'off', phase: 'stopping', detail: 'GPU 申请或部署失败，正在核实释放' } :
+          { detail: state.desired === 'off' ? 'GPU 释放尚未确认，正在继续核实' : '平台连接暂不可达，保留原请求并重试查询' }) });
+    } finally {
+      this.active = false;
+      const state = await this.read();
+      if (state.phase !== 'off') {
+        const hasJobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].some(job => !['complete', 'error'].includes(job.phase));
+        await this.schedule(state.phase === 'ready' ? hasJobs ? 2000 : 15000 : 5000);
+      }
+    }
+  }
+  context(state) { return { env: this.env, provider: state.provider, origin: state.origin, base: state.base,
+    request: new Request(state.control_url + '/', { headers: { Authorization: 'Bearer ' + this.env.MOSS_API_KEY } }) }; }
+  async submitGeneration(input) {
+    if (!input || !['openai', 'nai'].includes(input.protocol) || !input.body || typeof input.body !== 'object') throw new RuntimeApiError('generation request', 400);
+    const id = input.id || randomId();
+    if (!/^[a-f0-9]{32}$/.test(id)) throw new RuntimeApiError('generation id', 400);
+    const hash = await digest(JSON.stringify(sorted({ body: input.body, protocol: input.protocol })));
+    const receipt = await this.ctx.storage.transaction(async storage => {
+      const previous = await storage.get('job:' + id);
+      if (previous) { if (previous.request_hash !== hash) throw new RuntimeApiError('generation idempotency conflict', 409); return { id, phase: previous.phase }; }
+      const state = await storage.get('runtime');
+      if (state?.phase !== 'ready' || state.desired !== 'on') throw new RuntimeApiError('GPU not ready', 503);
+      const jobs = await storage.list({ prefix: 'job:' });
+      if ([...jobs.values()].filter(job => !['complete', 'error'].includes(job.phase)).length >= 16) throw new RuntimeApiError('generation queue full', 429);
+      await storage.put('job:' + id, { id, request_hash: hash, body: input.body, protocol: input.protocol,
+        metadata: input.metadata || {}, origin: input.origin || state.origin, base: input.base || state.base,
+        instance: state.instance, phase: 'queued', created_at: this.now() / 1000, submitted: false,
+        gateway_body: input.protocol === 'openai' ? { ...input.body, response_format: 'url' } : input.body });
+      return { id, phase: 'queued' };
+    });
+    await this.schedule(); return receipt;
+  }
+  async getGeneration(id) {
+    if (!/^[a-f0-9]{32}$/.test(id)) throw new RuntimeApiError('generation id', 400);
+    const job = await this.ctx.storage.get('job:' + id);
+    if (!job) throw new RuntimeApiError('generation not found', 404);
+    const { body, gateway_body, request_hash, instance, submitted, ...result } = job;
+    return result;
+  }
+  async listGenerations() {
+    const jobs = await this.ctx.storage.list({ prefix: 'job:' });
+    return [...jobs.values()].map(job => ({ id: job.id, phase: job.phase, created_at: job.created_at, completed_at: job.completed_at, progress: job.progress })).sort((a, b) => b.created_at - a.created_at).slice(0, 100);
+  }
+  async drainJobs(state) {
+    const jobs = await this.ctx.storage.list({ prefix: 'job:' });
+    const pending = [...jobs.values()].filter(job => !['complete', 'error'].includes(job.phase));
+    // Keep a single gateway task active, so workflow switching cannot mutate an
+    // already accepted job. The receipt remains durable while the browser leaves.
+    const job = pending.find(job => job.submitted) || pending[0];
+    if (!job) return;
+    if (job.instance !== state.instance) { await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: { message: '原 GPU 运行时已结束，未重复提交' } }); return; }
+    const context = { ...this.context(state), origin: job.origin, base: job.base, job_id: job.id, created_at: job.created_at * 1000 };
+    if (!job.submitted) {
+      try { await this.syncWorkflow(context); }
+      catch (error) { await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: { message: error instanceof RuntimeApiError || error instanceof WorkflowError ? error.message : '工作流依赖未就绪，尚未提交生成', status: error.status || 409,
+        ...(error instanceof WorkflowError && error.report ? { report: error.report } : {}) } }); return; }
+      // Persist the id before HTTP submission. Gateway POST is itself idempotent;
+      // retrying the identical ID can recover a lost response without new compute.
+      const claimed = await this.ctx.storage.transaction(async storage => {
+        const current = await storage.get('runtime');
+        if (current.desired !== 'on' || current.phase !== 'ready' || current.instance !== job.instance) return false;
+        job.submitted = true; job.phase = 'running';
+        await storage.put('job:' + job.id, job); return true;
+      });
+      if (!claimed) return;
+    }
+    let result;
+    try { result = await this.gateway(state, '/moss-jobs/' + job.id); }
+    catch (error) {
+      if (!(error instanceof RuntimeApiError) || error.status !== 404) throw error;
+      result = await this.gateway(state, '/moss-jobs', 'POST', { id: job.id, body: job.gateway_body, protocol: job.protocol });
+    }
+    if (result.phase === 'complete') {
+      const saved = await this.persistResult(context, result.result, job.body);
+      // Image payloads live in R2. Keep DO receipts small; protocol responses
+      // reconstruct base64/ZIP from the verified R2 object when requested.
+      const compact = value => {
+        if (Array.isArray(value)) return value.map(compact);
+        if (!value || typeof value !== 'object') return value;
+        return Object.fromEntries(Object.entries(value).filter(([key]) => !(['b64_json', 'image'].includes(key) && value.url && value.name)).map(([key, child]) => [key, compact(child)]));
+      };
+      await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'complete', result: compact(saved), completed_at: this.now() / 1000, progress: result.progress || job.progress });
+    } else if (result.phase === 'error') await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: result.error || { message: 'GPU 生成失败' } });
+    else await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'running', progress: result.progress || null });
+  }
+}

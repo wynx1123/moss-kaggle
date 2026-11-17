@@ -26,6 +26,8 @@ if not cli:
 if not args.kaggle_config.is_file():
     raise SystemExit('Kaggle credential file does not exist')
 env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
+OUTPUT = Path(os.environ.get('MOSS_COLAB_OUTPUT_DIR', str(ROOT / 'output/colab')))
+OUTPUT.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
 def command(*arguments, code=None, capture=False):
@@ -41,6 +43,8 @@ def command(*arguments, code=None, capture=False):
         # executed after the entire script instead of trusting its exit code.
         code = 'exec(compile(' + repr(code) + ', "<moss-deploy>", "exec"), {"__name__": "__main__"})\nprint(' + repr(marker) + ')'
     prefix = ['--auth', os.environ['MOSS_COLAB_AUTH']] if os.environ.get('MOSS_COLAB_AUTH') else []
+    if os.environ.get('MOSS_COLAB_CLI_CONFIG'):
+        prefix += ['--config', os.environ['MOSS_COLAB_CLI_CONFIG']]
     result = subprocess.run([cli, *prefix, *arguments], cwd=ROOT, input=code, text=True, encoding='utf-8',
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, check=True)
     if marker and marker not in result.stdout.splitlines():
@@ -56,7 +60,9 @@ command('upload', '-s', args.session, str(ROOT / 'output/colab/moss-project.tar.
 command('upload', '-s', args.session, str(args.kaggle_config.resolve()), '/content/kaggle.json')
 if args.access_file:
     command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/moss-access.json')
-command('exec', '-s', args.session, '-f', str(ROOT / 'colab/bootstrap.py'))
+bootstrap = (ROOT / 'colab/bootstrap.py').read_text(encoding='utf-8')
+dataset = os.environ.get('MOSS_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
+command('exec', '-s', args.session, code='import os\nos.environ["MOSS_COLAB_MODEL_DATASET"] = ' + repr(dataset) + '\n' + bootstrap)
 for _ in range(180):
     output = command('exec', '-s', args.session, code="import pathlib; print(pathlib.Path('/content/moss-runtime/setup-state.json').read_text())", capture=True)
     state = next((json.loads(line) for line in output.splitlines() if line.startswith('{')), {})
@@ -72,12 +78,12 @@ if args.refresh_gateway:
     command('exec', '-s', args.session, '--timeout', '1900', '-f', str(ROOT / 'colab/reload_gateway.py'))
 code = 'import os, runpy\nos.environ["MOSS_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\n_ = runpy.run_path("/content/moss-kaggle/colab/start_services.py",run_name="__main__")'
 command('exec', '-s', args.session, '--timeout', '180', code=code)
-command('download', '-s', args.session, '/content/moss-runtime/access.json', str(ROOT / 'output/colab/access.json'))
+command('download', '-s', args.session, '/content/moss-runtime/access.json', str(OUTPUT / 'access.json'))
 if args.tunnel:
     command('exec', '-s', args.session, '--timeout', '180', '-f', str(ROOT / 'colab/start_tunnel.py'))
-    command('download', '-s', args.session, '/content/moss-runtime/tunnel.json', str(ROOT / 'output/colab/tunnel.json'))
+    command('download', '-s', args.session, '/content/moss-runtime/tunnel.json', str(OUTPUT / 'tunnel.json'))
 if args.verify:
     command('exec', '-s', args.session, '--timeout', '1800', '-f', str(ROOT / 'colab/smoke_test.py'))
     for name in ['openai-smoke.png', 'novelai-smoke.png', 'browser-smoke.png', 'smoke-receipt.json']:
-        command('download', '-s', args.session, '/content/moss-runtime/' + name, str(ROOT / 'output/colab' / name))
+        command('download', '-s', args.session, '/content/moss-runtime/' + name, str(OUTPUT / name))
 print('Open the notebook and run output.serve_kernel_port_as_iframe(8081, height=1000)')

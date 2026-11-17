@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const panel = path.resolve(root, '../panel');
 const output = path.join(root, 'dist');
-// Only publish UI files. Python, credentials, workflow data and catalogs stay on the backend.
+// Publish UI and the public prompt catalog. Private credentials and runtime source stay outside ASSETS.
 const files = (await readdir(panel)).filter(name => /\.(html|css|js)$/.test(name)).sort();
 for (const required of ['index.html', 'admin.html', 'login.html', 'studio.css', 'studio.js', 'progress.js', 'artist_library.js', 'workflow_install.js', 'power_controls.js', 'runtime_switch.js']) {
   if (!files.includes(required)) throw new Error(`Missing panel/${required}`);
@@ -14,6 +14,7 @@ for (const required of ['index.html', 'admin.html', 'login.html', 'studio.css', 
 
 const sources = new Map();
 for (const name of files) sources.set(name, await readFile(path.join(panel, name)));
+sources.set('prompt_catalog.json', await readFile(path.join(panel, 'prompt_catalog.json')));
 // FastAPI exposes this file with a hyphen, while its source filename uses an underscore.
 if (sources.has('prompt_library.js')) sources.set('prompt-library.js', sources.get('prompt_library.js'));
 for (const name of (await readdir(path.join(panel, 'wallpapers'))).sort()) {
@@ -21,7 +22,7 @@ for (const name of (await readdir(path.join(panel, 'wallpapers'))).sort()) {
     sources.set(`wallpapers/${name}`, await readFile(path.join(panel, 'wallpapers', name)));
   }
 }
-for (const name of ['cloudflare.html', 'cloudflare.css', 'cloudflare.js', 'cloudflare-routes.js']) {
+for (const name of ['cloudflare.html', 'cloudflare.css', 'cloudflare.js', 'cloudflare-routes.js', 'setup.html', 'setup.js', 'setup.css']) {
   sources.set(name, await readFile(path.join(root, 'ui', name)));
 }
 const digest = createHash('sha256');

@@ -1,0 +1,18 @@
+// Keep this migration identical to schema.sql; initialization is an explicit setup step.
+export const SCHEMA_SQL=`CREATE TABLE IF NOT EXISTS artist_library (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, entries TEXT NOT NULL);
+INSERT OR IGNORE INTO artist_library VALUES (1,0,'[]');
+CREATE TABLE IF NOT EXISTS gallery_images (provider TEXT NOT NULL CHECK(provider IN ('kaggle','colab')), name TEXT NOT NULL, t INTEGER NOT NULL, metadata TEXT NOT NULL, r2_key TEXT NOT NULL, PRIMARY KEY(provider,name));
+CREATE INDEX IF NOT EXISTS gallery_order ON gallery_images(t DESC,provider,name);
+CREATE TABLE IF NOT EXISTS gallery_deleted (provider TEXT NOT NULL, name TEXT NOT NULL, deleted_at INTEGER NOT NULL, PRIMARY KEY(provider,name));
+CREATE TABLE IF NOT EXISTS workflows (name TEXT PRIMARY KEY, bundle TEXT NOT NULL, workflow_hash TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS workflow_selection (provider TEXT PRIMARY KEY CHECK(provider IN ('kaggle','colab')), active TEXT REFERENCES workflows(name) ON DELETE SET NULL);
+INSERT OR IGNORE INTO workflow_selection VALUES ('kaggle',NULL),('colab',NULL);
+CREATE TABLE IF NOT EXISTS auth_attempts (client TEXT PRIMARY KEY, failures INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);`;
+const initialized = new WeakMap();
+export async function ensureSchema(env){
+  if(!env.MOSS_DB)throw new Error('MOSS_DB binding is required');
+  let promise=initialized.get(env.MOSS_DB);
+  if(!promise){promise=env.MOSS_DB.exec(SCHEMA_SQL).catch(error=>{initialized.delete(env.MOSS_DB);throw error;});initialized.set(env.MOSS_DB,promise);}
+  return promise;
+}
+export const initializeSchema=ensureSchema;

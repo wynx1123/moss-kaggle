@@ -1,112 +1,156 @@
-# 服务器部署与数据保存
+# 服务器安装与独立部署
 
-MOSS Studio 使用三个层次：Cloudflare 提供网页与 API 入口，常驻 Python 服务器保存配置并管理 GPU，Kaggle / Colab 中的 ComfyUI 执行生成。
+MOSS Studio 有两个可任选的部署方式：**自己的服务器**，或 **独立 Cloudflare Worker**。服务器方式不要求 Cloudflare 账号，不依赖 Worker、D1、R2 或 KV。服务器保存工作流、画师库和图库，并管理 Kaggle / Colab 的 GPU；Cloudflare 独立方式见 [Cloudflare 指南](../cloudflare/README.md)。
 
-```mermaid
-flowchart LR
-    U[浏览器 / 图片客户端] --> C[Cloudflare Worker]
-    C --> K[Kaggle Python 控制台]
-    C --> L[Colab Python 控制台]
-    K --> KG[Kaggle ComfyUI]
-    L --> LG[Colab ComfyUI]
-    K --> D[持久画师库 / 图库]
-    L --> D
+## 用安装向导部署服务器
+
+准备完整项目源码和 Python。Kaggle 模式需要 Python 3.10+；包含 Colab 时需要 Python 3.12+。向导和前台入口支持 Linux、macOS、Windows，Linux 还可安装当前用户的 systemd 服务。Windows 的 Colab CLI 需要系统凭据存储组件正常工作；跨平台进程锁与启动入口有离线回归测试，实际 GPU 权限、额度仍由对应平台决定。
+
+从项目目录运行：
+
+```bash
+python scripts/setup_server.py
 ```
 
-Cloudflare 转发到控制台，不直接访问 GPU 临时地址。GPU 更换后，固定网页和客户端地址仍保持可用。
+Linux / macOS 如果解释器命令为 `python3`，将示例中的 `python` 换成 `python3`。向导会依次让你：
 
-## 1. 准备 Kaggle 后端
+1. 选择 Kaggle、Colab 或两者并存。
+2. 填写 `kaggle.json` 文件路径。Colab 初始模型下载也使用 Kaggle 数据集，因此也需要这个文件。
+3. 选择 Colab 时，填写 Google `authorized_user` JSON 文件路径。
+4. 输入控制台登录密码，输入过程不回显。
+5. 选择 Kaggle 时，填写可从 GPU 访问的服务器公网 HTTP(S) 地址和自己的 `账户/kernel`。
+6. 自动安装独立虚拟环境与项目依赖，包含 Kaggle CLI；Colab 另安装 `google-colab-cli==0.8.0`。
+7. 在 Linux 可选择安装当前用户的 systemd 后台服务。
 
-服务器建议使用 Python 3.12+。源码、`panel/`、`batch/`、`colab/` 和根目录运行时模块应位于同一个完整项目目录。安装依赖：
+安装向导只准备服务器，不申请或停止 GPU。安装完成后，一个命令启动两个平台的统一网站入口：
+
+```bash
+python scripts/run_server.py
+```
+
+默认监听 `127.0.0.1:8765`，Kaggle 入口为 `/moss/`，Colab 入口为 `/moss-colab/`。首页会进入已启用的第一个平台。两个平台共享登录与图库，但独立记录开关机意图、GPU 所属信息、工作流选择、网关密钥和图片缓存。
+
+`127.0.0.1` 用于本机或反向代理。直接监听服务器网卡可以在安装时指定：
+
+```bash
+python scripts/setup_server.py --host 0.0.0.0 --port 8765
+```
+
+公网地址填写 `https://你的域名` 或 `http://公网IP:8765`，不带 `/moss/` 路径。使用 Nginx、Caddy 或已有 HTTPS 代理时，将整个站点转发到 `127.0.0.1:8765`，**保留 `/moss/` 与 `/moss-colab/` 路径及原始 Host**，并允许长时间流式响应。Kaggle 从该地址领取一次性启动凭证并检查关机意图，不能填写只在服务器本机可访问的地址。Colab 自动管理通过 Google API 和运行时 HTTPS 隧道通信，不需要注册 Cloudflare 账号。
+
+服务器入口已关闭请求访问日志；Colab 管理和部署日志写入私有目录，已知密码、网关/API 密钥、OAuth 刷新令牌和运行时令牌经过过滤。
+
+## 凭据文件
+
+Kaggle 文件需要包含 `username`、`key`，账号必须有权限读取所选模型数据集。使用默认九模型时，对应 `parklijie/moss-image-6lora-8step-dmd-models`；另一个数据集应提供相同九个模型，运行时会校验项目的 SHA256 清单。
+
+Google 文件必须包含：
+
+```json
+{
+  "type": "authorized_user",
+  "client_id": "…",
+  "client_secret": "…",
+  "refresh_token": "…"
+}
+```
+
+OAuth 客户端下载文件和服务账号 JSON 不能直接代替这个文件。如果已有本地 Colab CLI 登录，可导出可刷新凭据：
+
+```bash
+python scripts/authorize_colab.py --output output/colab-credentials.json
+```
+
+然后把导出的文件路径交给向导。该脚本只导出凭据，不申请 GPU。文件导入只保留必需字段，不打印内容，也不复制短期 access token。
+
+## 重跑、更新和备份
+
+默认数据都保存在项目的 `server-data/`，该目录已从 Git 和 Colab 源码归档中排除：
+
+| 路径 | 保存内容 |
+|---|---|
+| `server.json` | 启用平台、监听地址、登录/API 配置及启动环境 |
+| `credentials/` | Kaggle 和 Google 可刷新凭据 |
+| `shared/` | 两平台共享的画师库和图库 SQLite 索引 |
+| `kaggle/` | Kaggle 电源意图、工作流库、图片缓存和私有启动 notebook |
+| `colab/` | Colab 电源意图、工作流库、GPU 所属记录、CLI 会话、运行时密钥、图片缓存和日志 |
+
+Linux / macOS 的私有目录权限为 `700`、配置与凭据文件为 `600`。Windows 使用当前用户目录与系统文件权限；复制备份时应保留目录的访问限制。
+
+重跑向导时，密码回车保留，已有密钥和状态文件保持不变。只启用其中一个平台不会删除另一个平台的数据，之后可以再次选择两者并存。Colab 的 `MOSS_GATEWAY_KEY` 必须等于其私有 `access.json` 的 `api_key`，它与公开客户端 `MOSS_API_KEY` 是不同密钥；向导会核对这个关系，避免部署成功却无法连接引擎。
+
+配置和图库需要长期放在服务器磁盘。GPU 临时磁盘中的模型和尚未缓存的图片仍会在运行时释放后消失；已缓存到服务器的作品可继续访问。备份整个 `server-data/`，SQLite 文件应在服务停止时复制，或使用 SQLite 备份工具。
+
+更新源码后重跑向导，会从当前源码重建 Kaggle 的私有 notebook，并安装依赖。该构建不改仓库里的 `batch/kernel-metadata.json`，也不写入长期网关密钥。Colab 每次部署从当前源码构建归档。
+
+安装环境和前台控制台停止并不等同于 GPU 关机。需要停止 GPU 时，先在所属平台入口点击关机并等待真实平台确认释放；再停服务器服务。保留服务器运行，才能继续执行自动开关机和状态核实。
+
+## Linux 后台服务
+
+向导可安装当前用户的服务，服务名根据配置路径自动生成，例如 `moss-studio-12345678.service`。它使用当前 Python 虚拟环境和实际项目路径，不要求用户名为 `ubuntu`，也不要求项目放在固定目录。
+
+也可以安装后显式启用：
+
+```bash
+python scripts/setup_server.py --systemd
+```
+
+安装结果会输出实际服务名，然后可以使用：
+
+```bash
+systemctl --user status moss-studio-12345678.service
+systemctl --user restart moss-studio-12345678.service
+journalctl --user -u moss-studio-12345678.service
+```
+
+需要退出登录后继续运行或开机自动运行时，让管理员为运行用户启用 `loginctl enable-linger 用户名`。没有 user systemd 会话的服务器可使用前台命令交给已有进程管理器。
+
+## 无交互安装
+
+凭据与密码都通过文件路径传入，避免密码出现在命令历史和进程参数中：
+
+```bash
+python scripts/setup_server.py --providers both \
+  --kaggle-json /安全目录/kaggle.json \
+  --google-json /安全目录/google-authorized-user.json \
+  --password-file /安全目录/panel-password.txt \
+  --public-url https://你的域名 \
+  --kernel 你的账户/moss-studio \
+  --host 127.0.0.1 --port 8765
+python scripts/run_server.py
+```
+
+Windows 将多行命令写成一行，或使用 PowerShell 续行符。只启用一个平台时使用 `--providers kaggle` 或 `--providers colab`。自定义持久目录使用 `--data-dir /任意私有目录`，启动时使用向导输出的 `--config` 路径。`--model-dataset 账户/数据集` 可指定九模型数据集的授权副本。
+
+`--no-install` 只生成配置和 notebook，可用于离线准备；在安装虚拟环境前无法启动服务。首次安装仍必须提供登录密码，重跑无交互安装可省略 `--password-file` 来保留密码。
+
+## 检查是否跑通
+
+启动后依次验证两个入口的登录、画师库导入和共享图库，再分别点击开机。机器离线时仍能保存工作流；只有 GPU 检查通过且实际工作流 SHA256 对齐后，页面才确认生效。缺失模型或节点使用已保存来源自动拉取，受限下载在页面填写 Hugging Face、Civitai 或 GitHub 访问令牌，详细说明见 [工作流指南](WORKFLOWS.md)。
+
+使用小尺寸、少步数各生成一张图片，确认真实采样状态、保存的提示词、下载文件与工作流 hash。关机后确认所属平台已释放 GPU，另一平台保持独立工作；已缓存作品应继续可访问。
+
+## 附录：已有手动 VPS 部署
+
+已有 `/home/ubuntu/moss` 部署可以继续保留原独立 panel 服务与 Nginx 路径。下面是旧脚本方式，适用于原先固定用户名和目录的服务器；新安装使用上面的跨平台向导。
 
 ```bash
 python3 -m pip install -r requirements.txt 'kaggle>=1.6,<2'
 python3 build_batch.py
-```
-
-将可用的 Kaggle CLI 凭据单独放到服务器 `.kaggle/kaggle.json`。配置参考 [panel.env.example](../panel/panel.env.example)：
-
-```dotenv
-MOSS_PANEL_PASSWORD="设置自己的登录密码"
-MOSS_SECRET="独立生成的长随机会话签名密钥"
-MOSS_GATEWAY_KEY="GPU 网关的长随机密钥"
-MOSS_API_KEY="第三方图片客户端的独立密钥"
-MOSS_BASE_PATH="/moss"
-MOSS_RUNTIME_PROVIDER="kaggle"
-KAGGLE_CONFIG_DIR="/home/ubuntu/.kaggle"
-```
-
-部署前将 `batch/kernel-metadata.json` 的 `id` 改为自己的 `账户/kernel`，并核对数据集来源。部署脚本由该元数据生成 `MOSS_KERNEL`；在 `.panel.env` 填写同名变量不会覆盖它。
-
-将上述配置填写到项目根目录的 `.panel.env`。已有 Ubuntu 部署脚本固定读取 `/home/ubuntu/moss/.panel.env`，运行用户为 `ubuntu`：
-
-```bash
 cd /home/ubuntu/moss
 cp panel/panel.env.example .panel.env
-# 编辑 .panel.env，填写自己的配置后再运行部署
+# 填写密码、网关密钥、API 密钥、Kaggle 凭据目录和共享数据路径
 chmod 600 .panel.env
 bash panel/setup_vps.sh
 ```
 
-环境文件权限为 `600`，私有目录为 `700`。
+旧 Kaggle 配置使用 `MOSS_BASE_PATH=/moss`，服务 `moss-panel` 监听 `127.0.0.1:25678`。提交前将 `batch/kernel-metadata.json` 的 `id` 与数据集改成自己的；旧部署脚本由该元数据生成 `MOSS_KERNEL`。手动提交 notebook 需要配置并授权 Kaggle Secret `MOSS_GATEWAY_KEY`。
 
-默认服务为 `moss-panel`，监听 `127.0.0.1:25678`。Nginx 将 `/moss/` 前缀剥离后转发给这个服务；HTTPS 域名和 Nginx 配置按服务器环境设置。已有部署更新使用 `bash panel/deploy_moss_path.sh`，它会验证配置和服务，失败时恢复原配置。
+旧 Colab 配置使用 `MOSS_RUNTIME_PROVIDER=colab`、`MOSS_BASE_PATH=/moss-colab`、`MOSS_KERNEL=colab:moss-colab`，服务 `moss-colab-panel` 监听 `127.0.0.1:25679`，其他变量见 [Colab 手动指南](../colab/README.md)。须设置 `MOSS_COLAB_STATE`、`MOSS_COLAB_PYTHON`、`MOSS_COLAB_CLI`、`MOSS_COLAB_AUTH=adc`、`GOOGLE_APPLICATION_CREDENTIALS`、`MOSS_COLAB_KAGGLE_CONFIG` 和 `MOSS_COLAB_ACCESS_FILE`。只有临时 `MOSS_FORCE_URL` 而没有管理状态的配置属于观察模式，不提供自动申请和释放 GPU。
 
-网站开机通过一次性凭证给 notebook 提供网关密钥；若手动提交 notebook，需要在 Kaggle Secrets 配置并授权 `MOSS_GATEWAY_KEY`。模型数据集配置见 [DATASET.md](DATASET.md)。
+这两个旧服务可以共享密码、`MOSS_SECRET`、`MOSS_API_KEY`、`ARTIST_LIBRARY_DB` 和 `MOSS_GALLERY_DB`。分别设置 `MOSS_POWER_STATE_FILE`、`MOSS_WORKFLOW_LIBRARY`、`MOSS_IMAGE_CACHE`，平台导航为 `MOSS_PROVIDER_LINKS='{"kaggle":"/moss/","colab":"/moss-colab/"}'`。旧 Nginx 对每个 panel **剥离对应前缀**，与新统一入口保留前缀的转发方式不同，不要混用。
 
-## 2. 添加 Colab 后端
-
-Colab 使用独立的 `moss-colab-panel` 进程和 `127.0.0.1:25679`，Nginx 对应 `/moss-colab/`。在服务器安装并授权 `google-colab-cli==0.8.0`，将它的 Python / CLI 路径以及私有 ADC 文件传给控制台。
-
-详细操作和环境变量见 [Colab 指南](../colab/README.md)。主要配置包括：
-
-```dotenv
-MOSS_RUNTIME_PROVIDER="colab"
-MOSS_KERNEL="colab:moss-colab"
-MOSS_BASE_PATH="/moss-colab"
-MOSS_COLAB_SESSION="moss-colab"
-MOSS_COLAB_STATE="/home/ubuntu/moss/colab-private/state.json"
-MOSS_COLAB_PYTHON="/home/ubuntu/moss/colab-venv/bin/python"
-MOSS_COLAB_CLI="/home/ubuntu/moss/colab-venv/bin/colab"
-MOSS_COLAB_AUTH="adc"
-GOOGLE_APPLICATION_CREDENTIALS="/home/ubuntu/moss/colab-private/oauth-adc.json"
-MOSS_COLAB_KAGGLE_CONFIG="/home/ubuntu/.kaggle/kaggle.json"
-MOSS_COLAB_ACCESS_FILE="/home/ubuntu/moss/colab-private/access.json"
-```
-
-两个服务可以共用密码、`MOSS_SECRET` 和 `MOSS_API_KEY`，但不能共用电源、运行时或工作流状态文件。Colab 管理器持久保存分配 UUID 与拥有的 endpoint，申请期间持续更新状态；释放成功以 Google 返回的运行时列表为准。
-
-只有 `MOSS_FORCE_URL`、没有 `MOSS_COLAB_STATE` 的 Colab 面板属于观察模式：读取已有运行时，不提供自动申请或释放 GPU，也不自动覆盖服务器选择的工作流。
-
-## 3. 设置独立状态与共享图库
-
-| 配置 | Kaggle 示例 | Colab 示例 |
-|---|---|---|
-| `MOSS_POWER_STATE_FILE` | `/home/ubuntu/moss/kaggle-private/power.json` | `/home/ubuntu/moss/colab-private/power.json` |
-| `MOSS_WORKFLOW_LIBRARY` | `/home/ubuntu/moss/kaggle-private/library.json` | `/home/ubuntu/moss/colab-private/library.json` |
-| `MOSS_IMAGE_CACHE` | `/home/ubuntu/moss/kaggle-private/images` | `/home/ubuntu/moss/colab-private/images` |
-| `ARTIST_LIBRARY_DB` | 共享 `/home/ubuntu/moss/artist-library.sqlite3` | 同左 |
-| `MOSS_GALLERY_DB` | 共享 `/home/ubuntu/moss/gallery.sqlite3` | 同左 |
-
-两个服务还需要相同的平台导航：
-
-```dotenv
-MOSS_PROVIDER_LINKS='{"kaggle":"/moss/","colab":"/moss-colab/"}'
-```
-
-图库索引保存提示词和生成参数；每种 GPU 的 PNG 进入自己的缓存目录。首次成功传到服务器的图片在 GPU 释放后仍可访问。网页新图会自动保存参数，旧缓存图若缺少参数则如实显示未知。
-
-备份共享 SQLite 文件、两套电源 / 工作流文件、私有环境配置和两个图片缓存目录。更新源码时保留这些目录，不放进 GPU 的 `/content` 临时磁盘。删除图库作品会记录持久删除标记，同时移除对应服务器 PNG；旧记录再次提交不会恢复它。
-
-## 4. 接入 Cloudflare
-
-使用 [cloudflare/README.md](../cloudflare/README.md) 配置两套后端。默认公开路径与 Nginx 一致：`/moss/` 和 `/moss-colab/`。共同登录模式需要后端共享会话签名；独立签名的后端使用独立登录模式。
-
-Cloudflare 自动同步 HTML、CSS、JavaScript 和壁纸，代理登录、管理、图库、工作流、画师库和图片接口。Python 与 GPU 权重仍按以上流程部署。私有 Kaggle、Google、图片平台访问凭据留在服务器，不放入 Worker 静态资源。
-
-## 5. 更新与检查
-
-先确认没有正在执行或排队的生成任务，再更新并重启控制台。申请 / 部署 GPU 期间避免重启所属控制台，以免中断它的管理进程。
+旧源码更新命令：
 
 ```bash
 python3 build_batch.py
@@ -115,6 +159,4 @@ sudo systemctl restart moss-panel moss-colab-panel
 sudo systemctl is-active moss-panel moss-colab-panel
 ```
 
-然后重新构建并部署 Cloudflare。验证两入口登录、状态、工作流 hash、图库、图片下载及实际流式生图；用复制的测试图片检查单张和跨平台批量删除。测试完成后按需要关机，并确认平台已释放运行时。
-
-首次生图需要加载模型，T4 上原六 LoRA、512×512、8 步冷请求约 94 秒，热请求约 14–20 秒。查看网页的真实采样阶段与服务器任务队列，避免在网络超时后重复提交已经接受的任务。
+旧 `panel/deploy_moss_path.sh` 仍用于原服务器环境的配置验证和部署恢复。可以继续使用已有服务器模式，或按 [Cloudflare 指南](../cloudflare/README.md) 另行部署独立 Worker。将旧环境迁移到新向导前，先备份私有环境文件、两套电源和工作流、共享 SQLite 与图片缓存；向导不会自动迁移旧目录。

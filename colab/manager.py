@@ -12,6 +12,8 @@ import traceback
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from colab.process_utils import exclusive_lock, terminate_tree, relay_private_log
 ALLOCATION_HEARTBEAT_SECONDS = 10
 
 
@@ -88,20 +90,17 @@ class Supervisor:
                    '--kaggle-config', os.environ['MOSS_COLAB_KAGGLE_CONFIG'],
                    '--access-file', os.environ['MOSS_COLAB_ACCESS_FILE'],
                    '--tunnel', '--refresh-gateway']
-        with (self.state_path.parent/'deploy.log').open('ab') as log:
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
+        log_worker = relay_private_log(process, self.state_path.parent/'deploy.log', os.environ)
         now = time.monotonic()
         deadline = now + 1800
         heartbeat_at = now
         while process.poll() is None:
             cancel = read(self.power_path).get('desired') == 'off'
             if cancel or time.monotonic() > deadline:
-                os.killpg(process.pid, signal.SIGTERM)
-                try: process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
-                    process.wait(timeout=10)
+                terminate_tree(process)
+                log_worker.join(timeout=5)
                 if cancel: return False
                 raise RuntimeError('deployment timed out')
             now = time.monotonic()
@@ -109,8 +108,9 @@ class Supervisor:
                 self.save()
                 heartbeat_at = now
             self.sleep(1)
+        log_worker.join(timeout=5)
         if process.returncode: raise RuntimeError('deployment failed')
-        tunnel = read(ROOT/'output/colab/tunnel.json')
+        tunnel = read(Path(os.environ.get('MOSS_COLAB_OUTPUT_DIR', str(ROOT/'output/colab')))/'tunnel.json')
         if not str(tunnel.get('url', '')).startswith('https://'):
             raise RuntimeError('missing HTTPS gateway')
         self.save(url=tunnel['url'], phase='ready',
@@ -207,7 +207,7 @@ class Supervisor:
         except Exception:
             # Only allocation/registration/deployment failures trigger cleanup.
             # SDK exception text can contain tokens, so never publish it.
-            traceback.print_exc()  # supervisor stdout is the private manager.log
+            print('Colab allocation/registration/deployment failed; exception details omitted to protect credentials', flush=True)
             self.save(phase='error', failed_request=request_id,
                       detail='Colab 部署失败，请查看服务器私有 deploy.log')
             if (endpoint or read(self.state_path).get('pending_allocation')) and self.stop_owned(endpoint, cleanup=True):
@@ -219,7 +219,7 @@ def sdk_dependencies(session):
     from colab_cli.client import Accelerator, Assignment, Client, Prod, Variant
     from colab_cli.state import SessionState, StateStore
     client = Client(Prod(), get_credentials(provider=AuthProvider.ADC))
-    store = StateStore()
+    store = StateStore(os.environ.get('MOSS_COLAB_CLI_CONFIG'))
     def register(assignment, kernel_id):
         info = assignment.runtime_proxy_info
         store.add(SessionState(name=session, endpoint=assignment.endpoint, token=info.token,
@@ -233,14 +233,12 @@ def sdk_dependencies(session):
 
 
 def supervise():
-    import fcntl  # Deployment is Linux; unit tests do not import platform SDKs.
     state_path = Path(os.environ['MOSS_COLAB_STATE'])
     power_path = Path(os.environ['MOSS_POWER_STATE_FILE'])
     session = os.environ.get('MOSS_COLAB_SESSION', 'moss-colab')
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    with state_path.with_suffix('.lock').open('a') as lock:
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError: return
+    with exclusive_lock(state_path.with_suffix('.lock')) as acquired:
+        if not acquired: return
         pid_path = state_path.with_suffix('.pid')
         pid_path.write_text(str(os.getpid()), encoding='utf-8')
         manager = None
@@ -253,7 +251,7 @@ def supervise():
                                              allocate=allocate, register=register, reconcile=reconcile)
                     manager.tick()
                 except Exception:
-                    traceback.print_exc()
+                    print('Colab credentials/state operation failed; private exception details omitted', flush=True)
                     # Keep one worker alive on auth/state errors rather than
                     # repeatedly launching workers or falsely claiming off.
                     if manager is None:

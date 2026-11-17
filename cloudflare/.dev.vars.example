@@ -1,8 +1,4 @@
-# Copy to .dev.vars for local development. Never put login or GPU keys here.
-MOSS_BACKEND_URL="http://127.0.0.1:25678"
-MOSS_PUBLIC_BASE_PATH="/moss"
-# Optional second Python panel; its URL includes the nginx path prefix.
-# MOSS_COLAB_BACKEND_URL="http://127.0.0.1:25679"
-# MOSS_COLAB_PUBLIC_BASE_PATH="/moss-colab"
-# Set true only when both panels share MOSS_SECRET and the login password.
-MOSS_SHARED_SESSION="false"
+# Local development only. No Python server is needed.
+MOSS_PANEL_PASSWORD="local-development-password"
+MOSS_SECRET="local-development-session-secret-replace-for-production"
+MOSS_API_KEY="local-development-api-key"

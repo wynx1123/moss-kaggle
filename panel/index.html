@@ -329,9 +329,9 @@
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
 </style>
-<link rel="stylesheet" href="studio.css?v=2.6.3" />
-<script src="studio.js?v=2.6.3"></script>
-<script src="progress.js?v=2.6.3"></script>
+<link rel="stylesheet" href="studio.css?v=3.0.0" />
+<script src="studio.js?v=3.0.0"></script>
+<script src="progress.js?v=3.0.0"></script>
 </head>
 <body>
 
@@ -817,7 +817,7 @@ async function refreshStatus(){
   if (s.kaggle_url?.startsWith("https://www.kaggle.com/code/")) cancelLink.href = s.kaggle_url;
   $("#mHint").textContent = p === "stopping" ? "停止请求已保存。只有 Kaggle 返回结束状态才确认停止；旧 notebook 需到平台点 Cancel Run。"
     : p === "ready" ? "引擎在线，空闲关机策略在下方设置；首次出图仍需要读取模型到内存。"
-    : p === "off" || p === "error" ? "大模型来自挂载数据集。开机仍需等待 GPU 并启动环境，耗时以实际记录为准。" : hint;
+    : p === "off" || p === "error" ? "开机需要等待 GPU、准备模型并启动环境，耗时以实际记录为准。" : hint;
   if (M.runtimeProvider === 'colab' && !M.runtimeManaged) $("#mHint").textContent = '此会话在 Colab 中运行。请回到 Colab 断开并删除运行时以释放 GPU；作品请先下载保存。';
 
   updateButtons();
@@ -885,7 +885,7 @@ async function saveGalleryResult(it){
     const r = await postJson("api/gallery",it);
     if (!r.ok || r.j.ok === false || r.j.error) throw new Error("gallery save failed");
     if (r.j.item) { Object.assign(it,r.j.item,{gallerySaved:true}); persistHistory(); renderOut(); }
-  } catch(e){ toast("作品已显示，本地记录已保留；服务器图库保存未完成。",{bad:true}); }
+  } catch(e){ toast("作品已显示，本地记录已保留；图库保存未完成。",{bad:true}); }
 }
 async function loadGallery(){
   if (galleryState.loading) return;
@@ -909,11 +909,11 @@ async function loadGallery(){
     galleryState.offset += r.j.items.length;
     galleryState.total = Number(r.j.total)||galleryState.offset;
     galleryState.available = true;
-    $("#galleryStatus").textContent = `已读取服务器图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
+    $("#galleryStatus").textContent = `已读取图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
     $("#btnGalleryMore").hidden = galleryState.offset >= galleryState.total || !r.j.items.length;
     persistHistory(); renderOut();
   } catch(e){
-    $("#galleryStatus").textContent = "服务器图库暂时无法读取，仍可浏览当前浏览器的作品记录。";
+    $("#galleryStatus").textContent = "图库暂时无法读取，仍可浏览当前浏览器的作品记录。";
     $("#btnGalleryMore").hidden = false; $("#btnGalleryMore").textContent = "重新读取图库";
   } finally { galleryState.loading = false; $("#btnGalleryMore").disabled = false; }
 }
@@ -968,7 +968,7 @@ async function deleteGalleryItems(items){
   }
   galleryDeleting = false; persistHistory(); renderOut(); $("#lbDelete").disabled = false;
   if (!$("#lb").hidden){ lbI = Math.min(lbI,lbItems.length-1); if (lbI < 0) closeLb(); else showLb(); }
-  if (galleryState.available) $("#galleryStatus").textContent = `已读取服务器图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
+  if (galleryState.available) $("#galleryStatus").textContent = `已读取图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
   toast(failed ? `已删除 ${done} 张；${failed} 张删除失败，作品已保留，请重试。` : `已删除 ${done} 张作品`,{bad:!!failed});
 }
 let galleryView = lsGet("moss.gallery.view.v1", "gallery") === "cards" ? "cards" : "gallery";
@@ -1031,7 +1031,7 @@ $("#out").addEventListener("click", e => {
   else if (b.dataset.act === "delete") deleteGalleryItems([it]);
 });
 $("#btnClearRes").onclick = async () => {
-  if (!(await confirmDlg({ title:"清空浏览器记录？", text:"只清除当前浏览器的记录和收藏。服务器图库中的作品会保留。", ok:"清空", danger:true }))) return;
+  if (!(await confirmDlg({ title:"清空浏览器记录？", text:"只清除当前浏览器的记录和收藏。图库中的作品会保留。", ok:"清空", danger:true }))) return;
   HIST = HIST.filter(it => it.gallerySaved).map(it => ({...it,favorite:false,galleryOnly:true})); gallerySelected.clear(); lsSet(LS.hist,[]); renderOut();
 };
 function reuse(it){
@@ -1399,7 +1399,7 @@ async function wfCheckName(name){
 async function wfUseName(name){
   const r = await postJson("api/workflows/use", {name});
   if (r.j.report) wfReport(name, r.j.report);
-  toast(errText(r.j.error) || ("已启用 " + name),{bad:!!r.j.error});
+  toast(errText(r.j.error) || (r.j.runtime_verified === false ? "已保存选择，GPU 开机后检查生效：" + name : "已启用 " + name),{bad:!!r.j.error});
 }
 $("#wfList").addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -1494,10 +1494,10 @@ loadGallery();
 refresh(); setInterval(refresh, 3000);
 setTimeout(wfRefresh, 800);
 </script>
-<script src="prompt-library.js?v=2.6.3"></script>
-<script src="artist_library.js?v=2.6.3"></script>
-<script src="workflow_install.js?v=2.6.3"></script>
-<script src="power_controls.js?v=2.6.3"></script>
-<script src="runtime_switch.js?v=2.6.3"></script>
+<script src="prompt-library.js?v=3.0.0"></script>
+<script src="artist_library.js?v=3.0.0"></script>
+<script src="workflow_install.js?v=3.0.0"></script>
+<script src="power_controls.js?v=3.0.0"></script>
+<script src="runtime_switch.js?v=3.0.0"></script>
 </body>
 </html>

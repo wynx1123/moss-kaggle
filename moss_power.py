@@ -106,7 +106,7 @@ def fetch_bootstrap_key(url, kernel, ticket):
         raise ValueError('bootstrap requires HTTPS')
     request = urllib.request.Request(url.rstrip('/') + '/api/bootstrap-key',
         data=json.dumps({'kernel': kernel, 'ticket': ticket}).encode(),
-        headers={'Content-Type': 'application/json', 'User-Agent': 'MOSS-PowerGuard/1.0'})
+        headers={'Content-Type': 'application/json', 'User-Agent': os.environ.get('MOSS_HTTP_USER_AGENT', 'MOSS-PowerGuard/1.0')})
     try:
         with urllib.request.urlopen(request, timeout=20) as response:
             data = json.loads(response.read(8192))
@@ -130,7 +130,7 @@ def fetch_policy(url, kernel, key, timeout=8):
     challenge = secrets.token_hex(16)
     query = urllib.parse.urlencode({'challenge': challenge, 'kernel': kernel})
     request = urllib.request.Request(url.rstrip('/') + '/api/power-policy?' + query,
-        headers={'Cache-Control': 'no-cache', 'Accept': 'application/json', 'User-Agent': 'MOSS-PowerGuard/1.0'})
+        headers={'Cache-Control': 'no-cache', 'Accept': 'application/json', 'User-Agent': os.environ.get('MOSS_HTTP_USER_AGENT', 'MOSS-PowerGuard/1.0')})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         data = json.loads(response.read(8192))
     expected = policy_proof(challenge, kernel, {'desired': data['desired'], **data['policy']}, key)
@@ -258,7 +258,7 @@ def fetch_power(url, kernel, key, timeout=8):
     request = urllib.request.Request(url.rstrip('/') + '/api/power-state?' + query,
                                      headers={'Cache-Control': 'no-cache',
                                               'Accept': 'application/json',
-                                              'User-Agent': 'MOSS-PowerGuard/1.0'})
+                                              'User-Agent': os.environ.get('MOSS_HTTP_USER_AGENT', 'MOSS-PowerGuard/1.0')})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         data = json.loads(response.read(4096))
     desired = verify_power(data, challenge, kernel, key)

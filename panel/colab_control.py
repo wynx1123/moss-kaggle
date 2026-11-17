@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 import uuid
+from colab.process_utils import lock_is_held, relay_private_log
 
 
 class ColabControl:
@@ -15,8 +16,10 @@ class ColabControl:
 
     def ensure_worker(self):
         # Remember a freshly launched process until its PID file is written.
-        # The Linux flock in the supervisor handles inter-process duplicates.
+        # The supervisor holds a portable OS lock for its entire lifetime.
         if self.worker is not None and self.worker.poll() is None:
+            return
+        if lock_is_held(self.path.with_suffix('.lock')):
             return
         pid_path = self.path.with_suffix('.pid')
         if pid_path.exists():
@@ -30,9 +33,9 @@ class ColabControl:
             return
         self.retry_after = time.monotonic() + 30
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with (self.path.parent/'manager.log').open('ab') as log:
-            self.worker = subprocess.Popen([self.python, '-u', str(self.root/'colab/manager.py')],
-                cwd=self.root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        self.worker = subprocess.Popen([self.python, '-u', str(self.root/'colab/manager.py')],
+            cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        relay_private_log(self.worker, self.path.parent/'manager.log', os.environ)
 
     def snapshot(self):
         try:
