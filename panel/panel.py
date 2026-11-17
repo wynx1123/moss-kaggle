@@ -1,0 +1,1260 @@
+#!/usr/bin/env python3
+"""MOSS 控制台：手机/电脑打开网页 → 登录 / 开机 / 关机 / 生图 / 管理。
+
+跑在常驻 VPS 上，负责：
+  * 登录鉴权：cookie session（HMAC-SHA256，stdlib 实现），生图协议白名单额外支持 Bearer
+  * 调 Kaggle CLI 启动 batch kernel（开机）
+  * 调 Kaggle 机器上的 /shutdown 释放 GPU（关机）
+  * 反向代理生成请求，避免浏览器跨域
+  * /admin 管理面板与 /api/admin/* 运维接口
+
+环境变量：
+  MOSS_PANEL_PASSWORD  必填，控制台登录密码；未设置时拒绝启动
+  MOSS_SECRET          可选，session 签名密钥；未设置则随机生成并持久化到 ~/moss/.secret
+  MOSS_API_KEY         可选，设置后标准生图接口及 /api/generate 额外接受 Bearer
+  MOSS_PROXY_TIMEOUT   上游读取超时秒数，默认 3700（4 张各 900 秒加转发余量）
+  MOSS_GATEWAY_KEY     网关鉴权与发现消息签名密钥；兼容旧配置时回退到 MOSS_API_KEY
+  MOSS_KERNEL / MOSS_NTFY / MOSS_BATCH_DIR / KAGGLE_CONFIG_DIR / MOSS_FORCE_URL 语义不变
+"""
+from __future__ import annotations
+
+import base64
+import asyncio
+import collections
+import hashlib
+import hmac
+import html
+import json
+import gzip
+import logging
+import os
+import pathlib
+import platform
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+import httpx
+import anyio
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from moss_security import verify_discovery, verify_identity
+from moss_power import PowerStore, power_proof, policy_proof, validate_policy
+from workflow_support import MAX_BYTES, WorkflowError
+if __package__:
+    from .workflow_library import WorkflowLibrary, LibraryError
+else:
+    from workflow_library import WorkflowLibrary, LibraryError
+
+PANEL_VERSION = "2.5.3"
+PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
+BASE = pathlib.Path(__file__).parent
+CFG = {
+    "kernel": os.environ.get("MOSS_KERNEL", "parklijie/moss-anime-api2"),
+    "ntfy": os.environ.get("MOSS_NTFY", "moss-img-7f3a91"),
+    "batch_dir": os.environ.get("MOSS_BATCH_DIR", "/opt/moss/batch"),
+    "kaggle_cfg": os.environ.get("KAGGLE_CONFIG_DIR", "/root/.kaggle"),
+    "page_title": "MOSS 生图",
+    "force_url": os.environ.get("MOSS_FORCE_URL", "").strip(),
+}
+
+# ---------------------------------------------------------------- 鉴权常量
+
+SESSION_COOKIE = "moss_session"
+SESSION_TTL = 30 * 24 * 3600          # 2592000 秒 = 30 天
+LOGIN_MAX_FAILS = 5                   # 同一 IP 连续失败次数上限
+LOGIN_LOCK_SECONDS = 60               # 触发上限后锁定秒数
+
+STARTED_AT = time.time()
+
+# ---------------------------------------------------------------- 日志：内存环形缓冲
+
+LOG_BUFFER: collections.deque[str] = collections.deque(maxlen=200)
+
+
+class _MemoryLogHandler(logging.Handler):
+    """把 INFO 及以上的日志收进内存环形缓冲，供 /api/admin/info 读取。"""
+
+    def emit(self, record: logging.LogRecord) -> None:  # noqa: D102 - logging API
+        try:
+            LOG_BUFFER.append(self.format(record))
+        except Exception:
+            pass
+
+
+def _setup_logging() -> logging.Logger:
+    logger = logging.getLogger("moss.panel")
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(h, _MemoryLogHandler) for h in logger.handlers):
+        fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+        mem = _MemoryLogHandler()
+        mem.setLevel(logging.INFO)
+        mem.setFormatter(fmt)
+        logger.addHandler(mem)
+        # 标准输出/错误保持可用：VPS 上 journalctl -u moss-panel 照样能看到
+        stream = logging.StreamHandler()
+        stream.setLevel(logging.INFO)
+        stream.setFormatter(fmt)
+        logger.addHandler(stream)
+        logger.propagate = False
+    return logger
+
+
+log = _setup_logging()
+
+# ---------------------------------------------------------------- 启动前校验
+
+PASSWORD = os.environ.get("MOSS_PANEL_PASSWORD", "")
+if not PASSWORD:
+    log.warning("环境变量 MOSS_PANEL_PASSWORD 未设置，拒绝启动（不允许空密码兜底）")
+    raise SystemExit(2)
+
+
+def _load_secret() -> bytes:
+    """MOSS_SECRET 优先；否则生成 32 字节随机密钥并持久化到 ~/moss/.secret。"""
+    env_secret = (os.environ.get("MOSS_SECRET") or "").strip()
+    if env_secret:
+        log.info("使用环境变量 MOSS_SECRET 作为会话签名密钥")
+        return env_secret.encode("utf-8")
+
+    path = pathlib.Path(os.environ.get("MOSS_SECRET_FILE") or pathlib.Path.home() / "moss" / ".secret")
+    try:
+        if path.is_file():
+            data = path.read_text(encoding="utf-8").strip()
+            if data:
+                log.info("复用已持久化的会话签名密钥：%s", path)
+                return data.encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = secrets.token_urlsafe(32)          # 32 字节随机熵
+        path.write_text(data + "\n", encoding="utf-8")
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        log.info("已生成会话签名密钥并保存到：%s", path)
+        return data.encode("utf-8")
+    except Exception as e:                        # 磁盘只读 / 无 home 等：降级为临时密钥
+        log.warning("会话签名密钥无法持久化（%s），本次使用临时密钥，重启后 cookie 会失效", e)
+        return secrets.token_bytes(32)
+
+
+MOSS_API_KEY = (os.environ.get("MOSS_API_KEY") or "").strip()
+GATEWAY_KEY = (os.environ.get("MOSS_GATEWAY_KEY") or MOSS_API_KEY).strip()
+if not GATEWAY_KEY:
+    raise SystemExit("MOSS_GATEWAY_KEY is required for authenticated upstream access")
+SESSION_SECRET = _load_secret()
+
+# 反向代理前缀，例如 "/moss"；nginx 把 /moss/ 剥掉后转发到这里，
+# 浏览器侧靠 HTML 里的 <base href="__BASE__/"> 生成带前缀的 URL。
+BASE_PATH = (os.environ.get("MOSS_BASE_PATH") or "").rstrip("/")
+if BASE_PATH and not BASE_PATH.startswith("/"):
+    BASE_PATH = "/" + BASE_PATH
+
+
+def _html(name: str) -> str:
+    return (BASE / name).read_text(encoding="utf-8").replace("__BASE__", BASE_PATH)
+
+# ---------------------------------------------------------------- state
+
+LOCK = threading.Lock()
+PUSH_RUNNING = False
+PUSH_OLD_URL = None
+PUSH_CANCEL = threading.Event()
+POWER = PowerStore(os.environ.get('MOSS_POWER_STATE_FILE', str(BASE / 'workflow_data' / 'power.json')), CFG['kernel'])
+if POWER.snapshot()['desired'] == 'off':
+    PUSH_CANCEL.set()
+STATE = {
+    "phase": "stopping" if PUSH_CANCEL.is_set() else "checking",
+    "kaggle": "UNKNOWN",     # RUNNING / COMPLETE / ERROR / QUEUED ...
+    "url": None,
+    "detail": "",
+    "since": 0.0,            # 阶段开始时间
+    "push_at": POWER.snapshot().get('push_at', 0.0),
+    "last_error": "",
+    "steps": 8,
+}
+
+_HEALTH_LOCK = threading.Lock()
+UPSTREAM_HEALTH = {
+    "ok": None,              # None=还没检查过，True/False=最近一次结果
+    "at": 0.0,
+    "at_text": "",
+    "detail": "尚未检查",
+    "url": "",
+}
+
+# 登录失败计数：ip -> {"count": 连续失败次数, "until": 锁定到期时间}
+LOGIN_FAILS: dict[str, dict] = {}
+LOGIN_LOCK = threading.Lock()
+
+app = FastAPI(title="MOSS control panel")
+
+
+# ---------------------------------------------------------------- logging helpers
+
+def _set(**kw):
+    with LOCK:
+        old_phase = STATE["phase"]
+        changed_phase = bool(kw.get("phase")) and kw["phase"] != old_phase
+        STATE.update(kw)
+        if changed_phase:
+            STATE["since"] = time.time()
+        detail = kw.get("detail")
+    if changed_phase:
+        log.info("状态 %s → %s%s", old_phase, kw["phase"], ("：" + detail) if detail else "")
+
+
+def _note_health(ok: bool, url: str, detail: str = ""):
+    """记录上游最近一次健康检查结果（只在结果变化时打日志，避免刷屏）。"""
+    with _HEALTH_LOCK:
+        prev = UPSTREAM_HEALTH.get("ok")
+        UPSTREAM_HEALTH.update({
+            "ok": bool(ok),
+            "at": time.time(),
+            "at_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            "detail": detail or ("健康检查通过" if ok else "健康检查失败"),
+            "url": url,
+        })
+    if prev is not None and prev != bool(ok):
+        if ok:
+            log.info("上游健康检查恢复正常：%s", url)
+        else:
+            log.warning("上游健康检查失败：%s（%s）", url, detail or "-")
+
+
+# ---------------------------------------------------------------- auth: token
+
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64u_decode(text: str) -> bytes:
+    pad = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def _sign(ts_bytes: bytes) -> bytes:
+    return hmac.new(SESSION_SECRET, ts_bytes, hashlib.sha256).digest()
+
+
+def make_session_token(expiry: int | None = None) -> str:
+    """token = base64url(expiry_ts) + "." + base64url(hmac_sha256(secret, expiry_ts))"""
+    exp = int(expiry if expiry is not None else time.time() + SESSION_TTL)
+    ts = str(exp).encode("ascii")
+    return f"{_b64u_encode(ts)}.{_b64u_encode(_sign(ts))}"
+
+
+def verify_session_token(token: str | None) -> bool:
+    if not token or token.count(".") != 1:
+        return False
+    ts_part, sig_part = token.split(".", 1)
+    try:
+        ts_bytes = _b64u_decode(ts_part)
+        sig = _b64u_decode(sig_part)
+        expiry = int(ts_bytes.decode("ascii"))
+    except Exception:
+        return False
+    if not hmac.compare_digest(sig, _sign(ts_bytes)):
+        return False
+    return expiry > int(time.time())
+
+
+def _cookie_from_header(header: str, name: str) -> str | None:
+    """手写 cookie 解析兜底：畸形 cookie 也不能让请求 500。"""
+    for part in (header or "").split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip('"')
+    return None
+
+
+def _session_token(request: Request) -> str | None:
+    try:
+        token = request.cookies.get(SESSION_COOKIE)
+    except Exception:                     # Starlette 的 cookie 解析异常时回退
+        token = None
+    if token:
+        return token
+    return _cookie_from_header(request.headers.get("cookie", ""), SESSION_COOKIE)
+
+
+def _session_valid(request: Request) -> bool:
+    return verify_session_token(_session_token(request))
+
+
+def _bearer_ok(request: Request) -> bool:
+    """生图协议白名单使用，且必须显式设置了 MOSS_API_KEY。"""
+    if not MOSS_API_KEY:
+        return False
+    auth = request.headers.get("authorization", "") or ""
+    parts = auth.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    return hmac.compare_digest(parts[1].strip().encode("utf-8"), MOSS_API_KEY.encode("utf-8"))
+
+
+# ---------------------------------------------------------------- auth: 防爆破
+
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _client_ip(request: Request) -> str:
+    """登录限流用的真实来源 IP。
+
+    面板只监听 127.0.0.1，前面是本机 nginx（再前面是 Cloudflare），
+    所以只有来自 loopback 的请求才采信代理头，避免外部伪造绕过限流。
+    """
+    try:
+        peer = request.client.host if request.client else "unknown"
+    except Exception:
+        peer = "unknown"
+    if peer in LOOPBACK:
+        for header in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+            val = (request.headers.get(header) or "").split(",")[0].strip()
+            if val:
+                return val
+    return peer
+
+
+def _login_locked_for(ip: str) -> int:
+    now = time.time()
+    with LOGIN_LOCK:
+        rec = LOGIN_FAILS.get(ip)
+        if not rec:
+            return 0
+        until = float(rec.get("until") or 0.0)
+        if until > now:
+            return max(1, int(until - now + 0.999))
+        if until:                          # 锁定已到期，清零重新计数
+            LOGIN_FAILS.pop(ip, None)
+        return 0
+
+
+def _login_ok(ip: str) -> None:
+    with LOGIN_LOCK:
+        LOGIN_FAILS.pop(ip, None)
+
+
+def _login_failed(ip: str) -> bool:
+    """记一次失败；返回本轮是否触发锁定。"""
+    now = time.time()
+    with LOGIN_LOCK:
+        if len(LOGIN_FAILS) > 1000:               # 粗粒度防内存膨胀
+            for k in [k for k, v in LOGIN_FAILS.items() if float(v.get("until") or 0) < now]:
+                LOGIN_FAILS.pop(k, None)
+        rec = LOGIN_FAILS.setdefault(ip, {"count": 0, "until": 0.0})
+        rec["count"] = int(rec.get("count") or 0) + 1
+        if rec["count"] >= LOGIN_MAX_FAILS:
+            rec["count"] = 0
+            rec["until"] = now + LOGIN_LOCK_SECONDS
+            return True
+        return False
+
+
+# ---------------------------------------------------------------- auth: 页面
+
+_FALLBACK_LOGIN = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>MOSS 登录</title></head>
+<body style="font-family:sans-serif;background:#0b0f16;color:#e8eef8;padding:24px">
+<h1>MOSS 控制台</h1><form method="post" action="/login">
+<input type="password" name="password" placeholder="密码" autofocus>
+<button type="submit">登录</button></form></body></html>"""
+
+
+def _login_page(error: str = "", status_code: int = 200) -> HTMLResponse:
+    try:
+        page = _html("login.html")
+    except Exception:
+        page = _FALLBACK_LOGIN
+    block = f'<div class="err">{html.escape(error)}</div>' if error else ""
+    return HTMLResponse(page.replace("{{ERROR}}", block), status_code=status_code,
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _read_form(request: Request) -> dict[str, str]:
+    """application/x-www-form-urlencoded 手动解析（不引入 python-multipart）。"""
+    try:
+        raw = (await request.body()).decode("utf-8", "replace")
+        return {k: (v[-1] if v else "") for k, v in
+                urllib.parse.parse_qs(raw, keep_blank_values=True).items()}
+    except Exception:
+        return {}
+
+
+async def _read_json(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise HTTPException(422, "请求体必须是合法 JSON 对象") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(422, "请求体必须是 JSON 对象")
+    return data
+
+
+# ---------------------------------------------------------------- middleware
+
+APPEARANCE_ASSETS = {
+    "/studio.css": ("studio.css", "text/css"),
+    "/studio.js": ("studio.js", "text/javascript"),
+    "/wallpapers/anime.webp": ("wallpapers/anime.webp", "image/webp"),
+    "/wallpapers/mist.svg": ("wallpapers/mist.svg", "image/svg+xml"),
+    "/wallpapers/dusk.svg": ("wallpapers/dusk.svg", "image/svg+xml"),
+}
+PUBLIC_PATHS = {"/login", "/favicon.ico", "/healthz", "/api/power-state", "/api/power-policy", "/api/bootstrap-key", *APPEARANCE_ASSETS}
+CLIENT_PATHS = {"/api/generate", "/api/generate-stream", "/v1/models", "/models", "/v1/images/generations", "/images/generations",
+                "/ai/generate-image", "/ai/generate-image-stream", "/ai/upscale"}
+
+
+def client_error(request: Request, message: str, status: int, report=None):
+    if request.url.path in {"/api/generate", "/api/generate-stream"}:
+        body = {"error": message}
+    elif request.url.path.startswith("/ai/"):
+        body = {"message": message, "statusCode": status}
+    else:
+        body = {"error": {"message": message, "type": "invalid_request_error" if status < 500 else "server_error"}}
+    if report is not None:
+        body["report"] = report
+    return JSONResponse(body, status_code=status)
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    path = request.url.path.rstrip("/") or "/"
+    if path in PUBLIC_PATHS:
+        return await call_next(request)
+    if _session_valid(request):
+        return await call_next(request)
+    if path in CLIENT_PATHS and _bearer_ok(request):
+        return await call_next(request)
+    if (path in CLIENT_PATHS and path not in {"/api/generate", "/api/generate-stream"}) or path.startswith(("/v1/", "/images/", "/ai/")):
+        return client_error(request, "invalid api key", 401)
+    if path == "/api" or path.startswith("/api/"):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return RedirectResponse(url=(BASE_PATH + "/login") if BASE_PATH else "/login", status_code=302)
+
+
+# ---------------------------------------------------------------- kaggle side
+
+def _env() -> dict:
+    e = dict(os.environ)
+    e["KAGGLE_CONFIG_DIR"] = CFG["kaggle_cfg"]
+    e["PYTHONUTF8"] = "1"
+    e["PATH"] = e.get("PATH", "") + os.pathsep + "/usr/local/bin"
+    return e
+
+
+def kaggle_status() -> str:
+    try:
+        r = subprocess.run(["kaggle", "kernels", "status", CFG["kernel"]],
+                           capture_output=True, text=True, timeout=20, env=_env())
+        m = re.search(r'status "([A-Za-z._]+)"', (r.stdout or "") + (r.stderr or ""))
+        if m:
+            return m.group(1).split(".")[-1].upper()
+        return "UNKNOWN"
+    except Exception as e:
+        return "ERR:" + str(e)[:60]
+
+
+def kaggle_quota() -> dict | None:
+    # Run in an isolated process so SDK authentication cannot alter panel state.
+    code = '''import json
+from kaggle.api.kaggle_api_extended import KaggleApi
+from kagglesdk.kernels.types.kernels_api_service import ApiGetAcceleratorQuotaStatisticsRequest
+api=KaggleApi();api.authenticate()
+with api.build_kaggle_client() as client:
+    q=client.kernels.kernels_api_client.get_accelerator_quota_statistics(ApiGetAcceleratorQuotaStatisticsRequest()).gpu_quota
+print(json.dumps({name:getattr(q,name).total_seconds() for name in ['time_used','time_reserved','total_time_allowed']}))
+'''
+    try:
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=20, env=_env())
+        if r.returncode:
+            return None
+        data = json.loads(r.stdout.strip().splitlines()[-1])
+        if set(data) != {'time_used', 'time_reserved', 'total_time_allowed'} or any(type(v) not in (int, float) or not 0 <= v < 1e9 for v in data.values()):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+def push_kernel() -> tuple[bool, str]:
+    ticket = secrets.token_hex(32)
+    try:
+        batch = pathlib.Path(CFG['batch_dir'])
+        metadata = json.loads((batch / 'kernel-metadata.json').read_text())
+        if metadata.get('id') != CFG['kernel'] or metadata.get('is_private') is not True:
+            raise ValueError('启动 notebook 必须匹配当前 kernel 并保持私有')
+        filename = metadata['code_file']
+        if pathlib.Path(filename).is_absolute() or '..' in pathlib.Path(filename).parts:
+            raise ValueError('invalid notebook path')
+        source = (batch / filename).resolve()
+        if not source.is_relative_to(batch.resolve()):
+            raise ValueError('invalid notebook path')
+        notebook = source.read_text(encoding='utf-8')
+        if notebook.count('__MOSS_BOOTSTRAP_TICKET__') != 1:
+            raise ValueError('请重建 notebook，缺少一次性启动凭证入口')
+        with LOCK:
+            policy = POWER.snapshot()
+            if policy['desired'] != 'on' or PUSH_CANCEL.is_set():
+                raise ValueError('开机已取消')
+            POWER.update(bootstrap_hash=hashlib.sha256(ticket.encode()).hexdigest(),
+                         bootstrap_expires=time.time() + policy['startup_minutes'] * 60)
+        quota = kaggle_quota()
+        if quota is None:
+            raise ValueError('无法核实 Kaggle GPU 额度，已停止提交；请稍后重试')
+        available = quota['total_time_allowed'] - quota['time_used'] - quota['time_reserved']
+        if available < 180:
+            raise ValueError('Kaggle GPU 可用额度不足 3 分钟，已停止开机；请等待额度重置')
+        runtime = min(policy['max_runtime_minutes'] * 60, int(available - 60))
+        _set(quota={**quota, 'available_seconds': available, 'session_limit_seconds': runtime})
+        # The uploaded private notebook contains only a short-lived, one-use ticket.
+        with tempfile.TemporaryDirectory(prefix='moss-push-') as tmp:
+            temp = pathlib.Path(tmp)
+            (temp / 'kernel-metadata.json').write_text(json.dumps(metadata), encoding='utf-8')
+            target = temp / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(notebook.replace('__MOSS_BOOTSTRAP_TICKET__', ticket), encoding='utf-8')
+            target.chmod(0o600)
+            if PUSH_CANCEL.is_set() or POWER.snapshot()['desired'] != 'on':
+                raise ValueError('开机已取消')
+            r = subprocess.run(["kaggle", "kernels", "push", "-p", tmp,
+                                '--timeout', str(runtime)],
+                               capture_output=True, text=True, timeout=300, env=_env())
+        out = ((r.stdout or "") + (r.stderr or "")).strip().replace(ticket, '<redacted>')
+        ok = r.returncode == 0 and "successfully pushed" in out.lower()
+        if not ok:
+            POWER.update(bootstrap_hash='', bootstrap_expires=0.0)
+        return ok, out[-400:]
+    except Exception as e:
+        POWER.update(bootstrap_hash='', bootstrap_expires=0.0, awaiting_run=False)
+        return False, str(e).replace(ticket, '<redacted>')[:300]
+
+
+# ---------------------------------------------------------------- tunnel side
+
+def ntfy_urls() -> list[dict]:
+    try:
+        req = urllib.request.Request(
+            f"https://ntfy.sh/{CFG['ntfy']}/json?poll=1&since=12h",
+            headers={"Accept": "text/plain"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = r.read().decode("utf-8", "replace")
+    except Exception:
+        return []
+    out: list[dict] = []
+    for line in body.splitlines():
+        try:
+            msg = json.loads(json.loads(line).get("message", ""))
+        except Exception:
+            continue
+        verified = verify_discovery(msg, CFG["kernel"], GATEWAY_KEY)
+        if verified:
+            out.append(verified)
+    return out
+
+
+def health(url: str, instance: str | None = None) -> dict | None:
+    try:
+        challenge = secrets.token_hex(16)
+        with urllib.request.urlopen(url.rstrip("/") + "/identity?challenge=" + challenge, timeout=10) as r:
+            proof = json.loads(r.read())
+        if not verify_identity(proof, challenge, CFG["kernel"], GATEWAY_KEY, instance):
+            return None
+        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=10) as r:
+            data = json.loads(r.read())
+        if isinstance(data, dict):
+            data["instance"] = proof["instance"]
+            return data
+        return None
+    except Exception:
+        return None
+
+
+def is_ready(data: dict | None) -> bool:
+    return bool(data and data.get("status") == "ok" and data.get("comfy_ready") is True)
+
+
+def gateway_headers() -> dict[str, str]:
+    return {"Authorization": "Bearer " + GATEWAY_KEY}
+
+
+def _shutdown_sync(url: str) -> bool:
+    # Prove possession of the gateway key before sending the bearer credential.
+    if health(url) is None:
+        return False
+    return httpx.post(url.rstrip("/") + "/shutdown", headers=gateway_headers(), timeout=20).status_code == 200
+
+
+def request_stop(reason='手动关机'):
+    with LOCK:
+        POWER.update(desired='off', stop_reason=reason, confirmed_at=0.0)
+        PUSH_CANCEL.set()
+        STATE.update(phase='stopping', since=time.time(), detail=reason + '；停止请求已保存，等待 Kaggle 确认')
+
+
+def lifecycle_tick(now=None):
+    """VPS guard: polls never extend the generation idle deadline."""
+    now = time.time() if now is None else now
+    policy = POWER.snapshot()
+    boot = policy.get('boot_at', 0)
+    if PUSH_CANCEL.is_set() or STATE['phase'] == 'off':
+        return
+    if boot and now - boot >= policy['max_runtime_minutes'] * 60:
+        request_stop('达到最长运行时间')
+        return
+    if boot and STATE['phase'] in {'booting', 'deploying'} and now - boot >= policy['startup_minutes'] * 60:
+        request_stop('启动 / 排队超时')
+        return
+    if STATE['phase'] != 'ready' or not STATE.get('url'):
+        return
+    url = STATE['url']
+    try:
+        info = fetch_activity(url)
+        if not isinstance(info, dict) or type(info.get('pending')) is not int or type(info.get('idle_seconds')) not in (int, float):
+            raise ValueError('invalid gateway activity')
+        with LOCK:
+            STATE['activity'] = {**info, 'checked_at': now, 'instance_url': url}
+        seconds = policy['idle_minutes'] * 60
+        if seconds and info.get('ready') and info['pending'] == 0 and info['idle_seconds'] >= seconds:
+            if conditional_idle_stop(url, seconds):
+                request_stop(f"空闲 {policy['idle_minutes']} 分钟自动关机")
+        elif info.get('accepting') is False:
+            request_stop('实例已开始关机')
+    except (httpx.HTTPError, ValueError, TypeError):
+        with LOCK:
+            STATE['activity'] = None
+
+
+def fetch_activity(url):
+    response = httpx.get(url.rstrip('/') + '/activity', headers=gateway_headers(), timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
+def conditional_idle_stop(url, seconds):
+    response = httpx.post(url.rstrip('/') + '/shutdown-if-idle', headers=gateway_headers(),
+                          json={'idle_seconds': seconds}, timeout=5)
+    return response.status_code == 200 and response.json().get('stopping') is True
+
+
+def _workflow_call(url, method, path, body=None):
+    try:
+        with httpx.Client(timeout=40) as client:
+            r = client.request(method, url.rstrip("/") + "/" + path, json=body, headers=gateway_headers())
+        data = r.json()
+        if r.status_code >= 400:
+            raise LibraryError(str(data.get("error", "上游工作流请求失败")), r.status_code, data.get("report"))
+        return data
+    except httpx.HTTPError as exc:
+        raise LibraryError(f"无法连接工作流网关：{str(exc)[:200]}", 502) from None
+
+
+WORKFLOW_LIBRARY = WorkflowLibrary(
+    os.environ.get("MOSS_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
+
+
+# ------------------------------------------------------------------- tunables
+
+def poller():
+    last_kaggle = 0.0
+    last_ntfy = 0.0
+    while True:
+        try:
+            ready_instance = None
+            now = time.time()
+            if CFG.get("force_url") and health(CFG["force_url"]) is not None:
+                _set(url=CFG["force_url"])
+            if now - last_kaggle > (5 if PUSH_CANCEL.is_set() else 20) or STATE["kaggle"] in ("UNKNOWN", "ERR"):
+                last_kaggle = now
+                st = kaggle_status()
+                if st != STATE["kaggle"]:
+                    _set(kaggle=st)
+
+            # 隧道地址随时可能变（重启就是新域名）：从最新往旧找，选第一个还活着的
+            if now - last_ntfy > 60 and not CFG.get("force_url"):
+                last_ntfy = now
+                cands = ntfy_urls()
+                if cands:
+                    chosen = None
+                    for candidate in sorted(cands, key=lambda c: c["issued_at"], reverse=True)[:10]:
+                        u = candidate["url"]
+                        if is_ready(health(u, candidate["instance"])):
+                            chosen = u
+                            break
+                    if chosen and chosen != STATE["url"]:
+                        _set(url=chosen)
+                        if STATE["phase"] in ("booting", "deploying"):
+                            _set(phase="ready", detail="已连上可用实例")
+
+            k = STATE["kaggle"]
+            if k in {'RUNNING', 'QUEUED'} and POWER.snapshot().get('awaiting_run'):
+                POWER.update(awaiting_run=False)
+            if k == "RUNNING":
+                if STATE.get("push_at"):
+                    _set(push_at=0.0)
+                url = STATE["url"]
+                h = health(url) if url else None
+                if url:
+                    _note_health(is_ready(h), url,
+                                 f"steps={h.get('steps')}" if h else "无法连接上游 /health")
+                if PUSH_CANCEL.is_set() or STATE["phase"] == "stopping":
+                    _set(phase="stopping", detail="已请求关机，等待实例退出")
+                    if h is not None:
+                        _shutdown_sync(url)
+                elif is_ready(h):
+                    ready_instance = h.get("instance")
+                    with LOCK:
+                        STATE['startup'] = h.get('startup', {})
+                    _set(phase="ready", steps=h.get("steps", STATE["steps"]),
+                         detail="机器就绪，可以出图")
+                elif STATE["phase"] != "stopping":
+                    _set(phase="deploying", detail="机器在跑，正在下载权重 / 起服务")
+            elif k in ("QUEUED",):
+                old_ok = health(STATE["url"]) if STATE["url"] else None
+                if STATE["url"]:
+                    _note_health(is_ready(old_ok), STATE["url"],
+                                 "旧实例仍可服务" if old_ok else "旧实例不可用")
+                if PUSH_CANCEL.is_set() or STATE["phase"] == "stopping":
+                    _set(phase="stopping", detail="停止请求已保存；Kaggle 队列尚未确认撤销。新版实例启动时会立即退出；可到 Kaggle 点 Cancel Run")
+                    if old_ok is not None:
+                        _shutdown_sync(STATE["url"])
+                elif is_ready(old_ok):
+                    ready_instance = old_ok.get("instance")
+                    _set(phase="ready", steps=old_ok.get("steps", STATE["steps"]),
+                         detail="新实例在排队，当前用的是上一个还活着的实例")
+                else:
+                    limit = STATE.get('quota', {}).get('session_limit_seconds')
+                    suffix = f"（本次最多 {int(limit) // 60} 分钟）" if limit else ''
+                    _set(phase="booting", detail="Kaggle 队列中，等待分配 GPU" + suffix)
+            elif k == 'CANCEL_ACKNOWLEDGED':
+                policy = POWER.snapshot()
+                confirmed = STATE['phase'] == 'off' and policy['desired'] == 'off' and policy.get('confirmed_at')
+                quota = None if confirmed or policy['desired'] == 'on' or PUSH_RUNNING else kaggle_quota()
+                # Quota I/O can overlap a new on request. Recheck the current
+                # intent under the same lock as on/off admission before writing.
+                with LOCK:
+                    current = POWER.snapshot()
+                    old_phase = STATE['phase']
+                    if PUSH_RUNNING or current['desired'] == 'on':
+                        STATE.update(phase='booting', detail='已提交新开机，等待 Kaggle 刷新运行状态')
+                    elif STATE['phase'] == 'off' and current.get('confirmed_at'):
+                        pass
+                    elif quota is not None and quota['time_reserved'] == 0 and not current.get('awaiting_run'):
+                        STATE.update(phase='off', url=None, quota=quota, detail='Kaggle 已取消，GPU 预留额度为 0，已确认停止')
+                        POWER.update(desired='off', confirmed_at=now, bootstrap_hash='', bootstrap_expires=0.0)
+                    else:
+                        STATE.update(phase='stopping', detail='Kaggle 已接收取消请求，等待 GPU 预留额度归零；尚未确认已释放')
+                    if old_phase != STATE['phase']:
+                        STATE['since'] = now
+            elif k in ("COMPLETE", "CANCELLED", "ERROR"):
+                policy = POWER.snapshot()
+                # Old terminal results do not describe the run we just submitted.
+                just_pushed = policy.get('awaiting_run') and policy['desired'] == 'on'
+                if PUSH_RUNNING:
+                    pass
+                elif PUSH_CANCEL.is_set() and POWER.snapshot().get('awaiting_run') and k != 'CANCELLED':
+                    _set(phase="stopping", detail="关机请求已记录，等待 Kaggle 刷新新实例状态")
+                elif STATE["phase"] == "stopping":
+                    _set(phase="off", url=None, detail=f"Kaggle 已确认停止（{k}）")
+                elif just_pushed:
+                    # 刚 push 完，旧版本状态还没刷新，先当启动中
+                    _set(phase="booting", detail="已提交，等待 Kaggle 分配 GPU")
+                else:
+                    _set(phase="off", detail=f"机器已停止（{k}）")
+                if STATE['phase'] == 'off' and POWER.snapshot()['desired'] != 'off':
+                    POWER.update(desired='off', confirmed_at=now)
+                elif STATE['phase'] == 'off' and not POWER.snapshot().get('confirmed_at'):
+                    POWER.update(confirmed_at=now)
+            lifecycle_tick(now)
+            if STATE["phase"] == "ready" and STATE.get("url"):
+                try:
+                    WORKFLOW_LIBRARY.sync(STATE["url"], ready_instance)
+                except Exception as exc:
+                    WORKFLOW_LIBRARY.last_error = str(exc)[:300]
+        except Exception as e:
+            _set(last_error=str(e)[:200])
+        time.sleep(5)
+
+
+threading.Thread(target=poller, daemon=True).start()
+
+
+# ---------------------------------------------------------------------- routes
+
+@app.get("/api/status")
+def api_status():
+    with LOCK:
+        s = dict(STATE)
+    s["elapsed"] = int(time.time() - s["since"]) if s["since"] else 0
+    s["kernel"] = CFG["kernel"]
+    s['stop_requested'] = PUSH_CANCEL.is_set()
+    s['kaggle_url'] = 'https://www.kaggle.com/code/' + urllib.parse.quote(CFG['kernel'], safe='/')
+    s['power_policy'] = {name: POWER.snapshot()[name] for name in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')}
+    return s
+
+
+@app.get('/api/power-state')
+def api_power_state(challenge: str, kernel: str):
+    # Public challenge-response contains no bearer key. A fresh signed response
+    # lets the notebook verify shutdown before the gateway/tunnel even exists.
+    if kernel != CFG['kernel']:
+        raise HTTPException(404, 'unknown kernel')
+    try:
+        return JSONResponse(power_proof(challenge, kernel, POWER.snapshot()['desired'], GATEWAY_KEY),
+                            headers={'Cache-Control': 'no-store'})
+    except ValueError:
+        raise HTTPException(422, 'invalid challenge') from None
+
+
+@app.get('/api/power-policy')
+def api_power_policy(challenge: str, kernel: str):
+    if kernel != CFG['kernel']:
+        raise HTTPException(404, 'unknown kernel')
+    try:
+        return JSONResponse(policy_proof(challenge, kernel, POWER.snapshot(), GATEWAY_KEY), headers={'Cache-Control': 'no-store'})
+    except ValueError:
+        raise HTTPException(422, 'invalid challenge') from None
+
+
+@app.post('/api/bootstrap-key')
+async def api_bootstrap_key(req: Request):
+    body = await _read_json(req)
+    ticket = body.get('ticket')
+    if not isinstance(ticket, str) or not re.fullmatch('[a-f0-9]{64}', ticket):
+        raise HTTPException(403, 'invalid startup credential')
+    with LOCK:
+        policy = POWER.snapshot()
+        expected = policy.get('bootstrap_hash', '')
+        if (body.get('kernel') != CFG['kernel'] or policy['desired'] != 'on' or
+                PUSH_CANCEL.is_set() or time.time() >= policy.get('bootstrap_expires', 0) or
+                not expected or not hmac.compare_digest(hashlib.sha256(ticket.encode()).hexdigest(), expected)):
+            raise HTTPException(403, 'invalid startup credential')
+        POWER.update(bootstrap_hash='', bootstrap_expires=0.0)
+    return JSONResponse({'key': GATEWAY_KEY}, headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/api/power-settings')
+def power_settings():
+    state = POWER.snapshot()
+    with LOCK:
+        info = STATE.get('activity')
+        phase = STATE['phase']
+        url = STATE.get('url')
+    if not info or info.get('instance_url') != url or time.time() - info.get('checked_at', 0) > 15:
+        info = None
+    return {'settings': {k: state[k] for k in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')},
+            'activity': info, 'phase': phase, 'stop_reason': state.get('stop_reason'),
+            'confirmed_at': state.get('confirmed_at'), 'startup': STATE.get('startup', {})}
+
+
+@app.post('/api/power-settings')
+async def save_power_settings(request: Request):
+    try:
+        values = validate_policy(await _read_json(request))
+        POWER.update(**values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return power_settings()
+
+
+@app.get('/power_controls.js')
+def power_controls_script():
+    return Response((BASE / 'power_controls.js').read_bytes(), media_type='text/javascript', headers={'Cache-Control':'no-cache'})
+
+
+@app.get("/api/prompt-library")
+def prompt_library(request: Request):
+    """Bundled offline prompt packs; licensing and source links travel with the catalog."""
+    path = BASE / "prompt_catalog.json"
+    if not path.is_file():
+        return JSONResponse({"error": "未部署 prompt_catalog.json，请更新控制台数据文件"}, status_code=503)
+    body = path.read_bytes()
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        return Response(gzip.compress(body), media_type="application/json", headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(body, media_type="application/json", headers={"Vary": "Accept-Encoding"})
+
+
+@app.get("/prompt-library.js")
+def prompt_library_script():
+    path = BASE / "prompt_library.js"
+    if not path.is_file():
+        return Response("提示词库脚本未部署", status_code=503)
+    return Response(path.read_bytes(), media_type="text/javascript")
+
+
+@app.get('/progress.js')
+def progress_script():
+    path = BASE / 'progress.js'
+    if not path.is_file():
+        return Response('实时进度脚本未部署，请更新 progress.js', status_code=503)
+    return Response(path.read_bytes(), media_type='text/javascript',
+                    headers={'Cache-Control': 'private, max-age=300', 'X-Content-Type-Options': 'nosniff'})
+
+
+@app.get("/studio.css")
+@app.get("/studio.js")
+@app.get("/wallpapers/{name}")
+def appearance_asset(request: Request):
+    asset = APPEARANCE_ASSETS.get(request.url.path)
+    if not asset:
+        raise HTTPException(404, "外观资源不存在")
+    filename, media_type = asset
+    path = BASE / filename
+    if not path.is_file():
+        return Response("外观资源未部署，请更新 panel/ 下的前端文件", status_code=503)
+    return Response(path.read_bytes(), media_type=media_type,
+                    headers={"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/healthz")
+def healthz():
+    return {"ok": True, "version": PANEL_VERSION}
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status_code=204)
+
+
+@app.api_route("/api/up/{path:path}", methods=["GET", "POST", "DELETE"])
+async def upstream(path: str, request: Request):
+    """把工作流相关请求转发给 Kaggle 机器上的网关。"""
+    if path == "workflow" or path.startswith("workflow/"):
+        return await library_route(path.removeprefix("workflow").lstrip("/"), request)
+    url = STATE.get("url")
+    if not url:
+        return JSONResponse({"error": "机器没在跑，先开机"}, status_code=503)
+    body = await request.body()
+    headers = {"content-type": request.headers.get("content-type", "application/json")}
+    headers.update(gateway_headers())
+    try:
+        async with httpx.AsyncClient(timeout=120) as c:
+            r = await c.request(request.method, f"{url.rstrip('/')}/{path}", content=body, headers=headers,
+                                params=request.query_params)
+        return Response(content=r.content, status_code=r.status_code,
+                        media_type=r.headers.get("content-type", "application/json"))
+    except Exception as e:
+        log.warning("上游代理失败 %s /%s：%s", request.method, path, str(e)[:200])
+        return JSONResponse({"error": f"上游请求失败：{str(e)[:200]}"}, status_code=502)
+
+
+@app.api_route("/api/workflows", methods=["GET", "POST"])
+@app.api_route("/api/workflows/{action:path}", methods=["GET", "POST", "DELETE"])
+async def library_route(action: str = "", request: Request = None):
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > MAX_BYTES:
+            return JSONResponse({"error": "上传内容不能超过 2 MB"}, status_code=413)
+    try:
+        body = json.loads(raw) if raw else {}
+        if not isinstance(body, dict):
+            raise WorkflowError("请求必须是 JSON 对象")
+        url = STATE.get("url")
+        library = WORKFLOW_LIBRARY
+        if request.method == "GET" and not action:
+            result = await asyncio.to_thread(library.listing, url)
+        elif request.method == "POST" and not action:
+            result = await asyncio.to_thread(library.upload, body, url)
+        elif request.method == "POST" and action == "check":
+            result = await asyncio.to_thread(library.check, body, url)
+        elif request.method == "POST" and action == "use":
+            result = await asyncio.to_thread(library.use, body.get("name") or "", url)
+        elif request.method == "POST" and action == "off":
+            result = await asyncio.to_thread(library.off, url)
+        elif request.method == "POST" and action == "map":
+            result = await asyncio.to_thread(library.map_models, body, url)
+        elif request.method == "POST" and action == "sources":
+            result = await asyncio.to_thread(library.update_sources, body, url)
+        elif request.method == "GET" and action.startswith("export/"):
+            result = await asyncio.to_thread(library.export, action[7:])
+        elif request.method == "DELETE" and action and "/" not in action:
+            result = await asyncio.to_thread(library.delete, action, url)
+        else:
+            return JSONResponse({"error": "没有这个工作流操作"}, status_code=404)
+        return JSONResponse(result)
+    except (ValueError, WorkflowError, LibraryError) as exc:
+        return JSONResponse({"error": str(exc), "report": getattr(exc, "report", None)}, status_code=getattr(exc, "status", 400))
+
+
+async def _handle_power(action, force: bool = False):
+    global PUSH_RUNNING, PUSH_OLD_URL
+    if action == "on":
+        with LOCK:
+            if STATE["phase"] == "ready" and not force:
+                return {"ok": True, "msg": "已经在运行"}
+            if PUSH_RUNNING or STATE['phase'] == 'stopping' or (not force and STATE["phase"] in {"checking", "booting", "deploying"}):
+                return {"ok": True, "msg": "已有电源操作正在进行"}
+            POWER.update(desired='on', awaiting_run=False, push_at=0.0, boot_at=time.time(), stop_reason='', confirmed_at=0.0)
+            old = STATE.get("url")
+            PUSH_OLD_URL = old
+            PUSH_RUNNING = True
+            PUSH_CANCEL.clear()
+            STATE["phase"] = "booting"
+            STATE["since"] = time.time()
+            STATE["detail"] = "正在推送 Kaggle notebook…"
+            STATE["url"] = None
+        log.info("收到开机指令，准备推送 Kaggle notebook")
+        try:
+            threading.Thread(target=_do_push, args=(old,), daemon=True).start()
+        except Exception:
+            with LOCK:
+                PUSH_RUNNING = False
+                PUSH_OLD_URL = None
+            _set(phase="error", detail="无法启动推送线程")
+            raise
+        return {"ok": True, "msg": "开机中：等待 GPU、挂载模型并启动服务；实际耗时会记录"}
+
+    if action == "off":
+        with LOCK:
+            try:
+                POWER.update(desired='off', stop_reason='手动关机', confirmed_at=0.0)
+            except OSError as exc:
+                return JSONResponse({'ok': False, 'msg': '停止请求无法持久化，请到 Kaggle 点 Cancel Run', 'error': str(exc)[:200]}, status_code=503)
+            PUSH_CANCEL.set()
+            url = STATE.get("url") or PUSH_OLD_URL
+            STATE["phase"] = "stopping"
+            STATE["since"] = time.time()
+            STATE["detail"] = "停止请求已保存，正在等待 Kaggle 确认停止"
+        ok = False
+        if url:
+            try:
+                ok = await asyncio.to_thread(_shutdown_sync, url)
+            except Exception as e:
+                with LOCK:
+                    STATE["last_error"] = str(e)[:200]
+        if not ok:
+            with LOCK:
+                STATE["detail"] = "停止请求已保存，网关暂不可达；新版实例会在启动早期退出。队列未确认撤销，请到 Kaggle 点 Cancel Run"
+            log.warning("关机信号没送达：%s", url or "(无上游地址)")
+        else:
+            log.info("关机信号已送达：%s", url)
+        return {"ok": True, "confirmed": False, "stop_requested": True,
+                "msg": "关机信号已送达，等待 Kaggle 确认停止" if ok else "停止请求已保存；平台队列尚未确认撤销，请到 Kaggle 点 Cancel Run"}
+
+    return JSONResponse({"error": "unknown action"}, status_code=400)
+
+
+@app.post("/api/power")
+async def api_power(req: Request):
+    body = await _read_json(req)
+    return await _handle_power(body.get("action"))
+
+
+def _do_push(old: str | None = None):
+    global PUSH_RUNNING, PUSH_OLD_URL
+    try:
+        if old and health(old) is not None:
+            _set(detail="发现旧实例，先关机…")
+            if not _shutdown_sync(old):
+                raise RuntimeError("旧实例关机失败，已取消新实例推送")
+            for _ in range(40):
+                if health(old) is None:
+                    break
+                if PUSH_CANCEL.wait(3):
+                    break
+            else:
+                raise RuntimeError("旧实例尚未退出，已取消新实例推送")
+        if PUSH_CANCEL.is_set():
+            _set(phase="stopping", detail="开机已取消，等待实例停止")
+            return
+        POWER.update(awaiting_run=True, push_at=time.time())
+        ok, out = push_kernel()
+        with LOCK:
+            cancelled = PUSH_CANCEL.is_set()
+            if not ok:
+                POWER.update(desired='off', awaiting_run=False)
+            STATE.update(phase="stopping" if cancelled else ("booting" if ok else "error"),
+                         detail="停止请求已保存，等待 Kaggle 确认；新版实例启动时立即退出" if cancelled else
+                         ("已提交，等待 Kaggle 分配 GPU" if ok else "push 失败"),
+                         push_at=time.time() if ok else 0.0, last_error="" if ok else out)
+        log.info("Kaggle notebook 推送完成：成功=%s", ok)
+    except Exception as exc:
+        if old:
+            _set(url=old)
+        _set(phase="stopping" if PUSH_CANCEL.is_set() else "error", detail="开机未完成", last_error=str(exc))
+        log.warning("开机失败：%s", exc)
+    finally:
+        with LOCK:
+            PUSH_RUNNING = False
+            PUSH_OLD_URL = None
+
+
+@app.post("/api/generate")
+async def api_generate(req: Request):
+    body = await _read_json(req)
+    # Cloudflare 对这条域名的「大响应」只有约 2KB/s，几 MB 的 base64 会直接卡死。
+    # 所以无论客户端请求什么格式，都让上游返回图片 URL（指向隧道），浏览器再直连隧道取图，
+    # 控制台的响应体只有几十字节。
+    body["response_format"] = "url"
+    return await proxy_client(req, "/v1/images/generations", json.dumps(body).encode("utf-8"))
+
+
+@app.post("/api/generate-stream")
+async def api_generate_stream(req: Request):
+    body = await _read_json(req)
+    body['response_format'] = 'url'
+    return await proxy_client(req, '/generate-stream', json.dumps(body).encode('utf-8'))
+
+
+@app.get("/v1/models")
+@app.get("/models")
+@app.post("/v1/images/generations")
+@app.post("/images/generations")
+@app.post("/ai/generate-image")
+@app.post("/ai/generate-image-stream")
+@app.post("/ai/upscale")
+async def standard_client(req: Request):
+    path = req.url.path
+    if path == "/models":
+        path = "/v1/models"
+    return await proxy_client(req, path, await req.body())
+
+
+async def proxy_client(req: Request, path: str, body: bytes):
+    if req.method == 'POST' and (PUSH_CANCEL.is_set() or STATE.get('phase') == 'stopping'):
+        return client_error(req, '实例停止中，已拒绝新的生成请求；请等待 Kaggle 确认停止', 503)
+    url = STATE.get("url")
+    if not url:
+        return client_error(req, "机器还没启动", 503)
+    if req.method == "POST" and path != "/ai/upscale":
+        try:
+            await asyncio.to_thread(WORKFLOW_LIBRARY.sync, url)
+        except Exception as exc:
+            return client_error(req, f"工作流恢复未完成：{exc}", getattr(exc, "status", 502), getattr(exc, "report", None))
+    headers = gateway_headers()
+    headers["content-type"] = req.headers.get("content-type", "application/json")
+    headers["accept"] = req.headers.get("accept", "*/*")
+    client = httpx.AsyncClient(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15, pool=15))
+    try:
+        upstream_request = client.build_request(req.method, url.rstrip("/") + path,
+                                                content=body, headers=headers, params=req.query_params)
+        response = await client.send(upstream_request, stream=True)
+        response_headers = {k: v for k, v in response.headers.items()
+                            if k in {"content-type", "content-disposition", "cache-control", "retry-after", "x-accel-buffering", "x-moss-progress"}}
+        if response.status_code < 400 and response.headers.get("content-type", "").startswith("text/event-stream"):
+            async def stream():
+                try:
+                    async for chunk in response.aiter_bytes():
+                        yield chunk
+                finally:
+                    with anyio.CancelScope(shield=True):
+                        await response.aclose()
+                        await client.aclose()
+            return StreamingResponse(stream(), status_code=response.status_code, headers=response_headers)
+        content = await response.aread()
+        await response.aclose()
+        await client.aclose()
+        # Preserve protocol errors and success formats, including NAI 201 JSON/ZIP.
+        if response.status_code >= 400 and "json" not in response.headers.get("content-type", ""):
+            return client_error(req, f"上游返回 HTTP {response.status_code}：{content[:300].decode('utf-8', 'replace')}",
+                                response.status_code)
+        return Response(content, status_code=response.status_code, headers=response_headers)
+    except Exception as exc:
+        await client.aclose()
+        log.warning("协议代理失败 %s：%s", path, str(exc)[:200])
+        return client_error(req, "上游请求超时" if isinstance(exc, httpx.TimeoutException) else "上游请求失败",
+                            504 if isinstance(exc, httpx.TimeoutException) else 502)
+
+
+# ---------------------------------------------------------------------- 管理接口
+
+@app.get("/api/admin/info")
+def api_admin_info():
+    with LOCK:
+        s = dict(STATE)
+    with _HEALTH_LOCK:
+        h = dict(UPSTREAM_HEALTH)
+    now = time.time()
+    return {
+        "version": PANEL_VERSION,
+        "started_at": STARTED_AT,
+        "started_at_text": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(STARTED_AT)),
+        "uptime": int(now - STARTED_AT),
+        "python": platform.python_version(),
+        "python_full": sys.version.replace("\n", " "),
+        "platform": platform.platform(),
+        "kernel": CFG["kernel"],
+        "force_url": CFG["force_url"] or None,
+        "phase": s["phase"],
+        "upstream_url": s.get("url"),
+        "upstream_health": h,
+        "api_key_enabled": bool(MOSS_API_KEY),
+        "session_ttl": SESSION_TTL,
+        "logs": list(LOG_BUFFER)[-100:],
+    }
+
+
+@app.post("/api/admin/force-power")
+async def api_admin_force_power(req: Request):
+    body = await _read_json(req)
+    action = body.get("action")
+    log.warning("管理面板触发强制电源操作：%s", action)
+    return await _handle_power(action, force=True)
+
+
+# ---------------------------------------------------------------------- 页面
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return _html("index.html")
+
+
+@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin/", response_class=HTMLResponse)
+def admin():
+    return HTMLResponse(_html("admin.html"), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page():
+    return _login_page()
+
+
+@app.post("/login")
+async def login_submit(request: Request):
+    ip = _client_ip(request)
+    wait = _login_locked_for(ip)
+    if wait:
+        log.warning("登录被限流：%s 还需等待 %ss", ip, wait)
+        return _login_page(f"尝试次数过多，请 {wait} 秒后再试", status_code=429)
+
+    form = await _read_form(request)
+    password = form.get("password", "")
+    if password and hmac.compare_digest(password.encode("utf-8"), PASSWORD.encode("utf-8")):
+        _login_ok(ip)
+        token = make_session_token()
+        resp = RedirectResponse(url=f"{BASE_PATH}/" if BASE_PATH else "/", status_code=302)
+        resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, path="/",
+                        httponly=True, samesite="Lax")
+        log.info("登录成功：%s", ip)
+        return resp
+
+    locked = _login_failed(ip)
+    if locked:
+        log.warning("登录失败次数过多，锁定 %s 秒：%s", LOGIN_LOCK_SECONDS, ip)
+        return _login_page(f"密码错误次数过多，已锁定 {LOGIN_LOCK_SECONDS} 秒，请稍后再试",
+                           status_code=429)
+    log.warning("登录失败（密码不正确）：%s", ip)
+    return _login_page("密码不正确，请重试")
+
+
+@app.api_route("/logout", methods=["GET", "POST"])
+def logout():
+    resp = RedirectResponse(url=f"{BASE_PATH}/login" if BASE_PATH else "/login", status_code=302)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    log.info("用户退出登录")
+    return resp
+
+
+# ---------------------------------------------------------------------- startup log
+
+log.info("MOSS 控制台 v%s 启动：kernel=%s，上游=%s，Bearer 通道=%s",
+         PANEL_VERSION, CFG["kernel"], CFG["force_url"] or "(自动发现)",
+         "开启" if MOSS_API_KEY else "关闭")

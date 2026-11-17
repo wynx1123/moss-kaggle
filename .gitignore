@@ -1,0 +1,22 @@
+__pycache__/
+.pytest_cache/
+*.pyc
+.panel.env
+.secret
+.env
+.env.*
+!.env.example
+dataset/moss-models/
+_klog/
+.wfout/
+.playwright-mcp/
+panel/workflow_data/
+workflow_data/
+output/
+
+# Local credentials and Python environments
+kaggle.json
+*.pem
+*.key
+.venv/
+venv/
