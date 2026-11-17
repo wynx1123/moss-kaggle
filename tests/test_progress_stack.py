@@ -26,7 +26,9 @@ def test_real_websocket_progress_reaches_panel_before_result(tmp_path):
          'MOSS_OUT_DIR': str(tmp_path / 'out'), 'MOSS_WF_DIR': str(tmp_path / 'wf')}, '/health'),
         ('panel.panel:app', {**common, 'MOSS_API_KEY': 'stream-client', 'MOSS_GATEWAY_KEY': 'stream-gateway',
          'MOSS_PANEL_PASSWORD': 'stream-password', 'MOSS_SECRET': 'stream-secret', 'MOSS_FORCE_URL': gateway,
-         'MOSS_WORKFLOW_LIBRARY': str(tmp_path / 'library.json')}, '/healthz')]
+         'MOSS_WORKFLOW_LIBRARY': str(tmp_path / 'library.json'),
+         'MOSS_IMAGE_CACHE': str(tmp_path / 'images'),
+         'MOSS_GALLERY_DB': str(tmp_path / 'gallery.sqlite3')}, '/healthz')]
     processes, logs = [], []
     try:
         for i, (module, env, health) in enumerate(configs):
@@ -67,8 +69,11 @@ def test_real_websocket_progress_reaches_panel_before_result(tmp_path):
                         assert packet['total'] == 8 and packet['percent'] == 37.5
                 if kind == 'error': raise AssertionError(packet)
                 if kind == 'final': final = packet
-            assert final and final['data'][0]['url'].startswith(gateway + '/files/')
-            assert requests.get(final['data'][0]['url'], timeout=2).content.startswith(b'\x89PNG')
+            assert final and final['data'][0]['url'].startswith(panel + '/files/')
+            image = requests.get(final['data'][0]['url'], headers={'Authorization': 'Bearer stream-client'}, timeout=2)
+            assert image.status_code == 200 and image.content.startswith(b'\x89PNG')
+            assert image.headers['cache-control'].startswith('private,')
+            assert (tmp_path / 'images' / final['data'][0]['url'].rsplit('/', 1)[-1]).read_bytes() == image.content
         assert 3 in samples and 99 not in samples
         assert 'reconnecting' in transports and transports.count('connected') >= 2
         assert 'decoding' in phases

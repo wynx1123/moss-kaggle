@@ -105,6 +105,22 @@ class ImageCache:
                 except OSError:
                     pass
 
+    def discard(self, name):
+        if not isinstance(name,str) or len(name)>160 or not IMAGE_NAME.fullmatch(name):
+            raise ImageFetchError(404,'图片不存在')
+        with self._guard:
+            lock = self._locks.setdefault(name,threading.Lock())
+        with lock:
+            target = self.path/name
+            if target.is_symlink():
+                raise ImageFetchError(404,'图片不存在')
+            try:
+                existed = target.is_file()
+                target.unlink(missing_ok=True)
+                return existed
+            except OSError:
+                raise ImageFetchError(503,'图片删除暂未完成，请重试') from None
+
     def fetch(self, url, name, key):
         if not isinstance(name, str) or len(name) > 160 or not IMAGE_NAME.fullmatch(name):
             raise ImageFetchError(404, '图片不存在')

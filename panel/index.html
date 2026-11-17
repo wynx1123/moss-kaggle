@@ -329,9 +329,9 @@
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
 </style>
-<link rel="stylesheet" href="studio.css?v=2.6.1" />
-<script src="studio.js?v=2.6.1"></script>
-<script src="progress.js?v=2.6.1"></script>
+<link rel="stylesheet" href="studio.css?v=2.6.2" />
+<script src="studio.js?v=2.6.2"></script>
+<script src="progress.js?v=2.6.2"></script>
 </head>
 <body>
 
@@ -424,14 +424,29 @@
 
       <section class="studio-results o3" aria-labelledby="hRes">
         <div class="res-h">
-          <h2 id="hRes">我的作品</h2><span class="cnt" id="resCnt"></span>
+          <h2 id="hRes">作品集</h2><span class="cnt" id="resCnt"></span>
           <div class="nav-sp"></div>
           <button class="btn btn-ghost btn-sm" id="btnClearRes" type="button" hidden>清空记录</button>
         </div>
-        <div class="results-tools"><input class="field" id="resultSearch" type="search" placeholder="搜索描述、尺寸或种子…" aria-label="搜索生成结果" /><button class="btn btn-sm" id="btnFavorites" type="button" aria-pressed="false"><i data-ic="heart"></i>只看收藏</button><span class="hint">点击图片看大图，也可以将作品设为壁纸。</span></div>
-        <div class="grid" id="out"></div>
+        <div class="results-tools">
+          <input class="field" id="resultSearch" type="search" placeholder="搜索描述、尺寸或种子…" aria-label="搜索作品" />
+          <button class="btn btn-sm" id="btnFavorites" type="button" aria-pressed="false"><i data-ic="heart"></i>只看收藏</button>
+          <div class="gallery-views" role="group" aria-label="作品显示方式">
+            <button class="btn btn-sm" id="btnGalleryView" type="button" aria-pressed="true">图库</button>
+            <button class="btn btn-sm" id="btnCardsView" type="button" aria-pressed="false">参数卡片</button>
+          </div>
+          <span class="hint" id="galleryHint">点击缩略图浏览大图，左右切换；下载、复用参数或设为壁纸。</span>
+        </div>
+        <div class="gallery-selection" id="gallerySelection" hidden>
+          <label><input id="gallerySelectAll" type="checkbox" />选择当前筛选结果</label>
+          <span id="gallerySelectedCount" class="hint" role="status">已选 0 张</span>
+          <button class="btn btn-sm" id="btnGalleryUnselect" type="button" hidden>取消选择</button>
+          <button class="btn btn-danger btn-sm" id="btnGalleryDelete" type="button" disabled>删除所选</button>
+        </div>
+        <div class="grid gallery-grid" id="out"></div>
         <div class="empty" id="empty"><div class="empty-icon" data-ic="image"></div><b>你的下一幅作品，从这里开始</b><p>引擎就绪后，写下画面描述，点击「生成」。</p><button class="btn btn-sm" id="btnEmptyPreset" type="button">试试「樱花校园」</button></div>
         <div class="empty" id="noMatches" hidden><b>没有找到匹配的作品</b><p>试试其他关键词，或取消收藏筛选。</p><button class="btn btn-sm" id="btnResetFilter" type="button">查看全部作品</button></div>
+        <div class="gallery-footer"><span class="hint" id="galleryStatus" role="status">正在读取已保存的作品…</span><button class="btn btn-sm" id="btnGalleryMore" type="button" hidden>加载更多作品</button></div>
       </section>
     </div>
 
@@ -543,18 +558,25 @@
 <div class="lb" id="lb" hidden role="dialog" aria-modal="true" aria-label="图片预览">
   <div class="lb-top">
     <span class="c mono" id="lbCount"></span>
-    <button class="btn btn-ghost btn-sm" id="lbSave" type="button"><i data-ic="download"></i>保存</button>
+    <button class="btn btn-ghost btn-sm" id="lbSave" type="button"><i data-ic="download"></i>下载</button>
     <button class="btn btn-ghost btn-sm" id="lbWallpaper" type="button"><i data-ic="image"></i>设为壁纸</button>
     <a class="btn btn-ghost btn-sm" id="lbOpen" target="_blank" rel="noopener"><i data-ic="external"></i>原图</a>
+    <button class="btn btn-ghost btn-danger btn-sm" id="lbDelete" type="button" aria-label="删除这张作品"><i data-ic="trash"></i><span>删除</span></button>
     <button class="btn btn-ghost btn-icon" id="lbClose" type="button" aria-label="关闭预览"><i data-ic="x"></i></button>
   </div>
   <div class="lb-stage" id="lbStage">
     <img id="lbImg" alt="" />
+    <p class="lb-status" id="lbStatus" role="status" hidden>图片暂时无法读取。请确认引擎在线，或打开原图重试。</p>
   </div>
   <button class="lb-nav pv" id="lbPrev" type="button" aria-label="上一张"><i data-ic="left"></i></button>
   <button class="lb-nav nx" id="lbNext" type="button" aria-label="下一张"><i data-ic="right"></i></button>
   <div class="lb-info">
-    <div class="t"><div class="m mono" id="lbMeta"></div><div class="p" id="lbPrompt"></div></div>
+    <div class="t">
+      <div class="m mono" id="lbMeta"></div>
+      <details class="lb-details" id="lbDetails"><summary>提示词与参数</summary>
+        <dl><dt>正向提示词</dt><dd id="lbPrompt"></dd><dt>反向提示词</dt><dd id="lbNegative"></dd><dt>画师串</dt><dd id="lbArtist"></dd></dl>
+      </details>
+    </div>
     <button class="btn btn-sm" id="lbReuse" type="button"><i data-ic="reuse"></i>复用参数</button>
   </div>
 </div>
@@ -833,10 +855,132 @@ let HIST = lsGet(LS.hist, []);
 if (!Array.isArray(HIST)) HIST = [];
 const HIST_MAX = 60;
 const srcOf = it => it.url || "";
-function addResult(it){ HIST.unshift(it); if (HIST.length > HIST_MAX) HIST.length = HIST_MAX; lsSet(LS.hist, HIST.filter(h => h.url)); }
+function persistHistory(){ lsSet(LS.hist,HIST.filter(h => h.url && !h.galleryOnly).slice(0,HIST_MAX)); }
+function addResult(it){
+  const local = [it,...HIST.filter(h => !h.galleryOnly)].slice(0,HIST_MAX);
+  HIST = [...local,...HIST.filter(h => h.galleryOnly)]; persistHistory();
+  saveGalleryResult(it);
+}
 const ratio = size => { const m = /^(\d+)x(\d+)$/.exec(size || ""); return m ? `${m[1]} / ${m[2]}` : "1 / 1"; };
-const capOf = it => `${(it.size||"").replace("x","×")} · ${it.steps} 步 · ${it.seed == null ? "随机" : "seed " + it.seed}${it.upscale ? " · 2×" : ""}`;
+const capOf = it => [(it.size||"尺寸未记录").replace("x","×"),it.steps == null ? "" : `${it.steps} 步`,it.seed == null ? "" : "seed " + it.seed,it.upscale ? "2×" : ""].filter(Boolean).join(" · ");
+const reusableResult = it => !!String(it.basePrompt ?? it.prompt ?? "").trim() && !["未知","unknown"].includes(String(it.basePrompt ?? it.prompt).trim().toLowerCase());
+const galleryState = {offset:0,total:0,loading:false,available:false};
+const galleryDeletedIds = new Set();
+function galleryIdentity(it){
+  if (it.id && /^(colab|kaggle):/.test(it.id)) return it.id;
+  if (it.provider && it.name) return `${it.provider}:${it.name}`;
+  try {
+    const u = new URL(it.url || "",document.baseURI);
+    if (u.origin === location.origin) {
+      const m = /^\/(moss-colab|moss)\/files\/([^/]+)$/.exec(u.pathname);
+      if (m) return `${m[1] === "moss-colab" ? "colab" : "kaggle"}:${decodeURIComponent(m[2])}`;
+    }
+  } catch(e){}
+  return it.url || it.src || "";
+}
+async function saveGalleryResult(it){
+  // Only freshly completed results are sent to this provider's endpoint.
+  if (!it.url || it.src) return;
+  try {
+    const r = await postJson("api/gallery",it);
+    if (!r.ok || r.j.ok === false || r.j.error) throw new Error("gallery save failed");
+    if (r.j.item) { Object.assign(it,r.j.item,{gallerySaved:true}); persistHistory(); renderOut(); }
+  } catch(e){ toast("作品已显示，本地记录已保留；服务器图库保存未完成。",{bad:true}); }
+}
+async function loadGallery(){
+  if (galleryState.loading) return;
+  galleryState.loading = true; $("#btnGalleryMore").disabled = true;
+  try {
+    const r = await api(`api/gallery?limit=200&offset=${galleryState.offset}`);
+    if (!r.ok || !Array.isArray(r.j.items)) throw new Error("gallery unavailable");
+    const byId = new Map(HIST.map(it => [galleryIdentity(it),it]));
+    for (const item of r.j.items){
+      if (!item || typeof item.url !== "string") continue;
+      const key = galleryIdentity(item);
+      if (galleryDeletedIds.has(key)) continue;
+      const existing = byId.get(key);
+      if (existing){
+        // A legacy browser record may know parameters that an old server PNG does not.
+        const known = Object.fromEntries(Object.entries(item).filter(([k,v]) => v !== null && v !== undefined && v !== "" && k !== "favorite" && (!(k === "prompt" || k === "basePrompt") || reusableResult({prompt:v}))));
+        Object.assign(existing,known,{gallerySaved:true});
+      } else { const record = {...item,galleryOnly:true,gallerySaved:true}; HIST.push(record); byId.set(key,record); }
+    }
+    HIST.sort((a,b) => (Number(b.t)||0)-(Number(a.t)||0));
+    galleryState.offset += r.j.items.length;
+    galleryState.total = Number(r.j.total)||galleryState.offset;
+    galleryState.available = true;
+    $("#galleryStatus").textContent = `已读取服务器图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
+    $("#btnGalleryMore").hidden = galleryState.offset >= galleryState.total || !r.j.items.length;
+    persistHistory(); renderOut();
+  } catch(e){
+    $("#galleryStatus").textContent = "服务器图库暂时无法读取，仍可浏览当前浏览器的作品记录。";
+    $("#btnGalleryMore").hidden = false; $("#btnGalleryMore").textContent = "重新读取图库";
+  } finally { galleryState.loading = false; $("#btnGalleryMore").disabled = false; }
+}
+$("#btnGalleryMore").onclick = () => { $("#btnGalleryMore").textContent = "加载更多作品"; loadGallery(); };
 let favoritesOnly = false;
+const gallerySelected = new Set();
+let galleryDeleting = false;
+function updateGallerySelection(){
+  const visible = HIST.filter(matchesResult);
+  $("#gallerySelection").hidden = !HIST.length;
+  $("#gallerySelectedCount").textContent = `已选 ${gallerySelected.size} 张`;
+  const all = $("#gallerySelectAll");
+  all.checked = !!visible.length && visible.every(it => gallerySelected.has(it));
+  all.indeterminate = visible.some(it => gallerySelected.has(it)) && !all.checked;
+  all.disabled = !visible.length || galleryDeleting;
+  $("#btnGalleryDelete").disabled = !gallerySelected.size || galleryDeleting;
+  $("#btnGalleryDelete").textContent = galleryDeleting ? "正在删除…" : "删除所选";
+  $("#btnGalleryUnselect").hidden = !gallerySelected.size;
+  $("#btnGalleryUnselect").disabled = galleryDeleting;
+}
+$("#gallerySelectAll").onchange = e => { for (const it of HIST.filter(matchesResult)) e.target.checked ? gallerySelected.add(it) : gallerySelected.delete(it); renderOut(); };
+$("#btnGalleryUnselect").onclick = () => { gallerySelected.clear(); renderOut(); };
+$("#btnGalleryDelete").onclick = () => deleteGalleryItems([...gallerySelected]);
+function galleryDeleteTarget(it){
+  const key = galleryIdentity(it), m = /^(colab|kaggle):([^/]+)$/.exec(key);
+  if (!m) return null;
+  if (!it.gallerySaved){
+    try {
+      const u = new URL(it.url || "",document.baseURI);
+      if (u.origin !== location.origin || !/^\/(moss-colab|moss)\/files\/[^/]+$/.test(u.pathname)) return null;
+    } catch(e){ return null; }
+  }
+  const prefix = m[1] === "colab" ? "/moss-colab" : "/moss";
+  return `${prefix}/api/gallery/${m[1]}/${encodeURIComponent(m[2])}`;
+}
+async function deleteGalleryItems(items){
+  const entries = [...new Set(items)].filter(it => HIST.includes(it));
+  if (!entries.length || galleryDeleting) return;
+  const serverCount = entries.filter(galleryDeleteTarget).length, localCount = entries.length-serverCount;
+  const description = [serverCount ? `${serverCount} 张服务器作品：永久删除缓存原图和图库记录，无法恢复。` : "",localCount ? `${localCount} 张旧作品：只删除本浏览器记录，外部链接和原文件不受影响。` : ""].filter(Boolean).join("\n");
+  if (!(await confirmDlg({title:`删除 ${entries.length} 张作品？`,text:description,ok:`删除 ${entries.length} 张`,danger:true}))) return;
+  galleryDeleting = true; renderOut(); $("#lbDelete").disabled = true;
+  let done = 0, failed = 0;
+  for (const it of entries){
+    const target = galleryDeleteTarget(it);
+    try {
+      if (target){ const r = await api(target,{method:"DELETE"}); if (!r.ok || r.j.ok !== true) throw new Error("delete failed"); }
+      if (target) galleryDeletedIds.add(galleryIdentity(it));
+      HIST = HIST.filter(h => h !== it); gallerySelected.delete(it); lbItems = lbItems.filter(h => h !== it); done++;
+      if (target) { galleryState.total = Math.max(0,galleryState.total-1); galleryState.offset = Math.max(0,galleryState.offset-1); }
+    } catch(e){ failed++; }
+  }
+  galleryDeleting = false; persistHistory(); renderOut(); $("#lbDelete").disabled = false;
+  if (!$("#lb").hidden){ lbI = Math.min(lbI,lbItems.length-1); if (lbI < 0) closeLb(); else showLb(); }
+  if (galleryState.available) $("#galleryStatus").textContent = `已读取服务器图库 ${galleryState.offset} / ${galleryState.total} 张 · 当前浏览器的历史也会保留`;
+  toast(failed ? `已删除 ${done} 张；${failed} 张删除失败，作品已保留，请重试。` : `已删除 ${done} 张作品`,{bad:!!failed});
+}
+let galleryView = lsGet("moss.gallery.view.v1", "gallery") === "cards" ? "cards" : "gallery";
+function setGalleryView(view){
+  galleryView = view; lsSet("moss.gallery.view.v1",view);
+  $("#out").classList.toggle("gallery-grid",view === "gallery");
+  $("#btnGalleryView").setAttribute("aria-pressed",view === "gallery");
+  $("#btnCardsView").setAttribute("aria-pressed",view === "cards");
+}
+$("#btnGalleryView").onclick = () => setGalleryView("gallery");
+$("#btnCardsView").onclick = () => setGalleryView("cards");
+setGalleryView(galleryView);
 function matchesResult(it){
   const words = $("#resultSearch").value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const content = [it.prompt,it.neg,it.size,it.seed,it.wf].join(" ").toLocaleLowerCase();
@@ -853,23 +997,26 @@ function renderOut(){
     for (let i = 0; i < left; i++) pend.push(`<figure class="shot pend ${i === 0 ? "cur" : ""}"><div class="ph" style="aspect-ratio:${ratio(G.task.body.size)}"><span class="pmsg">${i === 0 ? "生成中…" : "排队中"}</span></div><figcaption class="cap"><span>第 ${G.task.done + i + 1} / ${G.task.n} 张</span></figcaption></figure>`);
   }
   $("#out").innerHTML = pend.join("") + HIST.map((it, i) => !matchesResult(it) ? "" : `
-    <figure class="shot" data-i="${i}">
-      <button class="ph" type="button" data-act="view" style="aspect-ratio:${ratio(it.size)}" aria-label="查看大图">
+    <figure class="shot ${gallerySelected.has(it) ? 'selected' : ''}" data-i="${i}">
+      <label class="gallery-check" title="选择作品"><input type="checkbox" data-act="select" aria-label="选择第 ${i + 1} 张作品" ${gallerySelected.has(it) ? 'checked' : ''} ${galleryDeleting ? 'disabled' : ''} /></label>
+      <button class="ph" type="button" data-act="view" style="aspect-ratio:${ratio(it.size)}" aria-label="查看第 ${i + 1} 张作品大图">
         <img src="${esc(it.src || srcOf(it))}" alt="${esc((it.prompt||"").slice(0,80))}" loading="lazy" decoding="async">
         <span class="dead">图片已失效<br>实例已关闭或隧道地址已变更</span>
       </button>
       <figcaption class="cap"><span class="mono" title="${esc(capOf(it))}">${esc(capOf(it))}</span>
         <button class="btn btn-ghost btn-sm btn-icon" type="button" data-act="favorite" aria-label="${it.favorite ? '取消收藏' : '收藏作品'}" aria-pressed="${!!it.favorite}" title="收藏">${ic("heart")}</button>
-        <button class="btn btn-ghost btn-sm btn-icon" type="button" data-act="reuse" aria-label="复用参数" title="复用参数">${ic("reuse")}</button>
+        <button class="btn btn-ghost btn-sm btn-icon" type="button" data-act="reuse" aria-label="复用参数" title="${reusableResult(it) ? '复用参数' : '这张作品未保存提示词'}" ${reusableResult(it) ? '' : 'disabled'}>${ic("reuse")}</button>
         <button class="btn btn-ghost btn-sm btn-icon" type="button" data-act="save" aria-label="保存图片" title="保存">${ic("download")}</button>
         <button class="btn btn-ghost btn-sm btn-icon" type="button" data-act="wallpaper" aria-label="设为壁纸" title="设为壁纸">${ic("image")}</button>
+        <button class="btn btn-ghost btn-danger btn-sm btn-icon" type="button" data-act="delete" aria-label="删除作品" title="删除作品" ${galleryDeleting ? 'disabled' : ''}>${ic("trash")}</button>
       </figcaption>
     </figure>`).join("");
   const has = HIST.length + pend.length > 0;
-  $("#empty").hidden = has; $("#btnClearRes").hidden = !HIST.length;
+  $("#empty").hidden = has; $("#btnClearRes").hidden = !HIST.some(it => !it.galleryOnly);
   const count = HIST.filter(matchesResult).length;
   $("#noMatches").hidden = !has || count > 0 || pend.length > 0;
   $("#resCnt").textContent = HIST.length ? `${count} / ${HIST.length} 张` : "";
+  updateGallerySelection();
 }
 $("#out").addEventListener("error", e => { if (e.target.tagName === "IMG"){ const f = e.target.closest(".shot"); if (f) f.classList.add("gone"); } }, true);
 $("#out").addEventListener("click", e => {
@@ -878,14 +1025,17 @@ $("#out").addEventListener("click", e => {
   if (b.dataset.act === "view") openLb(i);
   else if (b.dataset.act === "reuse") reuse(it);
   else if (b.dataset.act === "save") saveImg(it);
-  else if (b.dataset.act === "favorite") { it.favorite = !it.favorite; lsSet(LS.hist,HIST); renderOut(); }
+  else if (b.dataset.act === "favorite") { it.favorite = !it.favorite; it.galleryOnly = false; persistHistory(); renderOut(); }
   else if (b.dataset.act === "wallpaper") window.MossAppearance?.useGenerated(it.src || srcOf(it));
+  else if (b.dataset.act === "select") { b.checked ? gallerySelected.add(it) : gallerySelected.delete(it); b.closest(".shot").classList.toggle("selected",b.checked); updateGallerySelection(); }
+  else if (b.dataset.act === "delete") deleteGalleryItems([it]);
 });
 $("#btnClearRes").onclick = async () => {
-  if (!(await confirmDlg({ title:"清空结果记录？", text:"只清除本浏览器里的记录，不影响机器上的文件。", ok:"清空", danger:true }))) return;
-  HIST = []; lsSet(LS.hist, HIST); renderOut();
+  if (!(await confirmDlg({ title:"清空浏览器记录？", text:"只清除当前浏览器的记录和收藏。服务器图库中的作品会保留。", ok:"清空", danger:true }))) return;
+  HIST = HIST.filter(it => it.gallerySaved).map(it => ({...it,favorite:false,galleryOnly:true})); gallerySelected.clear(); lsSet(LS.hist,[]); renderOut();
 };
 function reuse(it){
+  if (!reusableResult(it)) return toast("这张作品未保存提示词，无法复用参数。");
   setForm({ prompt:it.basePrompt ?? it.prompt, neg:it.neg, size:it.size, n:1, steps:it.steps, seed: it.seed == null ? "-1" : String(it.seed), upscale:!!it.upscale, artist:it.artist || null });
   formChanged(); closeLb(); toast("已填入这张图的参数");
   window.scrollTo({ top:0, behavior:"smooth" });
@@ -907,33 +1057,51 @@ async function saveImg(it){
 }
 
 /* ---------------- 高清预览 ---------------- */
-let lbI = -1;
+let lbI = -1, lbItems = [], lbPrevFocus = null;
+const lbItem = () => lbItems[lbI];
 function openLb(i){
-  lbI = i; $("#lb").hidden = false; lockScroll(); showLb();
-  try { history.pushState({ lb:1 }, ""); } catch(e){}
+  const it = HIST[i]; if (!it) return;
+  const wasHidden = $("#lb").hidden;
+  lbItems = HIST.filter(matchesResult); lbI = lbItems.indexOf(it);
+  if (lbI < 0) return;
+  if (wasHidden) lbPrevFocus = document.activeElement;
+  $("#lb").hidden = false; $("#lbDetails").open = false; lockScroll(); showLb();
+  if (wasHidden) { try { history.pushState({ lb:1 }, ""); } catch(e){} }
   $("#lbClose").focus();
 }
 function showLb(){
-  const it = HIST[lbI]; if (!it) return closeLb();
+  const it = lbItem(); if (!it) return closeLb();
   const src = it.src || srcOf(it);
   $("#lbStage").classList.remove("zoom");
+  $("#lbStatus").hidden = true; $("#lbImg").hidden = false;
   $("#lbImg").src = src; $("#lbImg").alt = (it.prompt || "").slice(0, 80);
   $("#lbOpen").href = src;
-  $("#lbCount").textContent = `${lbI + 1} / ${HIST.length}`;
+  $("#lbCount").textContent = `${lbI + 1} / ${lbItems.length}`;
   $("#lbMeta").textContent = capOf(it) + (it.wf ? ` · ${it.wf}` : "");
-  $("#lbPrompt").textContent = it.prompt || "";
-  $("#lbPrev").disabled = lbI <= 0; $("#lbNext").disabled = lbI >= HIST.length - 1;
+  $("#lbPrompt").textContent = it.prompt || "未保存提示词";
+  $("#lbNegative").textContent = it.neg || "无";
+  $("#lbArtist").textContent = it.artist?.text || it.artist?.prompt || it.artist?.name || "未使用画师串";
+  $("#lbReuse").disabled = !reusableResult(it);
+  $("#lbPrev").disabled = lbI <= 0; $("#lbNext").disabled = lbI >= lbItems.length - 1;
 }
-function hideLb(){ if ($("#lb").hidden) return false; $("#lb").hidden = true; $("#lbImg").removeAttribute("src"); lockScroll(); return true; }
+function hideLb(){
+  if ($("#lb").hidden) return false;
+  $("#lb").hidden = true; $("#lbImg").removeAttribute("src"); lockScroll();
+  if (lbPrevFocus?.isConnected) lbPrevFocus.focus({preventScroll:true});
+  else $("#btnGalleryView").focus({preventScroll:true});
+  return true;
+}
 function closeLb(){ if (hideLb() && history.state && history.state.lb){ try { history.back(); } catch(e){} } }
-function stepLb(d){ const n = lbI + d; if (n < 0 || n >= HIST.length) return; lbI = n; showLb(); }
+function stepLb(d){ const n = lbI + d; if (n < 0 || n >= lbItems.length) return; lbI = n; showLb(); }
 window.addEventListener("popstate", () => { hideLb(); });
 $("#lbClose").onclick = closeLb;
 $("#lbPrev").onclick = () => stepLb(-1);
 $("#lbNext").onclick = () => stepLb(1);
-$("#lbSave").onclick = () => HIST[lbI] && saveImg(HIST[lbI]);
-$("#lbReuse").onclick = () => HIST[lbI] && reuse(HIST[lbI]);
-$("#lbWallpaper").onclick = () => { const it = HIST[lbI]; if (it) { closeLb(); window.MossAppearance?.useGenerated(it.src || srcOf(it)); } };
+$("#lbSave").onclick = () => lbItem() && saveImg(lbItem());
+$("#lbDelete").onclick = () => lbItem() && deleteGalleryItems([lbItem()]);
+$("#lbReuse").onclick = () => lbItem() && reuse(lbItem());
+$("#lbWallpaper").onclick = () => { const it = lbItem(); if (it) { closeLb(); window.MossAppearance?.useGenerated(it.src || srcOf(it)); } };
+$("#lbImg").onerror = () => { $("#lbImg").hidden = true; $("#lbStatus").hidden = false; };
 $("#lbStage").addEventListener("click", e => {
   if (e.target === $("#lbImg")){
     const st = $("#lbStage"), z = st.classList.toggle("zoom");
@@ -950,7 +1118,15 @@ $("#lbStage").addEventListener("touchend", e => {
 document.addEventListener("keydown", e => {
   if (document.querySelector("dialog[open]")) return;
   if (e.key === "Escape"){ if (!$("#dlg").hidden) closeDlg(false); else if (!$("#pl").hidden) hidePromptLibrary(); else if (!$("#lb").hidden) closeLb(); return; }
-  if (!$("#lb").hidden && $("#dlg").hidden){ if (e.key === "ArrowLeft") stepLb(-1); if (e.key === "ArrowRight") stepLb(1); }
+  if (!$("#lb").hidden && $("#dlg").hidden){
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); stepLb(e.key === "ArrowLeft" ? -1 : 1); }
+    if (e.key === "Tab") {
+      const focusable = Array.from($("#lb").querySelectorAll("button:not(:disabled),a[href],summary")).filter(el => el.getClientRects().length);
+      const first = focusable[0], last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && $("#lb").hidden && $("#dlg").hidden && $("#pl").hidden){ e.preventDefault(); if (!$("#btnGen").disabled) $("#btnGen").click(); }
 });
 
@@ -1314,13 +1490,14 @@ document.addEventListener("focusin", e => { if (isText(e.target)) setTimeout(kee
 /* ---------------- 启动 ---------------- */
 wfRenderState("读取中…");
 renderOut(); updateButtons();
+loadGallery();
 refresh(); setInterval(refresh, 3000);
 setTimeout(wfRefresh, 800);
 </script>
-<script src="prompt-library.js?v=2.6.1"></script>
-<script src="artist_library.js?v=2.6.1"></script>
-<script src="workflow_install.js?v=2.6.1"></script>
-<script src="power_controls.js?v=2.6.1"></script>
-<script src="runtime_switch.js?v=2.6.1"></script>
+<script src="prompt-library.js?v=2.6.2"></script>
+<script src="artist_library.js?v=2.6.2"></script>
+<script src="workflow_install.js?v=2.6.2"></script>
+<script src="power_controls.js?v=2.6.2"></script>
+<script src="runtime_switch.js?v=2.6.2"></script>
 </body>
 </html>

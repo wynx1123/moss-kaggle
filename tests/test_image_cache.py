@@ -1,6 +1,7 @@
 """Cold image recovery and private offline reads for managed Colab panels."""
 import stat
 import struct
+import threading
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -187,3 +188,38 @@ def test_atomic_replace_failure_cleans_private_temporary_file(tmp_path, monkeypa
     assert failure.value.status == 503
     assert not list(tmp_path.iterdir())
     assert 'private filesystem path' not in str(failure.value)
+
+
+def test_discard_waits_for_same_name_download_and_removes_complete_png(tmp_path, monkeypatch):
+    downloading, release, deleting = threading.Event(), threading.Event(), threading.Event()
+    def respond(request):
+        downloading.set()
+        assert release.wait(3), 'Test failed to release the download'
+        return httpx.Response(200, content=PNG)
+    mock_http(monkeypatch, respond)
+    cache = ImageCache(tmp_path)
+    def discard():
+        deleting.set()
+        return cache.discard(NAME)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fetched = pool.submit(cache.fetch, URL, NAME, KEY)
+        assert downloading.wait(3)
+        deleted = pool.submit(discard)
+        assert deleting.wait(3)
+        release.set()
+        assert fetched.result(timeout=3) == tmp_path/NAME
+        assert deleted.result(timeout=3) is True
+    assert not (tmp_path/NAME).exists()
+    assert cache.discard(NAME) is False
+    assert not list(tmp_path.glob('.image-*'))
+
+
+def test_discard_invalid_path_preserves_neighbor_and_valid_image(tmp_path):
+    cache = ImageCache(tmp_path/'images')
+    (cache.path/NAME).write_bytes(PNG)
+    neighbor = tmp_path/'neighbor.png'
+    neighbor.write_bytes(PNG)
+    with pytest.raises(ImageFetchError) as failure:
+        cache.discard('../neighbor.png')
+    assert failure.value.status == 404
+    assert neighbor.read_bytes() == PNG and (cache.path/NAME).read_bytes() == PNG

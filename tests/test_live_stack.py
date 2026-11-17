@@ -32,7 +32,9 @@ def test_real_http_stack(tmp_path):
     panel_env = {**common, "MOSS_API_KEY": "live-test-client-key", "MOSS_GATEWAY_KEY": "live-test-gateway-key",
                  "MOSS_PANEL_PASSWORD": "live-test-password", "MOSS_SECRET": "live-test-secret",
                  "MOSS_FORCE_URL": gateway_url, "MOSS_BASE_PATH": "/moss",
-                 "MOSS_WORKFLOW_LIBRARY": str(tmp_path / "library.json")}
+                 "MOSS_WORKFLOW_LIBRARY": str(tmp_path / "library.json"),
+                 "MOSS_IMAGE_CACHE": str(tmp_path / "images"),
+                 "MOSS_GALLERY_DB": str(tmp_path / "gallery.sqlite3")}
     processes, logs = [], []
     def launch(args, env, name):
         log = (tmp_path / (name + ".log")).open("wb")
@@ -97,8 +99,14 @@ def test_real_http_stack(tmp_path):
         result = requests.post(panel_url + "/api/generate", json={"prompt": "test prompt", "seed": 0},
                                headers={"Authorization": "Bearer live-test-client-key"}, timeout=10)
         assert result.status_code == 200, result.text
-        image = requests.get(result.json()["data"][0]["url"], timeout=3)
-        assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+        image_url = result.json()["data"][0]["url"]
+        assert image_url.startswith(panel_url + '/moss/files/')
+        # Production nginx removes /moss before forwarding to the bare panel.
+        direct_url = panel_url + image_url.removeprefix(panel_url + '/moss')
+        image = requests.get(direct_url, headers={"Authorization": "Bearer live-test-client-key"}, timeout=3)
+        assert image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert image.headers['cache-control'].startswith('private,')
+        assert (tmp_path / 'images' / direct_url.rsplit('/', 1)[-1]).read_bytes() == image.content
         workflow = __import__("json").loads((tmp_path / "last_workflow.json").read_text(encoding="utf-8"))
         assert workflow["prompt"]["7"]["inputs"]["seed"] == 0
         client_headers = {"Authorization": "Bearer live-test-client-key"}

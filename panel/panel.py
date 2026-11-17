@@ -31,7 +31,9 @@ import os
 import pathlib
 import platform
 import re
+import struct
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -51,12 +53,14 @@ if __package__:
     from .workflow_library import WorkflowLibrary, LibraryError
     from .artist_library import ArtistLibrary, ArtistLibraryConflict
     from .image_cache import ImageCache, ImageFetchError
+    from .gallery_library import GalleryLibrary
 else:
     from workflow_library import WorkflowLibrary, LibraryError
     from artist_library import ArtistLibrary, ArtistLibraryConflict
     from image_cache import ImageCache, ImageFetchError
+    from gallery_library import GalleryLibrary
 
-PANEL_VERSION = "2.6.1"
+PANEL_VERSION = "2.6.2"
 PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
 BASE = pathlib.Path(__file__).parent
 CFG = {
@@ -432,12 +436,15 @@ def client_error(request: Request, message: str, status: int, report=None):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path.rstrip("/") or "/"
+    image_download = request.method == 'GET' and bool(re.fullmatch(r'/files/moss_\d{1,13}_[0-9a-f]{8}\.png',path))
     if path in PUBLIC_PATHS:
         return await call_next(request)
     if _session_valid(request):
         return await call_next(request)
-    if path in CLIENT_PATHS and _bearer_ok(request):
+    if (path in CLIENT_PATHS or image_download) and _bearer_ok(request):
         return await call_next(request)
+    if image_download and request.headers.get('authorization'):
+        return client_error(request,'invalid api key',401)
     if (path in CLIENT_PATHS and path not in {"/api/generate", "/api/generate-stream"}) or path.startswith(("/v1/", "/images/", "/ai/")):
         return client_error(request, "invalid api key", 401)
     if path == "/api" or path.startswith("/api/"):
@@ -674,6 +681,7 @@ WORKFLOW_LIBRARY = WorkflowLibrary(
     os.environ.get("MOSS_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
 ARTIST_LIBRARY = ArtistLibrary(os.environ.get('ARTIST_LIBRARY_DB', str(BASE / 'workflow_data' / 'artists.sqlite3')))
 IMAGE_CACHE = ImageCache(os.environ.get('MOSS_IMAGE_CACHE', str(BASE / 'workflow_data' / 'images')))
+GALLERY_LIBRARY = GalleryLibrary(os.environ.get('MOSS_GALLERY_DB', str(BASE / 'workflow_data' / 'gallery.sqlite3')))
 
 COLAB_CONTROL = None
 if CFG.get('runtime_provider') == 'colab' and os.environ.get('MOSS_COLAB_STATE'):
@@ -1229,15 +1237,118 @@ async def api_generate_stream(req: Request):
 
 @app.get('/files/{name}')
 async def colab_image(name: str, req: Request):
-    if CFG.get('runtime_provider') != 'colab' or not re.fullmatch(r'moss_\d+_[0-9a-f]{8}\.png', name):
+    if CFG.get('runtime_provider') not in {'colab','kaggle'} or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png', name):
         raise HTTPException(status_code=404)
-    if COLAB_CONTROL:
+    if COLAB_CONTROL or CFG.get('runtime_provider') == 'kaggle':
         try:
-            path = await asyncio.to_thread(IMAGE_CACHE.fetch, STATE.get('url'), name, GATEWAY_KEY)
+            path = await asyncio.to_thread(_fetch_gallery_image,name)
+            try:
+                await asyncio.to_thread(_remember_image,path)
+            except (ValueError,OSError,sqlite3.Error):
+                log.warning('图片已保存，图库索引暂不可用')
             return FileResponse(path, media_type='image/png', headers={'Cache-Control':'private, max-age=86400'})
         except ImageFetchError as exc:
             return JSONResponse({'error': exc.message}, status_code=exc.status)
     return await proxy_client(req, '/files/' + name, b'')
+
+
+def _fetch_gallery_image(name):
+    provider=CFG['runtime_provider']
+    if GALLERY_LIBRARY.is_deleted(provider,name):
+        raise ImageFetchError(404,'作品已删除')
+    path=IMAGE_CACHE.fetch(STATE.get('url'),name,GATEWAY_KEY)
+    if GALLERY_LIBRARY.is_deleted(provider,name):
+        IMAGE_CACHE.discard(name)
+        raise ImageFetchError(404,'作品已删除')
+    return path
+
+
+def _gallery_item(item):
+    provider = item['provider']
+    prefix = BASE_PATH
+    if provider != CFG.get('runtime_provider'):
+        try:
+            links = json.loads(os.environ.get('MOSS_PROVIDER_LINKS', '{}'))
+            if not isinstance(links,dict):
+                raise ValueError()
+            prefix = links.get(provider) or {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+        except (ValueError, TypeError):
+            prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+        if not isinstance(prefix,str) or not prefix.startswith('/') or prefix.startswith('//'):
+            prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+    return {**item, 'id':provider+':'+item['name'], 'url':prefix.rstrip('/')+'/files/'+item['name']}
+
+
+def _remember_image(path, metadata=None):
+    with path.open('rb') as source:
+        header = source.read(24)
+    if len(header) != 24 or not header.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ImageFetchError(502, '图片内容无效')
+    width,height = struct.unpack('>II',header[16:24])
+    return GALLERY_LIBRARY.record(CFG['runtime_provider'],path.name,
+                                  {**(metadata or {}),'size':f'{width}x{height}'})
+
+
+def _scan_gallery():
+    for path in IMAGE_CACHE.path.glob('moss_*.png'):
+        try:
+            if (not path.is_symlink() and path.is_file() and path.stat().st_size <= 32*1024*1024
+                    and re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',path.name)):
+                _remember_image(path)
+        except (ImageFetchError,ValueError,OSError):
+            continue
+
+
+@app.get('/api/gallery')
+async def gallery_listing(limit: int = 200, offset: int = 0):
+    try:
+        await asyncio.to_thread(_scan_gallery)
+        result = await asyncio.to_thread(GALLERY_LIBRARY.listing,limit,offset)
+        return {**result,'items':[_gallery_item(item) for item in result['items']]}
+    except ValueError as exc:
+        return JSONResponse({'error':str(exc)},status_code=400)
+    except (OSError,sqlite3.Error):
+        return JSONResponse({'error':'图库暂不可用，请稍后重试'},status_code=503)
+
+
+@app.post('/api/gallery')
+async def gallery_save(req: Request):
+    body = await _read_json(req)
+    name = body.get('name')
+    if name is None and isinstance(body.get('url'),str):
+        parsed = urllib.parse.urlsplit(body['url'])
+        upstream = urllib.parse.urlsplit(STATE.get('url') or '')
+        allowed = {req.url.netloc,upstream.netloc}
+        if parsed.netloc and parsed.netloc not in allowed:
+            return JSONResponse({'error':'请提供当前生成结果的文件名'},status_code=400)
+        name = parsed.path.rsplit('/',1)[-1]
+    if (not isinstance(name,str) or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',name)
+            or body.get('provider',CFG['runtime_provider']) != CFG['runtime_provider']):
+        return JSONResponse({'error':'图片文件名或来源无效'},status_code=400)
+    try:
+        path = await asyncio.to_thread(_fetch_gallery_image,name)
+        item = await asyncio.to_thread(_remember_image,path,body)
+        return {'ok':True,'item':_gallery_item(item)}
+    except ImageFetchError as exc:
+        return JSONResponse({'error':exc.message},status_code=exc.status)
+    except ValueError as exc:
+        return JSONResponse({'error':str(exc)},status_code=400)
+    except (OSError,sqlite3.Error):
+        return JSONResponse({'error':'图库保存暂未完成，请重试'},status_code=503)
+
+
+@app.delete('/api/gallery/{provider}/{name}')
+async def gallery_delete(provider: str,name: str):
+    if provider != CFG['runtime_provider'] or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',name):
+        raise HTTPException(status_code=404)
+    try:
+        deleted=await asyncio.to_thread(GALLERY_LIBRARY.delete,provider,name)
+        removed=await asyncio.to_thread(IMAGE_CACHE.discard,name)
+        return {'ok':True,'deleted':deleted or removed}
+    except ImageFetchError as exc:
+        return JSONResponse({'error':exc.message},status_code=exc.status)
+    except (OSError,sqlite3.Error):
+        return JSONResponse({'error':'图库删除暂未完成，请重试'},status_code=503)
 
 
 @app.get("/v1/models")
@@ -1270,12 +1381,12 @@ async def proxy_client(req: Request, path: str, body: bytes):
     headers = gateway_headers()
     headers["content-type"] = req.headers.get("content-type", "application/json")
     headers["accept"] = req.headers.get("accept", "*/*")
-    if CFG.get('runtime_provider') == 'colab':
+    if CFG.get('runtime_provider') in {'colab','kaggle'}:
         # Generated URLs must point back through this authenticated panel.
         # Colab's outer proxy omits the scheme; browser POSTs carry its Origin.
         public = urllib.parse.urlsplit(req.headers.get('origin') or str(req.base_url))
         if public.scheme in {'http', 'https'} and public.netloc:
-            if not COLAB_CONTROL:
+            if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL:
                 headers['host'] = public.netloc
             headers['x-forwarded-proto'] = public.scheme
             headers['x-moss-public-base'] = public.scheme + '://' + public.netloc + BASE_PATH

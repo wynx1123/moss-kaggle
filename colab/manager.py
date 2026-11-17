@@ -6,11 +6,13 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLOCATION_HEARTBEAT_SECONDS = 10
 
 
 def read(path):
@@ -47,6 +49,23 @@ class Supervisor:
             self.save(endpoint=endpoint)
             return endpoint
         return state.get('endpoint', '')
+
+    def allocate_with_heartbeat(self, allocation_id):
+        # Assignment can wait several minutes. Keep the persisted pending UUID
+        # visible as booting without issuing a second allocation request.
+        stopped = threading.Event()
+        def heartbeat():
+            while not stopped.wait(ALLOCATION_HEARTBEAT_SECONDS):
+                self.save()
+        worker = threading.Thread(target=heartbeat, daemon=True)
+        worker.start()
+        try:
+            return self.allocate(allocation_id)
+        finally:
+            stopped.set()
+            # The main thread writes ownership only after all heartbeat writes
+            # finish; save() uses one temporary path and must stay serialized.
+            worker.join()
 
     def confirmed_release(self, endpoint):
         """Record off only after the API confirms the owned endpoint absent."""
@@ -172,7 +191,7 @@ class Supervisor:
                 self.save(phase='booting', url='', detail='正在申请 Colab T4 运行时')
                 allocation_id = uuid.uuid4()
                 self.save(pending_allocation=str(allocation_id))
-                assignment = self.allocate(allocation_id)
+                assignment = self.allocate_with_heartbeat(allocation_id)
                 endpoint = assignment.endpoint
                 # Record ownership before registration/deployment can fail.
                 self.save(endpoint=endpoint, pending_allocation='', confirmed_at=0, phase='deploying')

@@ -1,6 +1,7 @@
 """Exercise GPU ownership, durable intent, release proof, and recovery offline."""
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -88,6 +89,39 @@ def test_long_model_deployment_keeps_panel_state_fresh(supervisor, monkeypatch, 
     assert s.deployment()
     assert len(observed) == 24 and set(observed) == {'deploying'}
     assert manager.read(s.state_path)['phase'] == 'ready'
+
+
+def test_long_assignment_stays_booting_without_duplicate_allocation(supervisor, monkeypatch, tmp_path):
+    s = supervisor
+    clock = {'seconds': 1000.0}
+    monkeypatch.setattr(manager.time, 'time', lambda: clock['seconds'])
+    monkeypatch.setattr(manager, 'ALLOCATION_HEARTBEAT_SECONDS', .005)
+    s.save(endpoint='', phase='off')
+    controller = ColabControl(s.state_path, sys.executable, tmp_path, None)
+    monkeypatch.setattr(controller, 'ensure_worker', lambda: None)
+    observed = []
+    def long_assignment(allocation_id):
+        for _ in range(5):  # 150 seconds pass before the assignment arrives.
+            clock['seconds'] += 30
+            deadline = time.monotonic() + 1
+            while manager.read(s.state_path)['updated_at'] < clock['seconds']:
+                assert time.monotonic() < deadline, 'Pending assignment stopped reporting progress'
+                threading.Event().wait(.002)
+            state = controller.snapshot()
+            observed.append(state['phase'])
+            assert state['pending_allocation'] == str(allocation_id)
+            assert state['endpoint'] == ''
+            assert s.client.releases == []
+        s.client.endpoints.append('new-owned')
+        return SimpleNamespace(endpoint='new-owned')
+    s.allocate.side_effect = long_assignment
+    s.tick()
+    assert observed == ['booting'] * 5
+    s.allocate.assert_called_once()
+    assert s.register.call_args.args[0].endpoint == 'new-owned'
+    state = manager.read(s.state_path)
+    assert state['endpoint'] == 'new-owned' and state['pending_allocation'] == ''
+    assert state['phase'] == 'deploying'
 
 
 def test_adopts_only_named_existing_session_and_reuses_kernel(supervisor):

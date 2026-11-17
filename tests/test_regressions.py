@@ -44,6 +44,8 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSS_SECRET", "regression-secret")
     monkeypatch.setenv("MOSS_OUT_DIR", str(tmp_path / "out"))
     monkeypatch.setenv("MOSS_WF_DIR", str(tmp_path / "wf"))
+    monkeypatch.setenv("MOSS_GALLERY_DB", str(tmp_path / "gallery.sqlite3"))
+    monkeypatch.setenv("MOSS_IMAGE_CACHE", str(tmp_path / "images"))
     monkeypatch.setenv("MOSS_KERNEL", KERNEL)
     monkeypatch.setenv("MOSS_INSTANCE_ID", INSTANCE)
     gateway = importlib.import_module("moss_api")
@@ -69,6 +71,10 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setattr(panel, 'POWER', PowerStore(tmp_path / 'power.json', KERNEL))
     from panel.workflow_library import WorkflowLibrary
     monkeypatch.setattr(panel, "WORKFLOW_LIBRARY", WorkflowLibrary(tmp_path / "library.json", lambda *a: {"names": []}))
+    from panel.gallery_library import GalleryLibrary
+    from panel.image_cache import ImageCache
+    monkeypatch.setattr(panel, "GALLERY_LIBRARY", GalleryLibrary(tmp_path / "gallery.sqlite3"))
+    monkeypatch.setattr(panel, "IMAGE_CACHE", ImageCache(tmp_path / "images"))
     monkeypatch.setitem(panel.CFG, "kernel", KERNEL)
     monkeypatch.setitem(panel.CFG, "force_url", "")
     monkeypatch.setattr(panel, "STATE", {"phase": "off", "kaggle": "RUNNING", "url": None,
@@ -171,17 +177,30 @@ def test_workflow_defaults_advanced_seed_and_zero_values(services, monkeypatch):
 
 def test_panel_forwards_server_credential_with_separate_client_key(services, monkeypatch):
     gateway, panel = services
-    async def run(*args): return b"png"
+    from mock_comfy import PNG
+    async def run(*args): return PNG
     monkeypatch.setattr(gateway, "_run_once", run)
     real_client = httpx.AsyncClient
     def upstream_client(**kwargs):
         return real_client(transport=httpx.ASGITransport(app=gateway.app), **kwargs)
     monkeypatch.setattr(httpx, "AsyncClient", upstream_client)
+    gateway_client = TestClient(gateway.app)
+    real_sync_client = httpx.Client
+    def upstream_image(request):
+        assert request.headers['authorization'] == 'Bearer '+KEY
+        assert request.url.host == 'upstream.trycloudflare.com'
+        response = gateway_client.get(str(request.url), headers=request.headers)
+        return httpx.Response(response.status_code, content=response.content, headers=response.headers)
+    monkeypatch.setattr(httpx, 'Client', lambda **kwargs: real_sync_client(
+        transport=httpx.MockTransport(upstream_image), **kwargs))
     panel.STATE["url"] = "https://upstream.trycloudflare.com"
     client = TestClient(panel.app)
     response = client.post("/api/generate", json={"prompt": "x"}, headers={"Authorization": "Bearer client-key"})
     assert response.status_code == 200
-    assert response.json()["data"][0]["url"].startswith(panel.STATE["url"])
+    image_url = response.json()["data"][0]["url"]
+    assert image_url.startswith('http://testserver/files/')
+    image = client.get(image_url, headers={'Authorization': 'Bearer client-key'})
+    assert image.status_code == 200 and image.content == PNG
     response = client.get("/api/up/workflow", headers={"Cookie": "moss_session=" + panel.make_session_token()})
     assert response.status_code == 200
     response = client.post("/api/generate", json={"prompt": "x", "n": "bad"},

@@ -21,6 +21,15 @@ def connect_panel(gateway, panel, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real_client(
         transport=httpx.ASGITransport(app=gateway.app), **kw))
     panel.STATE["url"] = "https://test-gateway.trycloudflare.com"
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
+    gateway_client = TestClient(gateway.app)
+    real_sync_client = httpx.Client
+    def gateway_http(request):
+        response = gateway_client.request(request.method, str(request.url),
+                                          content=request.content, headers=request.headers)
+        return httpx.Response(response.status_code, content=response.content, headers=response.headers)
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real_sync_client(
+        transport=httpx.MockTransport(gateway_http), **kw))
     async def generate(*args):
         return PNG
     monkeypatch.setattr(gateway, "generate", generate)
@@ -37,7 +46,12 @@ def test_standard_protocols_through_panel(services, monkeypatch):
         assert result.status_code == 200
         assert base64.b64decode(result.json()["data"][0]["b64_json"]) == PNG
     legacy = client.post("/api/generate", json={"prompt": "x", "response_format": "b64_json"}, headers=CLIENT_AUTH)
-    assert legacy.json()["data"][0]["url"].startswith(panel.STATE["url"] + "/files/")
+    image_url = legacy.json()["data"][0]["url"]
+    assert image_url.startswith('http://testserver/files/')
+    assert panel.STATE['url'] not in image_url
+    image = client.get(image_url, headers=CLIENT_AUTH)
+    assert image.status_code == 200 and image.content == PNG
+    assert image.headers['cache-control'].startswith('private,')
     zip_result = client.post("/ai/generate-image", json={"input": "x"}, headers=CLIENT_AUTH)
     assert zip_result.headers["content-type"] == "application/zip"
     assert "images.zip" in zip_result.headers["content-disposition"]
@@ -226,7 +240,10 @@ def test_nginx_stripped_subpath_routes_and_image_urls(services, monkeypatch):
     result = client.post("/moss/v1/images/generations", json={"prompt": "x", "response_format": "url"}, headers=CLIENT_AUTH)
     assert result.status_code == 200
     image_url = result.json()["data"][0]["url"]
-    assert TestClient(gateway.app).get(image_url).content == PNG
+    assert image_url.startswith('https://panel.example/moss/files/')
+    image = client.get(image_url, headers=CLIENT_AUTH)
+    assert image.status_code == 200 and image.content == PNG
+    assert image.headers['cache-control'].startswith('private,')
     session = {"Cookie": "moss_session=" + panel.make_session_token()}
     assert '<base href="/moss/"' in client.get("/moss/", headers=session).text
     assert client.get("/moss/", follow_redirects=False).headers["location"] == "/moss/login"

@@ -10,9 +10,11 @@ from test_regressions import KEY, services
 
 
 def managed_cache(panel, monkeypatch, tmp_path, handler):
+    from panel.gallery_library import GalleryLibrary
     setup_managed(panel, monkeypatch)
     monkeypatch.setitem(panel.STATE, 'url', 'https://owned-runtime.trycloudflare.com')
     monkeypatch.setattr(panel, 'IMAGE_CACHE', ImageCache(tmp_path/'images'))
+    monkeypatch.setattr(panel, 'GALLERY_LIBRARY', GalleryLibrary(tmp_path/'gallery.sqlite3'))
     real_client = httpx.Client
     monkeypatch.setattr(httpx, 'Client', lambda **kwargs: real_client(
         transport=httpx.MockTransport(handler), **kwargs))
@@ -52,12 +54,32 @@ def test_managed_uncached_file_without_gpu_returns_actionable_error(services, mo
     assert result.status_code == 503 and '未缓存' in result.json()['error']
 
 
-def test_kaggle_does_not_expose_colab_cached_files(services, monkeypatch, tmp_path):
+def test_kaggle_and_colab_use_independent_file_caches(services, monkeypatch, tmp_path):
     _, panel = services
-    client = managed_cache(panel, monkeypatch, tmp_path, lambda request: httpx.Response(200, content=PNG))
+    calls = []
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=PNG, headers={'content-type':'image/png'})
+    client = managed_cache(panel, monkeypatch, tmp_path, respond)
     assert client.get('/files/'+NAME).status_code == 200
+    colab_cache = panel.IMAGE_CACHE
     monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
-    assert client.get('/files/'+NAME).status_code == 404
+    kaggle_cache = ImageCache(tmp_path/'kaggle-images')
+    monkeypatch.setattr(panel, 'IMAGE_CACHE', kaggle_cache)
+    monkeypatch.setitem(panel.STATE, 'url', None)
+    assert client.get('/files/'+NAME).status_code == 503
+    assert len(calls) == 1  # The other provider's cached PNG is not exposed.
+    monkeypatch.setitem(panel.STATE, 'url', 'https://kaggle-runtime.trycloudflare.com')
+    assert client.get('/files/'+NAME).content == PNG
+    assert len(calls) == 2
+    assert calls[-1].url.host == 'kaggle-runtime.trycloudflare.com'
+    assert (kaggle_cache.path/NAME).read_bytes() == PNG
+    monkeypatch.setitem(panel.STATE, 'url', None)
+    assert client.get('/files/'+NAME).content == PNG
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', 'colab')
+    monkeypatch.setattr(panel, 'IMAGE_CACHE', colab_cache)
+    assert client.get('/files/'+NAME).content == PNG
+    assert len(calls) == 2
 
 
 def test_observer_file_uses_existing_proxy_and_never_server_cache(services, monkeypatch):
