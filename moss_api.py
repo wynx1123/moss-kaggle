@@ -50,7 +50,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, 
 from moss_security import identity_proof
 from moss_progress import ComfyProgress
 import anyio
-from workflow_support import (MAX_BYTES, WorkflowError, normalize_workflow, inspect_workflow, safe_name)
+from workflow_support import (MAX_BYTES, WorkflowError, normalize_workflow, inspect_workflow, safe_name, workflow_hash)
+from workflow_install import DependencyJob
 
 COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 UNET = os.environ.get("MOSS_UNET", "moss_image_sft_int8_convrot.safetensors")
@@ -461,6 +462,8 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
     w, h = _round16(width), _round16(height)
 
     tpl = load_active_workflow()
+    selected_name = active_workflow_name()
+    selected_hash = workflow_hash(tpl) if tpl is not None else None
     if tpl is not None:
         params: dict[str, Any] = {"%prompt%": prompt, "%negative%": negative,
                                   "%width%": int(w), "%height%": int(h), "%seed%": int(seed),
@@ -490,6 +493,8 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
             png = await _run_once(wf, TIMEOUT, progress) if progress else await _run_once(wf, TIMEOUT)
             STATS["images"] += 1
             STATS["last_seconds"] = round(time.time() - t0, 2)
+            STATS["last_workflow"] = selected_name
+            STATS["last_workflow_hash"] = selected_hash
             return png
         except BaseException as e:
             STATS["errors"] += 1
@@ -635,6 +640,14 @@ def save_png(png: bytes) -> str:
     return name
 
 
+def image_url(request: Request, name: str) -> str:
+    # An authenticated panel may serve the gateway beneath a URL prefix.
+    base = request.headers.get('x-moss-public-base', '').rstrip('/')
+    if not base.startswith(('https://', 'http://')):
+        base = str(request.base_url).rstrip('/')
+    return base + '/files/' + name
+
+
 @app.get("/v1/models")
 async def v1_models(request: Request):
     check_auth(request)
@@ -684,7 +697,7 @@ async def images_generations(request: Request):
         png = await generate(prompt, negative, width, height, steps, cfg, seed, lora_str, upscale, explicit)
         if resp_fmt == "url":
             name = save_png(png)
-            data.append({"url": str(request.base_url).rstrip("/") + f"/files/{name}", "revised_prompt": prompt,
+            data.append({"url": image_url(request, name), "revised_prompt": prompt,
                          "seed": str(seed)})
         else:
             data.append({"b64_json": base64.b64encode(png).decode(), "revised_prompt": prompt, "seed": str(seed)})
@@ -738,7 +751,7 @@ async def images_progress_stream(request: Request):
                 if connected:
                     emit({'source': 'gateway', 'phase': 'publishing', 'current': None, 'total': None, 'percent': None})
                     name = save_png(png)
-                    emit({'source': 'gateway', 'data': [{'url': str(request.base_url).rstrip('/') + f'/files/{name}',
+                    emit({'source': 'gateway', 'data': [{'url': image_url(request, name),
                           'revised_prompt': body['prompt'].strip(), 'seed': str(seed)}]}, 'final')
             except Exception as exc:
                 emit({'source': 'gateway', 'message': str(exc)[:1000] or type(exc).__name__}, 'error')
@@ -902,6 +915,7 @@ async def health():
             "lora_clip": LORA_CLIP_STR, "turbo": TURBO,
             "upscale": UPSCALE_DEFAULT, "upscale_model": UPSCALE_MODEL,
             "workflow": active_workflow_name(),
+            "workflow_hash": workflow_hash(saved_bundle(active_workflow_name())) if active_workflow_name() else None,
             "steps": DEF_STEPS, "cfg": DEF_CFG, "auth": bool(API_KEY), "startup": metrics}
 
 
@@ -1036,7 +1050,9 @@ async def workflow_report(bundle):
 @app.get("/workflow")
 async def wf_list(request: Request):
     check_auth(request)
+    name = active_workflow_name()
     return {"active": active_workflow_name(), "names": list_workflows(),
+            "workflow_hash": workflow_hash(saved_bundle(name)) if name else None,
             "placeholders": list(PLACEHOLDERS)}
 
 
@@ -1066,7 +1082,7 @@ async def wf_upload(request: Request):
     temporary.replace(p)
     if report is not None:
         WF_ACTIVE.write_text(name, encoding="utf-8")
-    return {"ok": True, "name": name, "active": active_workflow_name(),
+    return {"ok": True, "name": name, "active": active_workflow_name(), "workflow_hash": workflow_hash(bundle),
             "placeholders": has_placeholders(wf), "nodes": len(wf)}
 
 
@@ -1084,7 +1100,7 @@ async def wf_use(request: Request):
     if not report["ok"]:
         return JSONResponse({"error": "依赖未就绪，未切换工作流", "report": report}, status_code=409)
     WF_ACTIVE.write_text(name, encoding="utf-8")
-    return {"ok": True, "active": name}
+    return {"ok": True, "active": name, "workflow_hash": workflow_hash(saved_bundle(name))}
 
 
 @app.post("/workflow/off")
@@ -1131,6 +1147,49 @@ async def wf_check(request: Request):
 async def wf_export(name: str, request: Request):
     check_auth(request)
     return saved_bundle(name)
+
+
+INSTALLER = DependencyJob(os.environ.get("MOSS_COMFY_ROOT", "/kaggle/working/ComfyUI"),
+                          workflow_report, comfy_queue_size, GPU_LOCK, ACTIVITY,
+                          os.environ.get("MOSS_COMFY_PID_FILE"), os.environ.get("MOSS_COMFY_LOG"))
+
+
+@app.post("/workflow/install")
+async def wf_install(request: Request):
+    check_auth(request)
+    body = await workflow_body(request)
+    bundle = normalize_workflow(body["workflow"], body.get("sources")) if "workflow" in body else saved_bundle(body.get("name") or active_workflow_name() or "")
+    return INSTALLER.start(bundle, body.get("credentials"))
+
+
+@app.get("/workflow/install")
+async def wf_install_status(request: Request):
+    check_auth(request)
+    return INSTALLER.snapshot()
+
+
+@app.post("/engine/reload")
+async def reload_engine(request: Request):
+    """Reload a managed Colab engine only after accepted generation has drained."""
+    check_auth(request)
+    if os.environ.get("MOSS_CLEANUP_RAM_GUARD") != "1":
+        return JSONResponse({"error": "当前运行时未配置内存保护维护"}, status_code=409)
+    from moss_cleanup_guard import apply_easy_cleanup_guard
+    from workflow_install import restart_comfy
+    with ACTIVITY.job():
+        async with GPU_LOCK:
+            if await comfy_queue_size() != 0:
+                return JSONResponse({"error": "ComfyUI 外部队列仍有任务，暂不重启"}, status_code=409)
+            await asyncio.to_thread(apply_easy_cleanup_guard, INSTALLER.root)
+            process = await asyncio.to_thread(restart_comfy, INSTALLER.root, INSTALLER.pid_file,
+                                              INSTALLER.log_file, ("--cache-none",))
+            for _ in range(180):
+                if process.poll() is not None:
+                    return JSONResponse({"error": "ComfyUI 重启失败，请检查日志"}, status_code=502)
+                await asyncio.sleep(1)
+                if await comfy_ready():
+                    return {"ok": True, "cache": "ram-pressure", "cleanup_ram_guard": True}
+            return JSONResponse({"error": "ComfyUI 重启等待超时"}, status_code=504)
 
 
 @app.get("/stats")

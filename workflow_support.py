@@ -1,8 +1,9 @@
-"""Portable ComfyUI API workflows and dependency reports (no downloads or execution)."""
+"""Portable ComfyUI API workflows, dependency reports and known download sources."""
 from __future__ import annotations
 
 import copy
 import json
+import hashlib
 import re
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlsplit
@@ -22,7 +23,27 @@ EXTENSIONS = (".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx")
 KNOWN_SOURCES = {
     "text_encoders/qwen3.5_9b_int8_convrot.safetensors": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors",
     "vae/flux2-vae_small.safetensors": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors",
+    "loras/MOSS-Image-Anime-LoRA-ComfyUI.safetensors": "https://huggingface.co/axiomofmind/Moss-image-anime-lora/resolve/main/MOSS-Image-Anime-LoRA-ComfyUI.safetensors",
+    "upscale_models/RealESRGAN_x2plus.pth": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
 }
+KNOWN_NODES = {"easy cleanGpuUsed": "https://github.com/yolain/ComfyUI-Easy-Use"}
+_MIRROR = "https://huggingface.co/mossloras/moss-image-lora-archive/resolve/main/"
+for _filename, _path in {
+    "MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors": "2026-10-22/MOSS-Image/3015496_MOSS-DMD-8-Step---QKV-Forge-Neo-Fix/3422966/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors",
+    "moss_anima_pure_text_slider_rank16.safetensors": "2026-10-18/MOSS-Image/3008688_Moss-Quality-Enhance-Textslider/3414043/moss_anima_pure_text_slider_rank16.safetensors",
+    "MOSS_35mm_film_style_v2_000000552.safetensors": "2026-11-03/MOSS-Image/3035672_MOSS-35mm/3449403/MOSS_35mm_film_style_v2_000000552.safetensors",
+    "细节增强.safetensors": "2026-10-18/MOSS-Image/3007815_Moss-detail-tweaker/3412961/moss_context_detaile_tweaker_20261018_rank2.safetensors",
+    "moss_age_silder_rank2.safetensors": "2026-10-18/MOSS-Image/3008912_Moss-base-age-slider/3414383/moss_age_silder_rank2.safetensors",
+    "MOSS_Pretty_AsiaFace_Slider.safetensors": "2026-11-13/MOSS-Image/3049507_MOSS_Pretty_AsiaFace_Slider/3467697/MOSS_Pretty_AsiaFace_Slider.safetensors",
+}.items():
+    KNOWN_SOURCES["loras/" + _filename] = _MIRROR + _path
+    KNOWN_SOURCES["loras/moss/" + _filename] = _MIRROR + _path
+
+
+def workflow_hash(bundle):
+    """Hash actual graph contents, independently of download hints and formatting."""
+    graph = bundle["workflow"] if bundle.get("format") == FORMAT else normalize_workflow(bundle)["workflow"]
+    return hashlib.sha256(json.dumps(graph, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
 class WorkflowError(ValueError):
@@ -184,5 +205,7 @@ def inspect_workflow(bundle, info=None):
         "verified": info is not None, "nodes": len(graph), "placeholders": used,
         "dependencies": dependencies, "missing_models": sorted({f"{d['input']}={d['filename']}" for d in dependencies if d["status"] == "missing"}),
         "missing_nodes": missing_nodes, "unverified_models": unknown, "invalid_inputs": invalid_inputs, "warnings": warnings,
-        "node_dependencies": [{"class_type": ct, "source_url": sources["nodes"].get(ct),
+        "workflow_hash": workflow_hash(bundle),
+        "node_dependencies": [{"class_type": ct, "source_url": sources["nodes"].get(ct) or KNOWN_NODES.get(ct),
+            "source_label": "作者提供的仓库" if sources["nodes"].get(ct) else ("项目识别的节点仓库" if ct in KNOWN_NODES else None),
             "search_url": "https://github.com/search?type=repositories&q=" + quote("ComfyUI " + ct)} for ct in missing_nodes]}

@@ -1,6 +1,14 @@
-# MOSS-Image 动漫生图 API（Kaggle · OpenAI / NovelAI 双协议）
+# MOSS-Image 生图工作台（Kaggle / Colab · OpenAI / NovelAI 双协议）
+
+配套的 [Cloudflare Workers 面板](cloudflare/README.md) 可独立托管现有工作台、管理页和登录页，并接入同一个 Python 控制台。每次构建自动同步 `panel/` 界面；新增连接状态页显示真实后端连接、GPU 状态和前端同步版本，支持可选的独立 Colab 控制台入口。
 
 也支持复用浏览器中已连接的 Colab T4 运行时；本地 CLI 部署、模型校验和真实双协议生图验证见 [Colab 部署说明](colab/README.md)。
+
+服务器同时提供 [Kaggle 工作台](https://wynx1123.cc.cd/moss/) 和 [Colab 工作台](https://wynx1123.cc.cd/moss-colab/)。两个入口共用登录与画师串库，电源和工作流状态各自保存。Colab 服务器模式可申请、部署和释放具名 GPU 运行时；关机以 Google 返回的运行时列表为准。
+
+切换平台不会关闭另一平台。两个入口使用相同的 OpenAI / NovelAI 请求格式，客户端只需切换 Base URL；模型、工作流和依赖是否可用仍由各自的 GPU 检查。
+
+生成按钮位于提示词下方，作品紧接左侧参数区域。画师串支持 TXT/JSON/粘贴导入、编辑、切换、停用和导出；保留 SD/NovelAI 权重，历史复用不会重复追加。工作流卡片显示服务器保存状态、GPU 实际内容 hash 与依赖安装状态；可自动补齐已识别的节点/模型，或提供下载直链及平台访问令牌，详见 [工作流说明](WORKFLOWS.md)。
 
 ## 安全配置与验证（2026-11-15 修复）
 
@@ -42,14 +50,31 @@ nginx 片段在 `/etc/nginx/sites-available/wynx1123.conf` 的 `location ^~ /mos
 
 ### 两个必须知道的实现细节
 
-1. **子路径适配**：三个 HTML 都插了 `<base href="/moss/">`，所有 fetch/href/action 改成相对路径，
-   浏览器自动带前缀；nginx 把 `/moss/` 剥掉再转给面板，所以后端代码不用感知前缀。
+1. **子路径适配**：三个 HTML 按入口设置 `<base href="/moss/">` 或 `<base href="/moss-colab/">`，所有 fetch/href/action 使用相对路径，
+   浏览器自动带前缀；nginx 把对应前缀剥掉再转给独立面板。
    302 跳转由 nginx 的 `proxy_redirect default` 自动补前缀。
-2. **大响应绕开 Cloudflare**：实测这条 CF 代理域名下载大响应只有约 2KB/s（小响应正常），
-   几 MB 的 base64 会把请求卡死。所以控制台的 `/api/generate` 强制让上游返回**图片 URL**，
-   自己只回一个 173 字节的 JSON，图片由浏览器直连隧道取（实测 2.9MB / 4.5s）。
+2. **生成响应与图片下载**：网页 SSE 生成接口返回图片 URL，避免把大段 base64 放进最终事件。Kaggle 保留随机文件名的网关直链；服务器管理的 Colab 通过 `/moss-colab/files/{name}` 鉴权读取，并把成功获取的 PNG 缓存在 VPS。历史环境曾出现大响应约 2KB/s 的限速；当前一次 347,375 字节图片代理下载约 1.3 秒，也观测到一次冷请求超时，因此这些记录不能作为所有图片的固定传输速度。
 
 跑在 Oracle 云 VPS（`oci-arm-4c24g`）上，systemd 服务名 `moss-panel`。
+
+### 双平台与 Colab 控制模式
+
+| 入口 | OpenAI Base URL | NovelAI Base URL |
+|---|---|---|
+| Kaggle | `https://wynx1123.cc.cd/moss/v1` | `https://wynx1123.cc.cd/moss` |
+| Colab | `https://wynx1123.cc.cd/moss-colab/v1` | `https://wynx1123.cc.cd/moss-colab` |
+
+服务器管理模式（managed）由 VPS 的 Colab 管理器控制开机、部署、工作流恢复和 GPU 释放。服务器保存的选择与电源意图是权威状态，释放成功以 Google 运行时列表的确认结果为准。
+
+Colab notebook 内的本地观察模式（observer）用于查看已经连接的 GPU、当前工作流和 hash；没有服务器管理器时不提供 GPU 开关机，自动轮询只读取并镜像当前流程，不自动切换或恢复服务器的选择。两个面板同时打开时，工作流启用、依赖安装与电源操作统一在服务器管理入口完成。配置与 CLI 使用见 [Colab 部署说明](colab/README.md)。
+
+两个服务器面板分别配置 `MOSS_WORKFLOW_LIBRARY` 和 `MOSS_POWER_STATE_FILE`，Colab 另有 `MOSS_COLAB_STATE`；`ARTIST_LIBRARY_DB` 指向同一个 SQLite 文件，`MOSS_PROVIDER_LINKS` 指向两个入口。共用登录的部署也应共用会话签名配置。
+
+### 持久图片缓存
+
+服务器管理的 Colab 建议设置 `MOSS_IMAGE_CACHE=/home/ubuntu/moss/image-cache`，使用 VPS 持久磁盘，避免放在 Colab `/content` 或部署时会清空的临时目录。默认是面板目录下的 `workflow_data/images`；缓存目录权限为 700，PNG 文件为 600，读取仍需面板认证。
+
+首次成功读取后，缓存图片可在 GPU 关机或更换运行时后继续下载。尚未成功传到 VPS 的图片仍依赖原运行时；清理缓存会删除服务器副本。冷请求的连接和读取超时均为 12 秒，仅网络错误或上游 5xx 重试一次，404 不重试；无效 PNG 和超过 32 MB 的响应不会写入缓存。观察模式保留原代理行为。
 
 ### 鉴权
 
@@ -84,7 +109,7 @@ sudo systemctl restart moss-panel
 
 首页、管理页和登录页右上角的「壁纸与外观」支持浅色、深色、跟随系统，以及全屏壁纸搭配毛玻璃卡片。内置动漫日落、山岚、暮色和纯色背景，也可上传最多 12 张本地 JPG、PNG、WebP / AVIF 图片（单张不超过 15 MB，自动压缩）。卡片不透明度、背景遮罩、背景模糊、毛玻璃强度和图片水平位置均可即时调整。
 
-首页可保存最多 12 个描述与参数预设；作品支持搜索、收藏、复用参数、下载和设为壁纸。电脑按 Ctrl / Cmd + Enter 快速生成。表单、预设、作品记录和外观设置保存在当前浏览器；上传的壁纸保存在 IndexedDB，不会上传服务器。更换浏览器或清理站点数据会丢失这些本地内容，生成图片的原始链接仍受实例生命周期影响。
+首页可保存最多 12 个描述与参数预设；作品支持搜索、收藏、复用参数、下载和设为壁纸。电脑按 Ctrl / Cmd + Enter 快速生成。表单、预设、作品记录和外观设置保存在当前浏览器；上传的壁纸保存在 IndexedDB，不会上传服务器。更换浏览器或清理站点数据会丢失本地作品列表；Kaggle 直链受实例生命周期影响，已缓存的 Colab 图片可通过原服务器图片链接继续读取。
 
 升级前端时需同步部署 `panel/studio.css`、`panel/studio.js`、`panel/wallpapers/`、三个 HTML 和 `panel/panel.py`（平铺部署保持 `wallpapers/` 相对目录）。这些外观资源可在未登录时读取，提示词库和管理接口继续要求登录。
 
@@ -106,19 +131,19 @@ Kaggle CLI 没有取消队列命令，其公开状态响应也不提供取消所
 
 首页也提供可搜索、收藏、导入的动漫词条与画面风格库，支持插入正负提示词和应用风格模板。用法见 [提示词库指南](PROMPT_LIBRARY.md)，来源与 MIT 授权见 [第三方说明](THIRD_PARTY_NOTICES.md)。VPS 部署需包含 `panel/prompt_library.js` 与 `panel/prompt_catalog.json`。
 
-首页「工作流」支持保存自定义 ComfyUI API JSON、检查模型和节点、显式映射同名文件、编辑下载来源，以及导出可分享的工作流包。工作流库保存在 VPS，机器关机时也能上传；检查通过后启用，Kaggle 重启后重新校验并恢复。
+首页「工作流」支持保存自定义 ComfyUI API JSON、检查模型和节点、显式映射同名文件、编辑下载来源，以及导出可分享的工作流包。各平台的工作流库保存在 VPS，机器关机时也能上传；检查通过后启用，Kaggle 或服务器管理的 Colab 重启后重新校验并恢复。
 
 缺失模型会列出放置目录、作者提供的下载来源，或 Hugging Face / Civitai 搜索入口；缺失节点显示仓库或 GitHub 搜索入口。检查其他流程不会切换当前流程，恢复失败也不会误用内置流程生成。
 
 操作步骤、格式示例、API、检查范围及升级方法见 [自定义工作流指南](WORKFLOWS.md)。部署时需要同时更新 `workflow_support.py` 和 `panel/workflow_library.py`，并运行 `python build_batch.py` 重新生成 notebook。
 
-## 当前服务地址
+## 当前 GPU 网关地址
 
 ```
-https://enjoying-tab-belle-northwest.trycloudflare.com
+{对应控制台 /api/status 返回的 url}
 ```
 
-（每次重启都会变，控制台会自动发现；也可以直接查 ntfy）
+每次 GPU 重启可能改变，两个平台的 URL 各自独立，以对应控制台的 `/api/status` 为准。第三方客户端使用上表中的固定服务器入口。
 
 - 健康检查: `GET {BASE}/health`
 - 统计: `GET {BASE}/stats`
@@ -181,16 +206,28 @@ SillyTavern 的内置 NovelAI 服务端路由在当前 release 源码中固定�
 
 ## 实测性能（T4）
 
+2026-11-17，在同一个 Colab T4 运行时，原 `MOSS_6LoRA_8步DMD_推荐组合` 工作流以 **512×512、8 步、六个 LoRA** 实际完成：
+
+| 请求 | 耗时 |
+|---|---|
+| 首次冷请求，包含模型加载 | 约 97 秒 |
+| 随后的两次热请求 | 14.45 秒、14.13 秒 |
+
+这组数字只对应上述运行时、原工作流和参数，不推广到 1024×1024、更高步数、多张图片或其他模型；开机、部署和模型下载另计。当前 Colab 保留 ComfyUI 默认 RAM pressure cache；`moss_cleanup_guard.py` 让 Easy-Use 清理节点仅在系统 RAM 足够时强制卸载 GPU 模型，原节点、连接和工作流 hash 保持不变。不要用 `--cache-none` 作为长期修复，它会丢弃可复用缓存，使后续请求重新计算。
+
+以下为 Kaggle 内置模型的历史测量，工作流与上述 Colab 六 LoRA 测量不同：
+
 | 请求 | 耗时 |
 |---|---|
 | 1024² 单张（首张，含预热） | 77s |
 | 832×1216 两张（NAI） | 55s |
 | 稳态单张 | ~22–40s |
 
-Cloudflare 免费隧道有 **100 秒**硬上限，所以默认用 8 步 DMD 把单张压在 100 秒内。
-如果客户端仍偶发 524，把 `size` 降到 768×768 或 `steps` 降到 6。
+历史环境的非流式长请求曾触发 Cloudflare 约 100 秒的响应等待限制；网页 SSE 提供实际进度和心跳。发生网络超时后，先检查真实任务状态，避免重复提交仍在执行的任务。
 
 ## 生命周期
+
+以下描述 Kaggle batch kernel；Colab 使用具名运行时的申请和释放流程，见 [Colab 部署说明](colab/README.md)。
 
 - 这是一个 **batch kernel**（`kaggle kernels push` 启动），靠最后一格 `while True: sleep(300)` 保活。
 - Kaggle 会在 9 小时左右掐断 batch；也可能因配额/闲置提前结束。**隧道地址届时失效**。

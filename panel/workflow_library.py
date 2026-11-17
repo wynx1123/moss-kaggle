@@ -5,10 +5,12 @@ import copy
 import json
 import threading
 import uuid
+import os
 from pathlib import Path
 from urllib.parse import quote
 
-from workflow_support import PLACEHOLDERS, normalize_workflow, inspect_workflow, safe_name, apply_mappings
+from workflow_support import PLACEHOLDERS, normalize_workflow, inspect_workflow, safe_name, apply_mappings, workflow_hash
+from workflow_install import credentials_clean
 
 
 class LibraryError(Exception):
@@ -24,6 +26,10 @@ class WorkflowLibrary:
         self.synced = None
         self.last_error = None
         self.reports = {}
+        self.runtime = None
+        self.install_attempt = None
+        self.observed = None
+        self.credentials_path = self.path.with_name(self.path.stem + ".credentials.json")
 
     def _load(self):
         if not self.path.exists():
@@ -60,8 +66,68 @@ class WorkflowLibrary:
     def listing(self, url=None):
         with self.lock:
             data = self._load()
-            return {"active": data["active"], "names": sorted(data["workflows"]), "persistent": True,
-                "online": bool(url), "sync_error": self.last_error, "placeholders": list(PLACEHOLDERS)}
+            active = data["active"]
+            digest = workflow_hash(data["workflows"][active]) if active else None
+            remote = self.runtime or {}
+            verified = bool(url and self.runtime is not None and remote.get("active") == active and
+                            (active is None or remote.get("workflow_hash") == digest))
+            state = "offline" if not url else "blocked" if self.last_error else ("active" if active else "builtin") if verified else "pending"
+            return {"active": active, "names": sorted(data["workflows"]), "persistent": True,
+                "online": bool(url), "sync_error": self.last_error, "placeholders": list(PLACEHOLDERS),
+                "workflow_hash": digest, "runtime_hash": remote.get("workflow_hash"),
+                "runtime_active": remote.get("active"), "runtime_verified": verified, "sync_state": state}
+
+    def _credentials(self, update=None):
+        result = {}
+        if self.credentials_path.exists():
+            try:
+                result = credentials_clean(json.loads(self.credentials_path.read_text(encoding="utf-8")))
+            except (ValueError, OSError):
+                raise LibraryError("下载凭据读取失败，请重新配置访问令牌", 500) from None
+        if update is not None:
+            result.update(credentials_clean(update))
+            result = {key: value for key, value in result.items() if value}
+            self.credentials_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.credentials_path.with_name(self.credentials_path.name + "." + uuid.uuid4().hex + ".tmp")
+            try:
+                with temporary.open("w", encoding="utf-8") as stream:
+                    os.chmod(temporary, 0o600)
+                    json.dump(result, stream)
+                temporary.replace(self.credentials_path)
+                os.chmod(self.credentials_path, 0o600)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return result
+
+    def install(self, body, url):
+        with self.lock:
+            if not url:
+                raise LibraryError("请先启动当前 GPU，再下载工作流依赖", 503)
+            data = self._load()
+            name, bundle = self._get(data, body.get("name") or data["active"] or "")
+            credentials = self._credentials(body.get("credentials"))
+            result = self.call(url, "POST", "workflow/install", {"workflow": bundle, "credentials": credentials})
+            return {**result, "name": name}
+
+    def install_status(self, url):
+        if not url:
+            return {"state": "offline", "items": []}
+        return self.call(url, "GET", "workflow/install")
+
+    def _automatic_install(self, bundle, report, url, token):
+        if self.install_attempt == token or not url:
+            return False
+        fetchable = any(dep.get("source_url") for dep in report.get("node_dependencies", [])) or any(
+            (dep.get("source_url") or len(dep.get("candidates", [])) == 1) and dep["status"] != "available" and dep["folder"] != "unknown"
+            for dep in report.get("dependencies", []))
+        if not fetchable:
+            return False
+        self.install_attempt = token
+        try:
+            self.call(url, "POST", "workflow/install", {"workflow": bundle, "credentials": self._credentials()})
+            return True
+        except Exception:
+            return False
 
     def export(self, name):
         with self.lock:
@@ -83,8 +149,9 @@ class WorkflowLibrary:
             data["workflows"][name] = bundle
             self._save(data)
             report = self._check(bundle, url)
+            installing = not report["ok"] and self._automatic_install(bundle, report, url, (url, None, data["revision"]))
             return {"ok": True, "name": name, "active": data["active"], "nodes": len(bundle["workflow"]),
-                "placeholders": report["placeholders"], "report": report, "persistent": True}
+                "placeholders": report["placeholders"], "report": report, "persistent": True, "installing": installing}
 
     def _check(self, bundle, url):
         if url:
@@ -114,12 +181,15 @@ class WorkflowLibrary:
                 raise LibraryError("已保存。机器启动后校验依赖，再启用工作流", 503)
             report = self._check(bundle, url)
             if not report["ok"]:
+                if self._automatic_install(bundle, report, url, (url, None, data["revision"])):
+                    raise LibraryError("已保存，正在自动补齐依赖；完成后可启用工作流", 409, report)
                 raise LibraryError("依赖未就绪，未切换工作流", 409, report)
             # A single gateway upload validates before replacing/switching; previous selection survives errors.
             self.call(url, "POST", "workflow", {"name": name, "workflow": bundle, "use": True})
             data["active"] = name
             self._save(data)
             self.last_error = None
+            self.runtime = self.call(url, "GET", "workflow")
             return {"ok": True, "active": name, "report": report}
 
     def off(self, url):
@@ -130,6 +200,7 @@ class WorkflowLibrary:
             data["active"] = None
             self._save(data)
             self.last_error = None
+            self.runtime = {"active": None, "workflow_hash": None} if url else None
             return {"ok": True, "active": None}
 
     def delete(self, name, url):
@@ -170,6 +241,52 @@ class WorkflowLibrary:
             self._save(data)
             return {"ok": True, "name": name, "report": self._check(bundle, url)}
 
+    def observe(self, url, instance=None):
+        """Mirror a standalone Colab runtime without changing its selection.
+
+        Only the managing VPS restores its persisted choice automatically.
+        Unmanaged Colab panels read the runtime and keep local copies for
+        export and explicit edits. Active hashes detect same-name changes.
+        """
+        with self.lock:
+            try:
+                remote = self.call(url, "GET", "workflow")
+                names = remote.get("names", [])
+                if not isinstance(names, list) or len(names) > 100:
+                    raise LibraryError("GPU 工作流目录响应无效", 502)
+                names = [safe_name(name) for name in names]
+                active = remote.get("active")
+                if active is not None:
+                    active = safe_name(active)
+                    if active not in names:
+                        raise LibraryError("GPU 当前工作流不在目录中，请稍后重试", 409)
+                data = self._load()
+                changed = data["active"] != active
+                token = (url, instance, tuple(sorted(names)))
+                hashes = remote.get("workflow_hashes") or {}
+                for name in names:
+                    expected = remote.get("workflow_hash") if name == active else hashes.get(name)
+                    local = data["workflows"].get(name)
+                    if (local is not None and self.observed == token and
+                            (expected is None or workflow_hash(local) == expected)):
+                        continue
+                    bundle = normalize_workflow(self.call(url, "GET", "workflow/export/" + quote(name, safe="")))
+                    if expected and workflow_hash(bundle) != expected:
+                        raise LibraryError("GPU 工作流在读取期间已改变，请稍后重试", 409)
+                    if local != bundle:
+                        data["workflows"][name] = bundle
+                        changed = True
+                data["active"] = active
+                if changed:
+                    self._save(data)
+                self.runtime = remote
+                self.observed = token
+                self.last_error = None
+                return True
+            except Exception as exc:
+                self.last_error = str(exc)[:300]
+                raise
+
     def sync(self, url, instance=None):
         with self.lock:
             if not self.path.exists():
@@ -189,8 +306,10 @@ class WorkflowLibrary:
             token = (url, instance, data["revision"])
             if self.synced == token:
                 remote = self.call(url, "GET", "workflow")
+                self.runtime = remote
                 if (remote.get("active") == data["active"] and
-                        (data["active"] is None or data["active"] in remote.get("names", []))):
+                        (data["active"] is None or data["active"] in remote.get("names", [])) and
+                        (data["active"] is None or not remote.get("workflow_hash") or remote["workflow_hash"] == workflow_hash(data["workflows"][data["active"]]))):
                     return True
             try:
                 # Unselected workflows need no upload: the authoritative library lives on the VPS.
@@ -200,10 +319,14 @@ class WorkflowLibrary:
                     self.reports[name] = report
                     if not report["ok"]:
                         self.call(url, "POST", "workflow/off", {})
+                        self.runtime = {"active": None}
+                        if self._automatic_install(bundle, report, url, token):
+                            raise LibraryError("工作流已保存，正在自动补齐依赖；安装完成后自动恢复", 409, report)
                         raise LibraryError("已保存的工作流缺少依赖，请在工作流卡片检查并补齐，或切回内置", 409, report)
                     self.call(url, "POST", "workflow", {"name": name, "workflow": bundle, "use": True})
                 else:
                     self.call(url, "POST", "workflow/off", {})
+                self.runtime = self.call(url, "GET", "workflow")
                 self.synced, self.last_error = token, None
                 return True
             except Exception as exc:

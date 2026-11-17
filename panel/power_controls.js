@@ -18,12 +18,13 @@
   const q = s => box.querySelector(s);
   let dirty = false, pending = false, settings;
   const render = data => {
-    if (data.runtime_provider === 'colab') {
+    if (data.runtime_provider === 'colab' && !data.runtime_managed) {
       box.hidden = true;
       window.MossPowerPolicy = {auto_start:false,idle_minutes:0};
       return;
     }
     settings = data.settings;
+    if(data.runtime_provider === 'colab') box.querySelectorAll('p')[1].textContent = '总时长保护到点会释放 Colab 运行时；以 Colab 分配列表确认 GPU 停止。';
     window.MossPowerPolicy = settings;
     if (!dirty) {
       q('#powerAutoStart').checked = settings.auto_start;

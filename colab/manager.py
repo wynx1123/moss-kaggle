@@ -1,0 +1,246 @@
+"""Supervise one owned Colab CLI session; never release another assignment."""
+from __future__ import annotations
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+import traceback
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def read(path):
+    path = Path(path)
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+
+class Supervisor:
+    def __init__(self, client, store, state_path, power_path, session='moss-colab',
+                 allocate=None, register=None, deploy=None, sleep=time.sleep, reconcile=None):
+        self.client, self.store = client, store
+        self.state_path, self.power_path = Path(state_path), Path(power_path)
+        self.session, self.sleep = session, sleep
+        self.allocate, self.register = allocate, register
+        self.reconcile = reconcile
+        self.deploy = deploy or self.deployment
+
+    def save(self, **values):
+        data = {**read(self.state_path), **values, 'updated_at': time.time()}
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.state_path.with_suffix('.tmp')
+        temp.write_text(json.dumps(data), encoding='utf-8')
+        temp.chmod(0o600)
+        temp.replace(self.state_path)
+
+    def owned_endpoint(self):
+        state = read(self.state_path)
+        # Recover only when no ownership record exists yet. Once the endpoint
+        # key exists, its (possibly empty) value is authoritative. A replacement
+        # CLI session must not cause an unrelated VM to be released.
+        if 'endpoint' not in state:
+            current = self.store.get(self.session)
+            endpoint = current.endpoint if current else ''
+            self.save(endpoint=endpoint)
+            return endpoint
+        return state.get('endpoint', '')
+
+    def confirmed_release(self, endpoint):
+        """Record off only after the API confirms the owned endpoint absent."""
+        assignments = self.client.list_assignments()
+        if endpoint and any(a.endpoint == endpoint for a in assignments):
+            self.client.unassign(endpoint)
+        for attempt in range(20):
+            if not any(a.endpoint == endpoint for a in self.client.list_assignments()):
+                current = self.store.get(self.session)
+                if endpoint and current and current.endpoint == endpoint:
+                    self.store.remove(self.session)
+                self.save(endpoint='', url='', phase='off', cleanup_required=False,
+                          detail='Colab 已释放运行时，已确认 GPU 停止', confirmed_at=time.time())
+                return
+            if attempt < 19: self.sleep(2)
+        raise RuntimeError('release not confirmed')
+
+    def deployment(self):
+        command = [sys.executable, str(ROOT/'colab/deploy.py'), '--session', self.session,
+                   '--kaggle-config', os.environ['MOSS_COLAB_KAGGLE_CONFIG'],
+                   '--access-file', os.environ['MOSS_COLAB_ACCESS_FILE'],
+                   '--tunnel', '--refresh-gateway']
+        with (self.state_path.parent/'deploy.log').open('ab') as log:
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        deadline = time.monotonic() + 1800
+        while process.poll() is None:
+            cancel = read(self.power_path).get('desired') == 'off'
+            if cancel or time.monotonic() > deadline:
+                os.killpg(process.pid, signal.SIGTERM)
+                try: process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=10)
+                if cancel: return False
+                raise RuntimeError('deployment timed out')
+            self.sleep(1)
+        if process.returncode: raise RuntimeError('deployment failed')
+        tunnel = read(ROOT/'output/colab/tunnel.json')
+        if not str(tunnel.get('url', '')).startswith('https://'):
+            raise RuntimeError('missing HTTPS gateway')
+        self.save(url=tunnel['url'], phase='ready',
+                  detail='Colab 引擎就绪；服务器管理 GPU 开关机')
+        return True
+
+    def stop_owned(self, endpoint, cleanup=False):
+        state = read(self.state_path)
+        already_off = not endpoint and not state.get('pending_allocation') and state.get('phase') == 'off' and state.get('confirmed_at')
+        if not already_off:
+            self.save(phase='stopping', detail='正在请求 Colab 释放运行时', cleanup_required=cleanup)
+        try:
+            pending = read(self.state_path).get('pending_allocation')
+            if pending:
+                # POST may have allocated a VM even when its response was lost.
+                # GET by the persisted notebook UUID only reconciles our request.
+                if self.reconcile is None:
+                    raise RuntimeError('allocation ownership not yet confirmed')
+                assignment = self.reconcile(uuid.UUID(pending))
+                endpoint = assignment.endpoint if assignment is not None else endpoint
+                self.save(endpoint=endpoint, pending_allocation='')
+            self.confirmed_release(endpoint)
+        except Exception:
+            # Keep ownership even after API/network errors, and retry next tick.
+            self.save(phase='stopping', cleanup_required=cleanup,
+                      detail='Colab 尚未确认 GPU 释放；正在继续核实')
+            return False
+        return True
+
+    def tick(self):
+        intent = read(self.power_path)
+        desired, request_id = intent.get('desired', 'unknown'), intent.get('colab_request_id', '')
+        endpoint = self.owned_endpoint()
+        state = read(self.state_path)
+        if state.get('cleanup_required'):
+            if self.stop_owned(endpoint, cleanup=True) and desired != 'off':
+                self.save(phase='error', detail='部署失败后的运行时已释放，点击开机可重试')
+            return
+        if desired == 'off':
+            # Even an off state needs API confirmation, not a gateway exit.
+            self.stop_owned(endpoint)
+            return
+        if desired != 'on':
+            self.save(detail='等待明确的 Colab 开关机请求')
+            return
+        if state.get('pending_allocation'):
+            try:
+                if self.reconcile is None:
+                    raise RuntimeError('allocation ownership not yet confirmed')
+                recovered = self.reconcile(uuid.UUID(state['pending_allocation']))
+                endpoint = recovered.endpoint if recovered is not None else endpoint
+                self.save(endpoint=endpoint, pending_allocation='')
+                state = read(self.state_path)
+            except Exception:
+                self.save(detail='正在核实此前的 Colab 分配请求；确认前不会重复申请 GPU')
+                return
+        try:
+            assignment = next((a for a in self.client.list_assignments()
+                               if a.endpoint == endpoint), None)
+        except Exception:
+            # Status failures never release or redeploy a ready user's GPU.
+            self.save(detail='Colab 管理连接暂不可达；保留当前 GPU，正在重试查询')
+            return
+        if endpoint and assignment is None:
+            current = self.store.get(self.session)
+            if current and current.endpoint == endpoint: self.store.remove(self.session)
+            self.save(endpoint='', url='', phase='error', failed_request=request_id,
+                      detail='Colab 运行时已结束；点击开机可重新部署')
+            return
+        if state.get('phase') == 'error' and state.get('failed_request') == request_id:
+            self.save()  # Allocation refusal needs an explicit new request.
+            return
+        if assignment is not None and state.get('phase') == 'ready' and state.get('url'):
+            self.save(phase='ready', detail='Colab 引擎就绪；服务器管理 GPU 开关机')
+            return
+        try:
+            if assignment is None:
+                self.save(phase='booting', url='', detail='正在申请 Colab T4 运行时')
+                allocation_id = uuid.uuid4()
+                self.save(pending_allocation=str(allocation_id))
+                assignment = self.allocate(allocation_id)
+                endpoint = assignment.endpoint
+                # Record ownership before registration/deployment can fail.
+                self.save(endpoint=endpoint, pending_allocation='', confirmed_at=0, phase='deploying')
+            if read(self.power_path).get('desired') == 'off':
+                self.stop_owned(endpoint)
+                return
+            current = self.store.get(self.session)
+            kernel_id = current.kernel_id if current and current.endpoint == endpoint else None
+            self.register(assignment, kernel_id)
+            self.save(phase='deploying', detail='正在部署 Colab 引擎和鉴权网关')
+            if self.deploy() is False or read(self.power_path).get('desired') == 'off':
+                self.stop_owned(endpoint)
+        except Exception:
+            # Only allocation/registration/deployment failures trigger cleanup.
+            # SDK exception text can contain tokens, so never publish it.
+            traceback.print_exc()  # supervisor stdout is the private manager.log
+            self.save(phase='error', failed_request=request_id,
+                      detail='Colab 部署失败，请查看服务器私有 deploy.log')
+            if (endpoint or read(self.state_path).get('pending_allocation')) and self.stop_owned(endpoint, cleanup=True):
+                self.save(phase='error', detail='Colab 部署失败，GPU 已释放；点击开机可重试')
+
+
+def sdk_dependencies(session):
+    from colab_cli.auth import AuthProvider, get_credentials
+    from colab_cli.client import Accelerator, Assignment, Client, Prod, Variant
+    from colab_cli.state import SessionState, StateStore
+    client = Client(Prod(), get_credentials(provider=AuthProvider.ADC))
+    store = StateStore()
+    def register(assignment, kernel_id):
+        info = assignment.runtime_proxy_info
+        store.add(SessionState(name=session, endpoint=assignment.endpoint, token=info.token,
+                               url=info.url, token_expires_at=info.expires_at(), variant='GPU',
+                               accelerator='T4', machine_shape='STANDARD', kernel_id=kernel_id))
+    def reconcile(allocation_id):
+        result = client._get_assignment(allocation_id, variant=Variant.GPU, accelerator=Accelerator.T4)
+        return result if isinstance(result, Assignment) else None
+    return client, store, lambda allocation_id: client.assign(allocation_id, variant=Variant.GPU,
+                                                               accelerator=Accelerator.T4), register, reconcile
+
+
+def supervise():
+    import fcntl  # Deployment is Linux; unit tests do not import platform SDKs.
+    state_path = Path(os.environ['MOSS_COLAB_STATE'])
+    power_path = Path(os.environ['MOSS_POWER_STATE_FILE'])
+    session = os.environ.get('MOSS_COLAB_SESSION', 'moss-colab')
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    with state_path.with_suffix('.lock').open('a') as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return
+        pid_path = state_path.with_suffix('.pid')
+        pid_path.write_text(str(os.getpid()), encoding='utf-8')
+        manager = None
+        try:
+            while True:
+                try:
+                    if manager is None:
+                        client, store, allocate, register, reconcile = sdk_dependencies(session)
+                        manager = Supervisor(client, store, state_path, power_path, session,
+                                             allocate=allocate, register=register, reconcile=reconcile)
+                    manager.tick()
+                except Exception:
+                    traceback.print_exc()
+                    # Keep one worker alive on auth/state errors rather than
+                    # repeatedly launching workers or falsely claiming off.
+                    if manager is None:
+                        Supervisor(None, None, state_path, power_path, session).save(
+                            phase='error', detail='Colab 管理凭据或状态不可用，请检查服务器私有配置')
+                    else:
+                        manager.save(detail='Colab 管理状态暂不可读；保留 GPU 所有权并重试')
+                time.sleep(5)
+        finally:
+            if pid_path.exists() and pid_path.read_text(encoding='utf-8') == str(os.getpid()):
+                pid_path.unlink()
+
+
+if __name__ == '__main__':
+    supervise()

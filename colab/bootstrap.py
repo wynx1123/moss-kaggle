@@ -16,6 +16,10 @@ if secret.exists():
     (directory / 'kaggle.json').chmod(0o600)
 work = pathlib.Path('/content/moss-runtime')
 work.mkdir(parents=True, exist_ok=True)
+access = pathlib.Path('/content/moss-access.json')
+if access.exists():
+    access.replace(work / 'access.json')
+    (work / 'access.json').chmod(0o600)
 log = (work / 'setup.log').open('ab')
 process = subprocess.Popen([sys.executable, '-u', str(root / 'colab/runtime_setup.py')],
                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

@@ -73,8 +73,8 @@
   .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#22182a;border:1px solid #4a2b52;
     color:#ffd9f2;padding:10px 14px;border-radius:12px;font-size:13px;max-width:88vw;display:none;z-index:99}
 </style>
-<link rel="stylesheet" href="studio.css?v=2.5.0" />
-<script src="studio.js?v=1"></script>
+<link rel="stylesheet" href="studio.css?v=2.6.1" />
+<script src="studio.js?v=2.6.1"></script>
 </head>
 <body class="admin-page">
 
@@ -146,7 +146,7 @@
   <div class="copyline"><code id="apiBase">—</code></div>
   <div class="hint" style="margin-top:12px">curl 示例（生图接口，Bearer 鉴权，第三方客户端用）：</div>
   <pre class="logbox" id="apiCurl">—</pre>
-  <div class="hint">OpenAI 客户端 Base URL 使用上方地址加 <code>v1</code>；NovelAI 协议客户端使用上方地址。标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;MOSS_API_KEY&gt;</code>。<code>/api/generate</code> 用于网页，强制返回图片直链；标准接口保留请求的返回格式。管理接口只认登录 cookie。</div>
+  <div class="hint">OpenAI 客户端 Base URL 使用上方地址加 <code>/v1</code>；NovelAI 协议客户端使用上方地址。标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;MOSS_API_KEY&gt;</code>。<code>/api/generate</code> 用于网页，强制返回图片直链；标准接口保留请求的返回格式。管理接口只认登录 cookie。</div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -230,10 +230,10 @@ async function readStatus() {
     $("#stError").textContent = s.last_error ? ("最近错误：" + s.last_error) : "";
     const link = $("#adminCancelLink"); link.hidden = !(s.stop_requested && s.phase !== "off");
     if (s.kaggle_url?.startsWith("https://www.kaggle.com/code/")) link.href = s.kaggle_url;
-    $("#btnOn").disabled  = s.runtime_provider === 'colab' || busy || (s.phase !== "off" && s.phase !== "error");
-    $("#btnOff").disabled = s.runtime_provider === 'colab' || busy || s.phase === "off";
-    $("#btnForceOn").disabled = s.runtime_provider === 'colab';
-    $("#btnForceOff").disabled = s.runtime_provider === 'colab';
+    $("#btnOn").disabled  = (s.runtime_provider === 'colab' && !s.runtime_managed) || busy || (s.phase !== "off" && s.phase !== "error");
+    $("#btnOff").disabled = (s.runtime_provider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
+    $("#btnForceOn").disabled = s.runtime_provider === 'colab' && !s.runtime_managed;
+    $("#btnForceOff").disabled = s.runtime_provider === 'colab' && !s.runtime_managed;
     $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : s.kaggle === "QUEUED" || s.phase === "booting" ? "取消排队" : "关机";
   } catch (e) {
     if (String(e.message) === "unauthorized") return;
@@ -438,7 +438,7 @@ function buildApiUsage() {
   const payload = '{"model":"moss-image","prompt":"an anime key visual, 1girl, silver hair, rooftop at dusk",' +
     '"n":1,"size":"1024x1024","steps":8,"response_format":"url"}';
   apiCurlText = [
-    "curl -X POST '" + base + "api/generate' \\",
+    "curl -X POST '" + base + "/api/generate' \\",
     "  -H 'Content-Type: application/json' \\",
     "  -H 'Authorization: Bearer $MOSS_API_KEY' \\",
     "  -d '" + payload + "' \\",
@@ -482,6 +482,7 @@ loadInfo();
 setInterval(refreshStatus, 3000);
 setInterval(function () { if (!document.hidden) loadInfo(); }, 10000);
 </script>
-<script src="power_controls.js"></script>
+<script src="power_controls.js?v=2.6.1"></script>
+<script src="runtime_switch.js?v=2.6.1"></script>
 </body>
 </html>

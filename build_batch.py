@@ -9,6 +9,8 @@ HERE = pathlib.Path(__file__).parent
 API_SRC = (HERE / "moss_api.py").read_text(encoding="utf-8")
 SECURITY_SRC = (HERE / "moss_security.py").read_text(encoding="utf-8")
 WORKFLOW_SRC = (HERE / "workflow_support.py").read_text(encoding="utf-8")
+INSTALL_SRC = (HERE / "workflow_install.py").read_text(encoding="utf-8")
+CLEANUP_SRC = (HERE / "moss_cleanup_guard.py").read_text(encoding="utf-8")
 PROGRESS_SRC = (HERE / "moss_progress.py").read_text(encoding="utf-8")
 POWER_SRC = (HERE / "moss_power.py").read_text(encoding="utf-8")
 OUT = HERE / "batch" / "moss_batch.ipynb"
@@ -64,9 +66,10 @@ SAMPLER = "er_sde"
 SCHEDULER = "simple"
 
 # Kaggle T4 + dataset-backed int8 ConvRot stalls in DynamicVRAM text encoding.
-# Use explicit model loading rather than demand paging through the dataset.
+# Keep safetensors memory mapping: eagerly copying the 9 GB text encoder
+# alongside its initialized model can exhaust Kaggle's 30 GB RAM limit.
 COMFY_ARGS = ["--listen", "127.0.0.1", "--port", "8188", "--dont-print-server",
-              "--disable-dynamic-vram", "--disable-async-offload", "--disable-mmap"]
+              "--disable-dynamic-vram", "--disable-async-offload"]
 import os, uuid, time, json, pathlib
 STARTUP_STARTED = time.perf_counter()
 STARTUP_METRICS = {{}}
@@ -334,7 +337,7 @@ print("effective steps", DEFAULT_STEPS, "cfg", DEFAULT_CFG, "sampler", SAMPLER)
 '''
 
 START_COMFY = '''
-import os, subprocess, sys, time, urllib.request
+import os, pathlib, subprocess, sys, time, urllib.request
 
 def up(u, t=1.5):
     try:
@@ -350,8 +353,9 @@ else:
     subprocess.run(["bash", "-lc", f"fuser -k {COMFY_PORT}/tcp 2>/dev/null || true"], check=False)
     time.sleep(1)
     log = open(f"{WORK}/comfy.log", "wb")
-    subprocess.Popen([sys.executable, "main.py", *COMFY_ARGS], cwd=COMFY_DIR,
+    process = subprocess.Popen([sys.executable, "main.py", *COMFY_ARGS], cwd=COMFY_DIR,
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    pathlib.Path(f"{WORK}/comfy.pid").write_text(str(process.pid))
     for _ in range(150):
         if up(HEALTH):
             print("ComfyUI is up")
@@ -368,6 +372,8 @@ import os, subprocess, sys, time, urllib.request
 env = dict(os.environ)
 env.update({
     "COMFY_URL": f"http://127.0.0.1:{COMFY_PORT}",
+    "MOSS_COMFY_ROOT": COMFY_DIR, "MOSS_COMFY_LOG": f"{WORK}/comfy.log",
+    "MOSS_COMFY_PID_FILE": f"{WORK}/comfy.pid",
     "MOSS_UNET": UNET_FILE, "MOSS_CLIP": CLIP_FILE, "MOSS_VAE": VAE_FILE,
     "MOSS_LORA": LORA_FILE, "MOSS_LORA_STRENGTH": str(LORA_STRENGTH),
     "MOSS_LORA_CLIP": str(LORA_CLIP_STRENGTH),
@@ -519,6 +525,8 @@ cells = [
     md("## 5 写入网关"),
     code("%%writefile /kaggle/working/moss_security.py\n" + SECURITY_SRC),
     code("%%writefile /kaggle/working/workflow_support.py\n" + WORKFLOW_SRC),
+    code("%%writefile /kaggle/working/workflow_install.py\n" + INSTALL_SRC),
+    code("%%writefile /kaggle/working/moss_cleanup_guard.py\n" + CLEANUP_SRC),
     code("%%writefile /kaggle/working/moss_progress.py\n" + PROGRESS_SRC),
     code("%%writefile /kaggle/working/moss_api.py\n" + API_SRC),
     md("## 6 启动网关"),

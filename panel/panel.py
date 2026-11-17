@@ -43,16 +43,20 @@ import urllib.request
 import httpx
 import anyio
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from moss_security import verify_discovery, verify_identity
 from moss_power import PowerStore, power_proof, policy_proof, validate_policy
 from workflow_support import MAX_BYTES, WorkflowError
 if __package__:
     from .workflow_library import WorkflowLibrary, LibraryError
+    from .artist_library import ArtistLibrary, ArtistLibraryConflict
+    from .image_cache import ImageCache, ImageFetchError
 else:
     from workflow_library import WorkflowLibrary, LibraryError
+    from artist_library import ArtistLibrary, ArtistLibraryConflict
+    from image_cache import ImageCache, ImageFetchError
 
-PANEL_VERSION = "2.5.3"
+PANEL_VERSION = "2.6.1"
 PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
 BASE = pathlib.Path(__file__).parent
 CFG = {
@@ -594,6 +598,11 @@ def _shutdown_sync(url: str) -> bool:
 
 
 def request_stop(reason='手动关机'):
+    if CFG.get('runtime_provider') == 'colab' and COLAB_CONTROL:
+        COLAB_CONTROL.request('off', reason)
+        PUSH_CANCEL.set()
+        _set(phase='stopping', detail=reason + '；等待 Colab 确认 GPU 释放')
+        return
     with LOCK:
         POWER.update(desired='off', stop_reason=reason, confirmed_at=0.0)
         PUSH_CANCEL.set()
@@ -602,7 +611,7 @@ def request_stop(reason='手动关机'):
 
 def lifecycle_tick(now=None):
     """VPS guard: polls never extend the generation idle deadline."""
-    if CFG.get('runtime_provider') == 'colab':
+    if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL:
         return  # Colab owns the VM; killing the gateway does not release its GPU.
     now = time.time() if now is None else now
     policy = POWER.snapshot()
@@ -612,10 +621,12 @@ def lifecycle_tick(now=None):
     if boot and now - boot >= policy['max_runtime_minutes'] * 60:
         request_stop('达到最长运行时间')
         return
-    if boot and STATE['phase'] in {'booting', 'deploying'} and now - boot >= policy['startup_minutes'] * 60:
+    startup_phase = STATE.get('runtime_phase', STATE['phase']) if COLAB_CONTROL and CFG.get('runtime_provider') == 'colab' else STATE['phase']
+    if boot and startup_phase in {'booting', 'deploying'} and now - boot >= policy['startup_minutes'] * 60:
         request_stop('启动 / 排队超时')
         return
-    if STATE['phase'] != 'ready' or not STATE.get('url'):
+    can_inspect_degraded = CFG.get('runtime_provider') == 'colab' and COLAB_CONTROL and STATE['phase'] == 'deploying'
+    if (STATE['phase'] != 'ready' and not can_inspect_degraded) or not STATE.get('url'):
         return
     url = STATE['url']
     try:
@@ -625,11 +636,11 @@ def lifecycle_tick(now=None):
         with LOCK:
             STATE['activity'] = {**info, 'checked_at': now, 'instance_url': url}
         seconds = policy['idle_minutes'] * 60
-        if seconds and info.get('ready') and info['pending'] == 0 and info['idle_seconds'] >= seconds:
+        if info.get('accepting') is False:
+            request_stop('实例已开始关机')
+        elif seconds and STATE['phase'] == 'ready' and info.get('ready') and info['pending'] == 0 and info['idle_seconds'] >= seconds:
             if conditional_idle_stop(url, seconds):
                 request_stop(f"空闲 {policy['idle_minutes']} 分钟自动关机")
-        elif info.get('accepting') is False:
-            request_stop('实例已开始关机')
     except (httpx.HTTPError, ValueError, TypeError):
         with LOCK:
             STATE['activity'] = None
@@ -661,22 +672,53 @@ def _workflow_call(url, method, path, body=None):
 
 WORKFLOW_LIBRARY = WorkflowLibrary(
     os.environ.get("MOSS_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
+ARTIST_LIBRARY = ArtistLibrary(os.environ.get('ARTIST_LIBRARY_DB', str(BASE / 'workflow_data' / 'artists.sqlite3')))
+IMAGE_CACHE = ImageCache(os.environ.get('MOSS_IMAGE_CACHE', str(BASE / 'workflow_data' / 'images')))
+
+COLAB_CONTROL = None
+if CFG.get('runtime_provider') == 'colab' and os.environ.get('MOSS_COLAB_STATE'):
+    from panel.colab_control import ColabControl
+    COLAB_CONTROL = ColabControl(os.environ['MOSS_COLAB_STATE'], os.environ['MOSS_COLAB_PYTHON'],
+                                 pathlib.Path(__file__).resolve().parents[1], POWER)
 
 
 # ------------------------------------------------------------------- tunables
 
 def poll_colab():
     """Observe an existing Colab engine without invoking Kaggle or claiming VM release."""
-    url = CFG.get('force_url')
+    managed = COLAB_CONTROL.snapshot() if COLAB_CONTROL else None
+    url = managed.get('url') if managed is not None else CFG.get('force_url')
     data = health(url) if url else None
-    ready = is_ready(data)
+    # Health performs network I/O; re-read power intent afterward in case the
+    # user changed it while the gateway response was pending.
+    intent = POWER.snapshot()['desired'] if managed is not None else None
+    managed_phase = managed.get('phase', 'checking') if managed is not None else None
+    if managed is not None:
+        # Durable user intent wins over a supervisor snapshot from before the
+        # request. A live gateway cannot undo off, and old release proof cannot
+        # confirm the new on request as off.
+        if intent == 'off' and (managed_phase != 'off' or not managed.get('confirmed_at')):
+            managed_phase = 'stopping'
+        elif intent == 'on' and managed_phase == 'off':
+            managed_phase = 'booting'
+    ready = is_ready(data) and (managed is None or (managed_phase == 'ready' and intent == 'on'))
     if url:
         _note_health(ready, url, 'Colab 引擎就绪' if ready else 'Colab 引擎尚未就绪')
-    _set(kaggle='COLAB', phase='ready' if ready else 'deploying', url=url,
+    phase = ('ready' if ready else ('deploying' if managed_phase == 'ready' else managed_phase)) if managed is not None else ('ready' if ready else 'deploying')
+    if managed is not None:
+        if phase == 'off' and intent == 'off':
+            POWER.update(confirmed_at=managed.get('confirmed_at', 0))
+        if POWER.snapshot()['desired'] == 'on': PUSH_CANCEL.clear()
+        else: PUSH_CANCEL.set()
+    _set(kaggle='COLAB', phase=phase, runtime_phase=managed.get('phase') if managed is not None else None, url=url,
          steps=data.get('steps', 8) if data else 8,
-         detail='Colab 引擎在线；运行时由 Colab 管理' if ready else '等待 Colab 引擎启动')
+         detail=('Colab GPU 在线；ComfyUI 引擎尚未恢复' if managed is not None and managed.get('phase') == 'ready' and not ready else managed.get('detail', '等待 Colab 管理器启动')) if managed is not None else ('Colab 引擎在线；运行时由 Colab 管理' if ready else '等待 Colab 引擎启动'))
     if ready:
-        WORKFLOW_LIBRARY.sync(url, data.get('instance'))
+        if COLAB_CONTROL:
+            WORKFLOW_LIBRARY.sync(url, data.get('instance'))
+        else:
+            WORKFLOW_LIBRARY.observe(url, data.get('instance'))
+    if COLAB_CONTROL: lifecycle_tick()
 
 
 def poller():
@@ -820,7 +862,9 @@ def api_status():
     s['power_policy'] = {name: POWER.snapshot()[name] for name in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')}
     s['runtime_provider'] = CFG.get('runtime_provider', 'kaggle')
     s['runtime_url'] = CFG.get('runtime_url', '')
-    if s['runtime_provider'] == 'colab':
+    s['runtime_managed'] = bool(COLAB_CONTROL) if s['runtime_provider'] == 'colab' else True
+    s['provider_links'] = json.loads(os.environ.get('MOSS_PROVIDER_LINKS', '{}'))
+    if s['runtime_provider'] == 'colab' and not COLAB_CONTROL:
         s['power_policy'].update(auto_start=False, idle_minutes=0)
     return s
 
@@ -876,6 +920,7 @@ def power_settings():
         info = None
     return {'settings': {k: state[k] for k in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')},
             'runtime_provider': CFG.get('runtime_provider', 'kaggle'),
+            'runtime_managed': bool(COLAB_CONTROL) if CFG.get('runtime_provider') == 'colab' else True,
             'runtime_url': CFG.get('runtime_url', ''),
             'activity': info, 'phase': phase, 'stop_reason': state.get('stop_reason'),
             'confirmed_at': state.get('confirmed_at'), 'startup': STATE.get('startup', {})}
@@ -883,7 +928,7 @@ def power_settings():
 
 @app.post('/api/power-settings')
 async def save_power_settings(request: Request):
-    if CFG.get('runtime_provider') == 'colab':
+    if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL:
         raise HTTPException(409, 'Colab 会话由 Colab 管理，请在那里设置或断开运行时')
     try:
         values = validate_policy(await _read_json(request))
@@ -896,6 +941,38 @@ async def save_power_settings(request: Request):
 @app.get('/power_controls.js')
 def power_controls_script():
     return Response((BASE / 'power_controls.js').read_bytes(), media_type='text/javascript', headers={'Cache-Control':'no-cache'})
+
+
+@app.get('/runtime_switch.js')
+def runtime_switch_script():
+    return Response((BASE / 'runtime_switch.js').read_bytes(), media_type='text/javascript', headers={'Cache-Control':'no-cache'})
+
+
+@app.get('/artist_library.js')
+@app.get('/workflow_install.js')
+def extra_studio_script(request: Request):
+    name = request.url.path.rsplit('/', 1)[-1]
+    return Response((BASE / name).read_bytes(), media_type='text/javascript', headers={'Cache-Control':'no-cache'})
+
+
+@app.api_route('/api/artist-library', methods=['GET', 'PUT'])
+async def artist_library_route(request: Request):
+    if request.method == 'GET':
+        return await asyncio.to_thread(ARTIST_LIBRARY.snapshot)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > MAX_BYTES:
+            return JSONResponse({'error': '画师串库不能超过 2 MB'}, status_code=413)
+    try:
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise ValueError('请求必须是 JSON 对象')
+        return await asyncio.to_thread(ARTIST_LIBRARY.save, body.get('entries'), body.get('revision'))
+    except ArtistLibraryConflict as exc:
+        return JSONResponse({'error': str(exc)}, status_code=409)
+    except (ValueError, TypeError) as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
 
 
 @app.get("/api/prompt-library")
@@ -1002,6 +1079,10 @@ async def library_route(action: str = "", request: Request = None):
             result = await asyncio.to_thread(library.map_models, body, url)
         elif request.method == "POST" and action == "sources":
             result = await asyncio.to_thread(library.update_sources, body, url)
+        elif request.method == "POST" and action == "install":
+            result = await asyncio.to_thread(library.install, body, url)
+        elif request.method == "GET" and action == "install":
+            result = await asyncio.to_thread(library.install_status, url)
         elif request.method == "GET" and action.startswith("export/"):
             result = await asyncio.to_thread(library.export, action[7:])
         elif request.method == "DELETE" and action and "/" not in action:
@@ -1016,6 +1097,15 @@ async def library_route(action: str = "", request: Request = None):
 async def _handle_power(action, force: bool = False):
     global PUSH_RUNNING, PUSH_OLD_URL
     if CFG.get('runtime_provider') == 'colab':
+        if COLAB_CONTROL:
+            if action not in {'on','off'}: return JSONResponse({'error':'unknown action'}, status_code=400)
+            if action == 'on' and STATE['phase'] == 'ready' and not force:
+                return {'ok':True, 'msg':'Colab 已在运行'}
+            result = COLAB_CONTROL.request(action)
+            if action == 'off': PUSH_CANCEL.set()
+            else: PUSH_CANCEL.clear()
+            _set(phase='booting' if action == 'on' else 'stopping', detail=result['msg'], since=time.time())
+            return result
         return JSONResponse({'ok': False, 'msg': '请在 Colab 中连接或断开运行时；网页操作不会释放 Colab GPU'}, status_code=409)
     if action == "on":
         with LOCK:
@@ -1126,7 +1216,7 @@ async def api_generate(req: Request):
     # 控制台的响应体只有几十字节。
     # Colab's gateway listens only inside the VM, so return image data through
     # the authenticated panel instead of giving the browser a loopback URL.
-    body["response_format"] = "b64_json" if CFG.get("runtime_provider") == "colab" else "url"
+    body["response_format"] = "b64_json" if CFG.get("runtime_provider") == "colab" and not COLAB_CONTROL else "url"
     return await proxy_client(req, "/v1/images/generations", json.dumps(body).encode("utf-8"))
 
 
@@ -1141,6 +1231,12 @@ async def api_generate_stream(req: Request):
 async def colab_image(name: str, req: Request):
     if CFG.get('runtime_provider') != 'colab' or not re.fullmatch(r'moss_\d+_[0-9a-f]{8}\.png', name):
         raise HTTPException(status_code=404)
+    if COLAB_CONTROL:
+        try:
+            path = await asyncio.to_thread(IMAGE_CACHE.fetch, STATE.get('url'), name, GATEWAY_KEY)
+            return FileResponse(path, media_type='image/png', headers={'Cache-Control':'private, max-age=86400'})
+        except ImageFetchError as exc:
+            return JSONResponse({'error': exc.message}, status_code=exc.status)
     return await proxy_client(req, '/files/' + name, b'')
 
 
@@ -1160,13 +1256,15 @@ async def standard_client(req: Request):
 
 async def proxy_client(req: Request, path: str, body: bytes):
     if req.method == 'POST' and (PUSH_CANCEL.is_set() or STATE.get('phase') == 'stopping'):
-        return client_error(req, '实例停止中，已拒绝新的生成请求；请等待 Kaggle 确认停止', 503)
+        provider = 'Colab' if CFG.get('runtime_provider') == 'colab' else 'Kaggle'
+        return client_error(req, f'实例停止中，已拒绝新的生成请求；请等待 {provider} 确认停止', 503)
     url = STATE.get("url")
     if not url:
         return client_error(req, "机器还没启动", 503)
     if req.method == "POST" and path != "/ai/upscale":
         try:
-            await asyncio.to_thread(WORKFLOW_LIBRARY.sync, url)
+            synchronize = WORKFLOW_LIBRARY.observe if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL else WORKFLOW_LIBRARY.sync
+            await asyncio.to_thread(synchronize, url)
         except Exception as exc:
             return client_error(req, f"工作流恢复未完成：{exc}", getattr(exc, "status", 502), getattr(exc, "report", None))
     headers = gateway_headers()
@@ -1177,8 +1275,10 @@ async def proxy_client(req: Request, path: str, body: bytes):
         # Colab's outer proxy omits the scheme; browser POSTs carry its Origin.
         public = urllib.parse.urlsplit(req.headers.get('origin') or str(req.base_url))
         if public.scheme in {'http', 'https'} and public.netloc:
-            headers['host'] = public.netloc
+            if not COLAB_CONTROL:
+                headers['host'] = public.netloc
             headers['x-forwarded-proto'] = public.scheme
+            headers['x-moss-public-base'] = public.scheme + '://' + public.netloc + BASE_PATH
     client = httpx.AsyncClient(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15, pool=15))
     try:
         upstream_request = client.build_request(req.method, url.rstrip("/") + path,
@@ -1267,7 +1367,7 @@ def login_page():
 
 def _colab_iframe_cookie(request: Request) -> bool:
     # Colab's port proxy does not consistently forward the HTTPS scheme.
-    return CFG.get("runtime_provider") == "colab" and (
+    return CFG.get("runtime_provider") == "colab" and not COLAB_CONTROL and (
         request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         or request.headers.get("origin", "").startswith("https://"))
 

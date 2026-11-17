@@ -15,8 +15,12 @@ parser.add_argument('--session', default='moss-colab')
 parser.add_argument('--kaggle-config', type=Path, required=True)
 parser.add_argument('--notebook-url', default='')
 parser.add_argument('--verify', action='store_true', help='Generate and validate one image through each API protocol')
+parser.add_argument('--access-file', type=Path, help='Private persistent runtime credentials for server management')
+parser.add_argument('--tunnel', action='store_true', help='Create an authenticated HTTPS gateway tunnel')
+parser.add_argument('--refresh-gateway', action='store_true')
 args = parser.parse_args()
 cli = shutil.which('colab')
+cli = os.environ.get('MOSS_COLAB_CLI') or cli
 if not cli:
     raise SystemExit('Install google-colab-cli and authenticate first')
 if not args.kaggle_config.is_file():
@@ -36,7 +40,8 @@ def command(*arguments, code=None, capture=False):
         # The CLI can return zero for remote Python errors. Require a marker
         # executed after the entire script instead of trusting its exit code.
         code = 'exec(compile(' + repr(code) + ', "<moss-deploy>", "exec"), {"__name__": "__main__"})\nprint(' + repr(marker) + ')'
-    result = subprocess.run([cli, *arguments], cwd=ROOT, input=code, text=True, encoding='utf-8',
+    prefix = ['--auth', os.environ['MOSS_COLAB_AUTH']] if os.environ.get('MOSS_COLAB_AUTH') else []
+    result = subprocess.run([cli, *prefix, *arguments], cwd=ROOT, input=code, text=True, encoding='utf-8',
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, check=True)
     if marker and marker not in result.stdout.splitlines():
         raise RuntimeError('Remote Colab execution failed:\n' + result.stdout)
@@ -49,6 +54,8 @@ def command(*arguments, code=None, capture=False):
 subprocess.run([sys.executable, str(ROOT / 'colab/build_bundle.py')], cwd=ROOT, check=True)
 command('upload', '-s', args.session, str(ROOT / 'output/colab/moss-project.tar.gz'), '/content/moss-project.tar.gz')
 command('upload', '-s', args.session, str(args.kaggle_config.resolve()), '/content/kaggle.json')
+if args.access_file:
+    command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/moss-access.json')
 command('exec', '-s', args.session, '-f', str(ROOT / 'colab/bootstrap.py'))
 for _ in range(180):
     output = command('exec', '-s', args.session, code="import pathlib; print(pathlib.Path('/content/moss-runtime/setup-state.json').read_text())", capture=True)
@@ -61,9 +68,14 @@ for _ in range(180):
     time.sleep(10)
 else:
     raise SystemExit('Setup timed out; inspect /content/moss-runtime/setup.log')
-code = 'import os, runpy\nos.environ["MOSS_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\nrunpy.run_path("/content/moss-kaggle/colab/start_services.py",run_name="__main__")'
+if args.refresh_gateway:
+    command('exec', '-s', args.session, '--timeout', '1900', '-f', str(ROOT / 'colab/reload_gateway.py'))
+code = 'import os, runpy\nos.environ["MOSS_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\n_ = runpy.run_path("/content/moss-kaggle/colab/start_services.py",run_name="__main__")'
 command('exec', '-s', args.session, '--timeout', '180', code=code)
 command('download', '-s', args.session, '/content/moss-runtime/access.json', str(ROOT / 'output/colab/access.json'))
+if args.tunnel:
+    command('exec', '-s', args.session, '--timeout', '180', '-f', str(ROOT / 'colab/start_tunnel.py'))
+    command('download', '-s', args.session, '/content/moss-runtime/tunnel.json', str(ROOT / 'output/colab/tunnel.json'))
 if args.verify:
     command('exec', '-s', args.session, '--timeout', '1800', '-f', str(ROOT / 'colab/smoke_test.py'))
     for name in ['openai-smoke.png', 'novelai-smoke.png', 'browser-smoke.png', 'smoke-receipt.json']:

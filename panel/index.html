@@ -197,7 +197,7 @@
   .wf-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
 
   /* ---------- 生成条 ---------- */
-  .genbar{order:5;background:var(--card);border:1px solid var(--line);border-radius:var(--r-l);overflow:hidden}
+  .genbar{background:var(--card);border:1px solid var(--line);border-radius:var(--r-l);overflow:hidden;margin-top:16px}
   .gb-prog{height:3px;background:var(--field);position:relative;overflow:hidden}
   .gb-prog i{position:absolute;top:0;bottom:0;left:0;background:var(--brand);transition:width 220ms ease,left 220ms ease}
   .gb-prog i.cur{background:var(--brand);opacity:.35;animation:blink 1.1s ease-in-out infinite}
@@ -287,10 +287,7 @@
     .chip{height:36px}
     .seg span{height:38px}
     .pgrid{grid-template-columns:1fr}
-    .wrap{padding-bottom:calc(96px + env(safe-area-inset-bottom,0px))}
-    .genbar{position:fixed;left:0;right:0;bottom:0;z-index:40;border-radius:0;border:0;border-top:1px solid var(--line);
-      background:rgba(13,19,32,.94);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
-      padding:0 env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+    .wrap{padding-bottom:calc(32px + env(safe-area-inset-bottom,0px))}
     .gb-row{padding:10px 16px}
     #btnGen{min-width:116px}
     .modal{place-items:end center;padding:0}
@@ -300,8 +297,7 @@
     .lb-nav{display:none}
     .res-h{margin-top:20px}
   }
-  @media (max-width:719.98px) and (max-height:430px){   /* 键盘弹出 / 横屏：压缩底栏 */
-    .gb-stat span{display:none}
+  @media (max-width:719.98px) and (max-height:430px){
     .gb-row{padding:6px 16px}
     .genbar .btn-lg{height:40px;min-height:40px}
   }
@@ -333,9 +329,9 @@
     *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
   }
 </style>
-<link rel="stylesheet" href="studio.css?v=2.5.0" />
-<script src="studio.js?v=1"></script>
-<script src="progress.js?v=1"></script>
+<link rel="stylesheet" href="studio.css?v=2.6.1" />
+<script src="studio.js?v=2.6.1"></script>
+<script src="progress.js?v=2.6.1"></script>
 </head>
 <body>
 
@@ -359,7 +355,7 @@
 
     <div class="col col-main">
       <!-- 提示词 -->
-      <section class="card pad o2" aria-labelledby="hPrompt">
+      <section class="card pad o2 prompt-card" aria-labelledby="hPrompt">
         <div class="card-h">
           <h2 id="hPrompt">画面描述</h2>
           <button class="btn btn-ghost btn-sm" id="btnClearPrompt" type="button">清空</button>
@@ -369,6 +365,15 @@
           placeholder="描述你想要的画面。英文效果更好，中文也能识别">an anime key visual, 1girl, long silver hair, amber eyes, white hoodie, standing on a rooftop at dusk, city skyline, dramatic rim light, cel shaded</textarea>
         <div class="chips" id="chips" role="list" aria-label="提示词预设"></div>
         <div class="prompt-tools"><button class="btn btn-sm" id="btnPromptLibrary" type="button"><i data-ic="book"></i>提示词与风格库</button><button class="btn btn-ghost btn-sm" id="btnCopyPrompt" type="button"><i data-ic="copy"></i>复制描述</button><span class="prompt-count" id="promptCount" aria-live="polite"></span></div>
+        <div id="artistControls"></div>
+        <div class="genbar" id="genbar">
+          <div class="gb-prog" id="gbProg" hidden role="progressbar" aria-label="当前节点进度" aria-valuemin="0" aria-valuemax="100"><i id="gbFill"></i><i class="cur" id="gbCur"></i></div>
+          <div class="gb-row">
+            <div class="gb-stat" id="gbStat" aria-live="polite"><div class="gb-title"><b id="genText">—</b><span class="live-badge" id="genLive" hidden></span></div><span id="genSub"></span></div>
+            <button class="btn btn-lg" id="btnCancel" type="button" hidden>取消</button>
+            <button class="btn btn-primary btn-lg" id="btnGen" type="button" disabled>生成</button>
+          </div>
+        </div>
       </section>
 
       <!-- 参数组 -->
@@ -417,15 +422,17 @@
         </div>
       </section>
 
-      <!-- 生成 -->
-      <div class="genbar" id="genbar">
-        <div class="gb-prog" id="gbProg" hidden role="progressbar" aria-label="当前节点进度" aria-valuemin="0" aria-valuemax="100"><i id="gbFill"></i><i class="cur" id="gbCur"></i></div>
-        <div class="gb-row">
-          <div class="gb-stat" id="gbStat" aria-live="polite"><div class="gb-title"><b id="genText">—</b><span class="live-badge" id="genLive" hidden></span></div><span id="genSub"></span></div>
-          <button class="btn btn-lg" id="btnCancel" type="button" hidden>取消</button>
-          <button class="btn btn-primary btn-lg" id="btnGen" type="button" disabled>生成</button>
+      <section class="studio-results o3" aria-labelledby="hRes">
+        <div class="res-h">
+          <h2 id="hRes">我的作品</h2><span class="cnt" id="resCnt"></span>
+          <div class="nav-sp"></div>
+          <button class="btn btn-ghost btn-sm" id="btnClearRes" type="button" hidden>清空记录</button>
         </div>
-      </div>
+        <div class="results-tools"><input class="field" id="resultSearch" type="search" placeholder="搜索描述、尺寸或种子…" aria-label="搜索生成结果" /><button class="btn btn-sm" id="btnFavorites" type="button" aria-pressed="false"><i data-ic="heart"></i>只看收藏</button><span class="hint">点击图片看大图，也可以将作品设为壁纸。</span></div>
+        <div class="grid" id="out"></div>
+        <div class="empty" id="empty"><div class="empty-icon" data-ic="image"></div><b>你的下一幅作品，从这里开始</b><p>引擎就绪后，写下画面描述，点击「生成」。</p><button class="btn btn-sm" id="btnEmptyPreset" type="button">试试「樱花校园」</button></div>
+        <div class="empty" id="noMatches" hidden><b>没有找到匹配的作品</b><p>试试其他关键词，或取消收藏筛选。</p><button class="btn btn-sm" id="btnResetFilter" type="button">查看全部作品</button></div>
+      </section>
     </div>
 
     <aside class="col col-side">
@@ -496,18 +503,6 @@
     </aside>
   </div>
 
-  <!-- 结果 -->
-  <section aria-labelledby="hRes">
-    <div class="res-h">
-      <h2 id="hRes">我的作品</h2><span class="cnt" id="resCnt"></span>
-      <div class="nav-sp"></div>
-      <button class="btn btn-ghost btn-sm" id="btnClearRes" type="button" hidden>清空记录</button>
-    </div>
-    <div class="results-tools"><input class="field" id="resultSearch" type="search" placeholder="搜索描述、尺寸或种子…" aria-label="搜索生成结果" /><button class="btn btn-sm" id="btnFavorites" type="button" aria-pressed="false"><i data-ic="heart"></i>只看收藏</button><span class="hint">点击图片看大图，也可以将作品设为壁纸。</span></div>
-    <div class="grid" id="out"></div>
-    <div class="empty" id="empty"><div class="empty-icon" data-ic="image"></div><b>你的下一幅作品，从这里开始</b><p>引擎就绪后，写下画面描述，点击「生成」。</p><button class="btn btn-sm" id="btnEmptyPreset" type="button">试试「樱花校园」</button></div>
-    <div class="empty" id="noMatches" hidden><b>没有找到匹配的作品</b><p>试试其他关键词，或取消收藏筛选。</p><button class="btn btn-sm" id="btnResetFilter" type="button">查看全部作品</button></div>
-  </section>
   <footer class="studio-footer"><span>MOSS Studio · 给想象一个空间</span><span>描述、预设与壁纸会自动保存在当前浏览器。</span></footer>
 </main>
 
@@ -665,7 +660,7 @@ const radio = (name, v) => { if (v === undefined) { const c = document.querySele
 
 function getForm(){
   return { prompt:$("#prompt").value, neg:$("#neg").value, size:radio("size"), n:+radio("n"), steps:+radio("steps"),
-           seed:$("#seed").value.trim(), upscale:$("#upscale").checked };
+           seed:$("#seed").value.trim(), upscale:$("#upscale").checked, artist:window.MossArtists?.snapshot() || null };
 }
 function setForm(f){
   if (typeof f.prompt === "string") $("#prompt").value = f.prompt;
@@ -675,6 +670,7 @@ function setForm(f){
   radio("steps", f.steps) || radio("steps", 8);
   if (f.seed !== undefined && f.seed !== null && f.seed !== "") $("#seed").value = f.seed;
   if (typeof f.upscale === "boolean") $("#upscale").checked = f.upscale;
+  if (Object.prototype.hasOwnProperty.call(f,"artist")) window.MossArtists?.restore(f.artist);
   formChanged(false);
 }
 function grow(el){ el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight + 2, window.innerHeight * .42) + "px"; }
@@ -687,6 +683,7 @@ function formChanged(save){
   $("#promptCount").textContent = `${f.prompt.length} 字符 · 自动保存`;
   $$(".chip").forEach(c => c.classList.toggle("sel", PRESETS[+c.dataset.i][1] === f.prompt.trim()));
   grow($("#prompt")); grow($("#neg"));
+  window.MossArtists?.refresh();
   if (save !== false) lsSet(LS.form, f);
 }
 setForm(Object.assign({ size:"1024x1024", n:1, steps:8 }, lsGet(LS.form, {})));
@@ -776,6 +773,7 @@ async function refreshStatus(){
   const prevPhase = M.phase, prevUrl = M.url;
   M.online = true; M.phase = s.phase; M.url = s.url || null; M.kaggle = s.kaggle;
   M.runtimeProvider = s.runtime_provider;
+  M.runtimeManaged = s.runtime_managed;
   M.policy = s.power_policy || window.MossPowerPolicy;
   if (s.power_policy) window.MossPowerPolicy = s.power_policy;
   const [label, cls, hint] = PHASES[s.phase] || ["未知", "", ""];
@@ -798,7 +796,7 @@ async function refreshStatus(){
   $("#mHint").textContent = p === "stopping" ? "停止请求已保存。只有 Kaggle 返回结束状态才确认停止；旧 notebook 需到平台点 Cancel Run。"
     : p === "ready" ? "引擎在线，空闲关机策略在下方设置；首次出图仍需要读取模型到内存。"
     : p === "off" || p === "error" ? "大模型来自挂载数据集。开机仍需等待 GPU 并启动环境，耗时以实际记录为准。" : hint;
-  if (M.runtimeProvider === 'colab') $("#mHint").textContent = '此会话在 Colab 中运行。请回到 Colab 断开并删除运行时以释放 GPU；作品请先下载保存。';
+  if (M.runtimeProvider === 'colab' && !M.runtimeManaged) $("#mHint").textContent = '此会话在 Colab 中运行。请回到 Colab 断开并删除运行时以释放 GPU；作品请先下载保存。';
 
   updateButtons();
   if ((M.url && M.url !== prevUrl) || (p === "ready" && prevPhase !== "ready") || (!M.url && prevUrl)) wfRefresh();
@@ -888,7 +886,7 @@ $("#btnClearRes").onclick = async () => {
   HIST = []; lsSet(LS.hist, HIST); renderOut();
 };
 function reuse(it){
-  setForm({ prompt:it.prompt, neg:it.neg, size:it.size, n:1, steps:it.steps, seed: it.seed == null ? "-1" : String(it.seed), upscale:!!it.upscale });
+  setForm({ prompt:it.basePrompt ?? it.prompt, neg:it.neg, size:it.size, n:1, steps:it.steps, seed: it.seed == null ? "-1" : String(it.seed), upscale:!!it.upscale, artist:it.artist || null });
   formChanged(); closeLb(); toast("已填入这张图的参数");
   window.scrollTo({ top:0, behavior:"smooth" });
 }
@@ -973,8 +971,8 @@ function receiveProgress(event){
 
 function updateButtons(){
   const p = M.phase, run = G.mode === "running";
-  $("#btnOn").disabled  = M.runtimeProvider === 'colab' || !M.online || M.powerBusy || run || (p !== "off" && p !== "error");
-  $("#btnOff").disabled = M.runtimeProvider === 'colab' || !M.online || M.powerBusy || p === "off";
+  $("#btnOn").disabled  = (M.runtimeProvider === 'colab' && !M.runtimeManaged) || !M.online || M.powerBusy || run || (p !== "off" && p !== "error");
+  $("#btnOff").disabled = (M.runtimeProvider === 'colab' && !M.runtimeManaged) || !M.online || M.powerBusy || p === "off";
   $("#btnOff").innerHTML = `${ic("power")}${p === "stopping" ? "重试停止" : M.kaggle === "QUEUED" || p === "booting" ? "取消排队" : "关机"}`;
   const ready = M.online && p === "ready";
   const auto = M.online && (window.MossPowerPolicy || M.policy)?.auto_start && ['off','error','booting','deploying'].includes(p);
@@ -1035,8 +1033,8 @@ function startTask(){
     }
     seedRaw = BigInt(f.seed).toString();
   }
-  const body = { model:"moss-image", prompt, n:1, size:f.size, steps:f.steps, negative_prompt:f.neg, upscale:f.upscale, response_format:"b64_json" };
-  runTask({ id:Date.now(), body, n:f.n, seed:seedRaw, done:0, wf:WF.active || null });
+  const body = { model:"moss-image", prompt:globalThis.MossArtists?.apply(prompt) || prompt, n:1, size:f.size, steps:f.steps, negative_prompt:f.neg, upscale:f.upscale, response_format:"b64_json" };
+  runTask({ id:Date.now(), body, basePrompt:prompt, artist:f.artist, n:f.n, seed:seedRaw, done:0, wf:WF.active || null });
 }
 
 async function runTask(task){
@@ -1061,7 +1059,7 @@ async function runTask(task){
       if (!r.ok || r.j.error) throw new Error(errText(r.j.error) || ("HTTP " + r.status));
       const d = (r.j.data || [])[0];
       if (!d || !(d.url || d.b64_json)) throw new Error("后端没有返回图片");
-      addResult({ url:d.url || null, src: d.url ? null : "data:image/png;base64," + d.b64_json, prompt:body.prompt, neg:body.negative_prompt,
+      addResult({ url:d.url || null, src: d.url ? null : "data:image/png;base64," + d.b64_json, prompt:body.prompt, basePrompt:task.basePrompt ?? body.prompt, artist:task.artist || null, neg:body.negative_prompt,
         size:body.size, steps:body.steps, seed: d.seed ?? body.seed ?? null, upscale:body.upscale, wf:task.wf, t:Date.now() });
       task.done++; lsSet(LS.task, task);
       updateButtons(); renderOut();
@@ -1191,10 +1189,11 @@ function wfReport(name, report){
   const notes = [...(report.invalid_inputs || []), ...(report.warnings || [])];
   if (report.check_error) notes.unshift(report.check_error);
   vres($("#wfCheckOut"), report.ok ? "ok" : "warn", `<b>${esc(name)}</b> · ${summary}` + (notes.length ? "<br>" + notes.map(esc).join("<br>") : ""));
+  const available = [];
   const models = (report.dependencies || []).map((d, i) => {
     const status = {available:"已存在", missing:"缺少文件", unknown:"尚未确认"}[d.status] || "尚未确认";
     const candidates = d.candidates || [];
-    return `<div class="wf-dep"><span class="status ${d.status === "available" ? "ok" : ""}">${status} · ${esc(d.folder)}</span>
+    const row = `<div class="wf-dep"><span class="status ${d.status === "available" ? "ok" : ""}">${status} · ${esc(d.folder)}</span>
       <div class="mono">${esc(d.filename)}</div><p class="hint">节点 ${esc(d.node_id)} · ${esc(d.class_type)} · ${esc(d.input)}</p>
       <p class="hint">放置到：${esc(d.destination)}</p>
       ${d.source_url ? wfLink(d.source_url, d.source_label || "下载来源（未在线验证）") : ""}
@@ -1203,12 +1202,15 @@ function wfReport(name, report){
       <label class="lbl" style="margin-top:8px">下载来源（可选，随工作流导出）</label>
       <input class="field" type="url" data-source="${i}" value="${esc(d.source_url || "")}" placeholder="https://huggingface.co/... 或模型发布页" />
       </div>`;
+    if(d.status === "available"){available.push(row);return "";}
+    return row;
   }).join("");
   const nodes = (report.node_dependencies || []).map(d => `<div class="wf-dep"><span class="status">缺少自定义节点</span><div class="mono">${esc(d.class_type)}</div>
     ${d.source_url ? wfLink(d.source_url,"作者提供的节点仓库") : wfLink(d.search_url,"搜索节点仓库")}
     <p class="hint">将对应插件安装到 ComfyUI/custom_nodes，安装其依赖并重启 ComfyUI。</p>
     <input class="field" type="url" data-node-source="${esc(d.class_type)}" value="${esc(d.source_url || "")}" placeholder="节点的 GitHub 仓库链接（可选）" /></div>`).join("");
-  $("#wfDependencies").innerHTML = models + nodes;
+  const existing = available.length ? `<details class="wf-available"><summary>已存在 ${available.length} 个模型 · 展开查看详情</summary>${available.join("")}</details>` : "";
+  $("#wfDependencies").innerHTML = models + nodes + existing;
   $("#wfDepActions").hidden = !name;
   wfButtons();
 }
@@ -1315,7 +1317,10 @@ renderOut(); updateButtons();
 refresh(); setInterval(refresh, 3000);
 setTimeout(wfRefresh, 800);
 </script>
-<script src="prompt-library.js"></script>
-<script src="power_controls.js"></script>
+<script src="prompt-library.js?v=2.6.1"></script>
+<script src="artist_library.js?v=2.6.1"></script>
+<script src="workflow_install.js?v=2.6.1"></script>
+<script src="power_controls.js?v=2.6.1"></script>
+<script src="runtime_switch.js?v=2.6.1"></script>
 </body>
 </html>

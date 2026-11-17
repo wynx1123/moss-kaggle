@@ -1,0 +1,60 @@
+"""Panel-side controller for the separate Colab supervisor and power store."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+import uuid
+
+
+class ColabControl:
+    def __init__(self, path, python, root, power):
+        self.path, self.python, self.root, self.power = Path(path), python, Path(root), power
+        self.worker = None
+        self.retry_after = 0.0
+
+    def ensure_worker(self):
+        # Remember a freshly launched process until its PID file is written.
+        # The Linux flock in the supervisor handles inter-process duplicates.
+        if self.worker is not None and self.worker.poll() is None:
+            return
+        pid_path = self.path.with_suffix('.pid')
+        if pid_path.exists():
+            try:
+                pid = int(pid_path.read_text(encoding='utf-8'))
+                command = Path(f'/proc/{pid}/cmdline').read_bytes()
+                if str(self.root/'colab/manager.py').encode() in command.split(b'\0'):
+                    return
+            except (ValueError, OSError): pass
+        if time.monotonic() < self.retry_after:
+            return
+        self.retry_after = time.monotonic() + 30
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with (self.path.parent/'manager.log').open('ab') as log:
+            self.worker = subprocess.Popen([self.python, '-u', str(self.root/'colab/manager.py')],
+                cwd=self.root, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def snapshot(self):
+        try:
+            self.ensure_worker()
+            data = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+        except (OSError, ValueError):
+            return {'phase': 'error', 'detail': 'Colab 管理器或状态暂不可用；GPU 状态尚未确认'}
+        if data and time.time() - data.get('updated_at', 0) > 90:
+            return {**data, 'phase':'error', 'detail':'Colab 管理连接暂不可达；GPU 状态尚未确认'}
+        return data
+
+    def request(self, action, reason='手动操作'):
+        if action not in {'on', 'off'}: raise ValueError('unknown action')
+        now = time.time()
+        values = {'desired': action, 'colab_request_id':uuid.uuid4().hex,
+                  'stop_reason':reason if action=='off' else '', 'confirmed_at':0.0}
+        if action == 'on': values['boot_at'] = now
+        self.power.update(**values)
+        try:
+            self.ensure_worker()
+        except OSError:
+            # The intent is durable, so a later poll can retry launching it.
+            return {'ok': True, 'confirmed': False, 'msg': '开关机请求已保存；管理器启动失败，正在重试'}
+        return {'ok': True, 'confirmed': False, 'msg':
+                '正在申请并部署 Colab T4' if action=='on' else '停止请求已保存，等待 Colab 确认 GPU 释放'}

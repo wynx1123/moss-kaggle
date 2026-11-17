@@ -11,6 +11,8 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from moss_cleanup_guard import apply_easy_cleanup_guard
 WORK = Path('/content/moss-runtime')
 COMFY = WORK / 'ComfyUI'
 KERNEL = 'colab:moss-colab'
@@ -74,10 +76,14 @@ def main():
     download('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth',
              COMFY / 'models/upscale_models/RealESRGAN_x2plus.pth')
     env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONPATH=str(ROOT))
+    apply_easy_cleanup_guard(COMFY)
     start('comfy', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
           COMFY, env, 'http://127.0.0.1:8188/system_stats')
     env.update(COMFY_URL='http://127.0.0.1:8188',
+               MOSS_COMFY_ROOT=str(COMFY), MOSS_COMFY_PID_FILE=str(WORK / 'comfy.pid'),
+               MOSS_COMFY_LOG=str(WORK / 'comfy.log'),
+               MOSS_CLEANUP_RAM_GUARD='1',
                MOSS_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
                MOSS_CLIP=os.environ.get('MOSS_COLAB_CLIP', 'qwen3.5_9b_int8_convrot.safetensors'),
                MOSS_VAE='flux2-vae_small.safetensors',
