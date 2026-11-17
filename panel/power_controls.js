@@ -18,6 +18,11 @@
   const q = s => box.querySelector(s);
   let dirty = false, pending = false, settings;
   const render = data => {
+    if (data.runtime_provider === 'colab') {
+      box.hidden = true;
+      window.MossPowerPolicy = {auto_start:false,idle_minutes:0};
+      return;
+    }
     settings = data.settings;
     window.MossPowerPolicy = settings;
     if (!dirty) {

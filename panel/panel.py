@@ -62,6 +62,8 @@ CFG = {
     "kaggle_cfg": os.environ.get("KAGGLE_CONFIG_DIR", "/root/.kaggle"),
     "page_title": "MOSS 生图",
     "force_url": os.environ.get("MOSS_FORCE_URL", "").strip(),
+    "runtime_provider": os.environ.get("MOSS_RUNTIME_PROVIDER", "kaggle"),
+    "runtime_url": os.environ.get("MOSS_RUNTIME_URL", ""),
 }
 
 # ---------------------------------------------------------------- 鉴权常量
@@ -600,6 +602,8 @@ def request_stop(reason='手动关机'):
 
 def lifecycle_tick(now=None):
     """VPS guard: polls never extend the generation idle deadline."""
+    if CFG.get('runtime_provider') == 'colab':
+        return  # Colab owns the VM; killing the gateway does not release its GPU.
     now = time.time() if now is None else now
     policy = POWER.snapshot()
     boot = policy.get('boot_at', 0)
@@ -661,11 +665,28 @@ WORKFLOW_LIBRARY = WorkflowLibrary(
 
 # ------------------------------------------------------------------- tunables
 
+def poll_colab():
+    """Observe an existing Colab engine without invoking Kaggle or claiming VM release."""
+    url = CFG.get('force_url')
+    data = health(url) if url else None
+    ready = is_ready(data)
+    if url:
+        _note_health(ready, url, 'Colab 引擎就绪' if ready else 'Colab 引擎尚未就绪')
+    _set(kaggle='COLAB', phase='ready' if ready else 'deploying', url=url,
+         steps=data.get('steps', 8) if data else 8,
+         detail='Colab 引擎在线；运行时由 Colab 管理' if ready else '等待 Colab 引擎启动')
+    if ready:
+        WORKFLOW_LIBRARY.sync(url, data.get('instance'))
+
+
 def poller():
     last_kaggle = 0.0
     last_ntfy = 0.0
     while True:
         try:
+            if CFG.get('runtime_provider') == 'colab':
+                poll_colab()
+                continue
             ready_instance = None
             now = time.time()
             if CFG.get("force_url") and health(CFG["force_url"]) is not None:
@@ -779,7 +800,8 @@ def poller():
                     WORKFLOW_LIBRARY.last_error = str(exc)[:300]
         except Exception as e:
             _set(last_error=str(e)[:200])
-        time.sleep(5)
+        finally:
+            time.sleep(5)
 
 
 threading.Thread(target=poller, daemon=True).start()
@@ -796,6 +818,10 @@ def api_status():
     s['stop_requested'] = PUSH_CANCEL.is_set()
     s['kaggle_url'] = 'https://www.kaggle.com/code/' + urllib.parse.quote(CFG['kernel'], safe='/')
     s['power_policy'] = {name: POWER.snapshot()[name] for name in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')}
+    s['runtime_provider'] = CFG.get('runtime_provider', 'kaggle')
+    s['runtime_url'] = CFG.get('runtime_url', '')
+    if s['runtime_provider'] == 'colab':
+        s['power_policy'].update(auto_start=False, idle_minutes=0)
     return s
 
 
@@ -849,12 +875,16 @@ def power_settings():
     if not info or info.get('instance_url') != url or time.time() - info.get('checked_at', 0) > 15:
         info = None
     return {'settings': {k: state[k] for k in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')},
+            'runtime_provider': CFG.get('runtime_provider', 'kaggle'),
+            'runtime_url': CFG.get('runtime_url', ''),
             'activity': info, 'phase': phase, 'stop_reason': state.get('stop_reason'),
             'confirmed_at': state.get('confirmed_at'), 'startup': STATE.get('startup', {})}
 
 
 @app.post('/api/power-settings')
 async def save_power_settings(request: Request):
+    if CFG.get('runtime_provider') == 'colab':
+        raise HTTPException(409, 'Colab 会话由 Colab 管理，请在那里设置或断开运行时')
     try:
         values = validate_policy(await _read_json(request))
         POWER.update(**values)
@@ -985,6 +1015,8 @@ async def library_route(action: str = "", request: Request = None):
 
 async def _handle_power(action, force: bool = False):
     global PUSH_RUNNING, PUSH_OLD_URL
+    if CFG.get('runtime_provider') == 'colab':
+        return JSONResponse({'ok': False, 'msg': '请在 Colab 中连接或断开运行时；网页操作不会释放 Colab GPU'}, status_code=409)
     if action == "on":
         with LOCK:
             if STATE["phase"] == "ready" and not force:
@@ -1092,7 +1124,9 @@ async def api_generate(req: Request):
     # Cloudflare 对这条域名的「大响应」只有约 2KB/s，几 MB 的 base64 会直接卡死。
     # 所以无论客户端请求什么格式，都让上游返回图片 URL（指向隧道），浏览器再直连隧道取图，
     # 控制台的响应体只有几十字节。
-    body["response_format"] = "url"
+    # Colab's gateway listens only inside the VM, so return image data through
+    # the authenticated panel instead of giving the browser a loopback URL.
+    body["response_format"] = "b64_json" if CFG.get("runtime_provider") == "colab" else "url"
     return await proxy_client(req, "/v1/images/generations", json.dumps(body).encode("utf-8"))
 
 
@@ -1101,6 +1135,13 @@ async def api_generate_stream(req: Request):
     body = await _read_json(req)
     body['response_format'] = 'url'
     return await proxy_client(req, '/generate-stream', json.dumps(body).encode('utf-8'))
+
+
+@app.get('/files/{name}')
+async def colab_image(name: str, req: Request):
+    if CFG.get('runtime_provider') != 'colab' or not re.fullmatch(r'moss_\d+_[0-9a-f]{8}\.png', name):
+        raise HTTPException(status_code=404)
+    return await proxy_client(req, '/files/' + name, b'')
 
 
 @app.get("/v1/models")
@@ -1131,6 +1172,13 @@ async def proxy_client(req: Request, path: str, body: bytes):
     headers = gateway_headers()
     headers["content-type"] = req.headers.get("content-type", "application/json")
     headers["accept"] = req.headers.get("accept", "*/*")
+    if CFG.get('runtime_provider') == 'colab':
+        # Generated URLs must point back through this authenticated panel.
+        # Colab's outer proxy omits the scheme; browser POSTs carry its Origin.
+        public = urllib.parse.urlsplit(req.headers.get('origin') or str(req.base_url))
+        if public.scheme in {'http', 'https'} and public.netloc:
+            headers['host'] = public.netloc
+            headers['x-forwarded-proto'] = public.scheme
     client = httpx.AsyncClient(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15, pool=15))
     try:
         upstream_request = client.build_request(req.method, url.rstrip("/") + path,
@@ -1217,6 +1265,13 @@ def login_page():
     return _login_page()
 
 
+def _colab_iframe_cookie(request: Request) -> bool:
+    # Colab's port proxy does not consistently forward the HTTPS scheme.
+    return CFG.get("runtime_provider") == "colab" and (
+        request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        or request.headers.get("origin", "").startswith("https://"))
+
+
 @app.post("/login")
 async def login_submit(request: Request):
     ip = _client_ip(request)
@@ -1231,8 +1286,14 @@ async def login_submit(request: Request):
         _login_ok(ip)
         token = make_session_token()
         resp = RedirectResponse(url=f"{BASE_PATH}/" if BASE_PATH else "/", status_code=302)
+        colab_iframe = _colab_iframe_cookie(request)
         resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, path="/",
-                        httponly=True, samesite="Lax")
+                        httponly=True, samesite="none" if colab_iframe else "lax",
+                        secure=colab_iframe)
+        if colab_iframe:
+            # Colab embeds the panel on another site. Keep its session scoped
+            # to that top-level site's cookie partition.
+            resp.headers["set-cookie"] += "; Partitioned"
         log.info("登录成功：%s", ip)
         return resp
 
@@ -1246,9 +1307,13 @@ async def login_submit(request: Request):
 
 
 @app.api_route("/logout", methods=["GET", "POST"])
-def logout():
+def logout(request: Request):
     resp = RedirectResponse(url=f"{BASE_PATH}/login" if BASE_PATH else "/login", status_code=302)
-    resp.delete_cookie(SESSION_COOKIE, path="/")
+    colab_iframe = _colab_iframe_cookie(request)
+    resp.delete_cookie(SESSION_COOKIE, path="/", secure=colab_iframe,
+                       httponly=True, samesite="none" if colab_iframe else "lax")
+    if colab_iframe:
+        resp.headers["set-cookie"] += "; Partitioned"
     log.info("用户退出登录")
     return resp
 

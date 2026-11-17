@@ -1,0 +1,142 @@
+"""Prepare a Colab VM using the project's existing private Kaggle model dataset."""
+from __future__ import annotations
+
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = Path('/content/moss-runtime')
+WORK.mkdir(parents=True, exist_ok=True)
+REPORT_LOCK = threading.Lock()
+
+
+def report(**values):
+    with REPORT_LOCK:
+        path = WORK / 'setup-state.json'
+        previous = json.loads(path.read_text()) if path.exists() else {}
+        previous.update(values, updated_at=time.time())
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(previous, ensure_ascii=False))
+        temporary.replace(path)
+    print(json.dumps(values, ensure_ascii=False), flush=True)
+
+
+def environment():
+    comfy = WORK / 'ComfyUI'
+    if not (comfy / 'main.py').exists():
+        subprocess.run(['git', 'clone', '--depth', '1',
+                        'https://github.com/comfyanonymous/ComfyUI.git', str(comfy)], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', str(comfy / 'requirements.txt'),
+                    '-r', str(ROOT / 'requirements.txt')], check=True)
+    import torch
+    report(environment='ready', torch=torch.__version__, cuda=torch.cuda.is_available())
+
+
+def weights():
+    import requests
+    config = json.loads((Path.home() / '.kaggle' / 'kaggle.json').read_text())
+    archive = WORK / 'moss-models.zip'
+    models = WORK / 'models'
+    marker = models / '.verified.json'
+    if marker.exists():
+        report(models='ready', cached=True)
+        return
+    url = 'https://www.kaggle.com/api/v1/datasets/download/parklijie/moss-image-6lora-8step-dmd-models'
+    partial = archive.with_suffix('.zip.part')
+    if not archive.exists():
+        headers = {}
+        offset = partial.stat().st_size if partial.exists() else 0
+        if offset:
+            headers['Range'] = f'bytes={offset}-'
+        with requests.get(url, auth=(config['username'], config['key']), headers=headers,
+                          stream=True, timeout=(45, 120)) as response:
+            if response.status_code not in (200, 206):
+                raise RuntimeError(f'Private Kaggle dataset download returned HTTP {response.status_code}')
+            if response.status_code != 206:
+                offset = 0
+            expected = int(response.headers.get('content-length', '0')) + offset
+            report(models='downloading', downloaded_bytes=offset, expected_bytes=expected)
+            last_report = time.monotonic()
+            with partial.open('ab' if offset else 'wb') as output:
+                for block in response.iter_content(8 * 1024 * 1024):
+                    output.write(block)
+                    offset += len(block)
+                    if time.monotonic() - last_report >= 10:
+                        report(downloaded_bytes=offset, expected_bytes=expected)
+                        last_report = time.monotonic()
+            if expected and offset != expected:
+                raise RuntimeError('Dataset archive download is incomplete')
+        partial.replace(archive)
+    report(models='extracting', archive_bytes=archive.stat().st_size)
+    models.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            target = (models / member.filename).resolve()
+            if not target.is_relative_to(models.resolve()):
+                raise RuntimeError('Invalid dataset archive path')
+        for index, member in enumerate(bundle.infolist(), 1):
+            destination = models / member.filename
+            if not member.is_dir() and destination.is_file() and destination.stat().st_size == member.file_size:
+                continue
+            bundle.extract(member, models)
+            report(extracted_entries=index)
+    manifest = json.loads((ROOT / 'colab' / 'model-manifest.json').read_text())
+    candidates = [p for p in models.rglob('*.safetensors') if p.is_file()]
+    installed = []
+    report(models='verifying')
+    for model in manifest:
+        matches = [p for p in candidates if p.stat().st_size == model['bytes']]
+        if len(matches) != 1:
+            raise RuntimeError(f'Model missing or ambiguous: {model["path"]}')
+        source = matches[0]
+        hasher = hashlib.sha256()
+        checked = 0
+        last_report = time.monotonic()
+        with source.open('rb') as model_file:
+            for block in iter(lambda: model_file.read(16 * 1024 * 1024), b''):
+                hasher.update(block)
+                checked += len(block)
+                if time.monotonic() - last_report >= 15:
+                    report(checking_model=model['path'], checked_bytes=checked, model_bytes=model['bytes'])
+                    last_report = time.monotonic()
+        digest = hasher.hexdigest()
+        if digest != model['sha256']:
+            raise RuntimeError(f'Model checksum mismatch: {model["path"]}')
+        destination = WORK / 'ComfyUI' / 'models' / model['path']
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.exists():
+            destination.symlink_to(source)
+        if model['path'].startswith('loras/'):
+            alias = WORK / 'ComfyUI' / 'models' / 'loras' / 'moss' / destination.name
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            if not alias.exists():
+                alias.symlink_to(source)
+        installed.append(model['path'])
+        report(verified_models=len(installed), model=model['path'])
+    marker.write_text(json.dumps(installed))
+    archive.unlink()
+    report(models='ready', model_count=len(installed))
+
+
+if __name__ == '__main__':
+    report(status='preparing')
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            # Environment installation creates the model tree; download can proceed concurrently.
+            environment_future = pool.submit(environment)
+            model_future = pool.submit(weights)
+            environment_future.result()
+            model_future.result()
+        report(status='ready')
+    except Exception as error:
+        report(status='error', error=f'{type(error).__name__}: {str(error)[:300]}')
+        raise

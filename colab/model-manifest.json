@@ -1,0 +1,47 @@
+[
+  {
+    "path": "diffusion_models/Moss-大师pornmasterMoss_v1_int8_convrot.safetensors",
+    "bytes": 5413723432,
+    "sha256": "1fef4582c4d052baa1d63195512e0483417cd813bb3a3842773fea25c2b5f568"
+  },
+  {
+    "path": "loras/MOSS_35mm_film_style_v2_000000552.safetensors",
+    "bytes": 145157248,
+    "sha256": "df4be87eaf369e8d10ff734e60bf2a86321f237c6efd947e1ff9a103dd0bf6fe"
+  },
+  {
+    "path": "loras/moss_age_silder_rank2.safetensors",
+    "bytes": 9372000,
+    "sha256": "b993b42d9e759975772d23fd37ccd613bbb5a5045f30171f11e748a46d752469"
+  },
+  {
+    "path": "loras/moss_anima_pure_text_slider_rank16.safetensors",
+    "bytes": 74401176,
+    "sha256": "29d7b624a374104a79cbe5d3d07127caf6f175e5a530baa095a7bdf6a887ccc8"
+  },
+  {
+    "path": "loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors",
+    "bytes": 1585509272,
+    "sha256": "c1a09a9ddfef7083c400d6ebe833b16079ebdfdc382e8a1a2bb2009e43fc268b"
+  },
+  {
+    "path": "loras/MOSS_Pretty_AsiaFace_Slider.safetensors",
+    "bytes": 74400928,
+    "sha256": "35d1683048c0b09a83262db178b00c6c0f64d32b111af89614c4d64e8758131b"
+  },
+  {
+    "path": "loras/细节增强.safetensors",
+    "bytes": 9371960,
+    "sha256": "1d3e8e03c256e48e241f2d4ff9a23a6f2185b5d35b9359771d3865504923ebab"
+  },
+  {
+    "path": "text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+    "bytes": 9748121532,
+    "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a"
+  },
+  {
+    "path": "vae/flux2-vae_small.safetensors",
+    "bytes": 249521340,
+    "sha256": "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b"
+  }
+]
