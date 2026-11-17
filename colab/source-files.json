@@ -159,6 +159,7 @@
   "tests/test_engine_recovery.py",
   "tests/test_frontend_assets.py",
   "tests/test_gallery_library.py",
+  "tests/test_html_asset_revisions.py",
   "tests/test_image_cache.py",
   "tests/test_lifecycle.py",
   "tests/test_live_stack.py",

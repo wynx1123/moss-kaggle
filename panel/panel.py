@@ -167,8 +167,58 @@ if BASE_PATH and not BASE_PATH.startswith("/"):
     BASE_PATH = "/" + BASE_PATH
 
 
+_HTML_ASSETS = {
+    "studio.css": "studio.css", "studio.js": "studio.js",
+    "power_controls.js": "power_controls.js", "runtime_switch.js": "runtime_switch.js",
+    "progress.js": "progress.js", "prompt-library.js": "prompt_library.js",
+    "artist_library.js": "artist_library.js", "workflow_install.js": "workflow_install.js",
+}
+_ASSET_REVISIONS: dict[pathlib.Path, tuple[tuple[int, int], str]] = {}
+_ASSET_REVISION_LOCK = threading.Lock()
+_ASSET_TAG = re.compile(r"<(?:script|link)\b[^>]*>", re.IGNORECASE)
+_ASSET_URL = re.compile(r'''(\b(?:src|href)\s*=\s*)(["'])(.*?)\2''', re.IGNORECASE)
+
+
+def _asset_revision(filename: str) -> str | None:
+    path = BASE / filename
+    try:
+        with _ASSET_REVISION_LOCK:
+            stat = path.stat()
+            signature = (stat.st_mtime_ns, stat.st_size)
+            cached = _ASSET_REVISIONS.get(path)
+            if cached and cached[0] == signature:
+                return cached[1]
+            revision = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            _ASSET_REVISIONS[path] = (signature, revision)
+            return revision
+    except OSError:
+        return None
+
+
+def _revise_asset_tag(tag: re.Match) -> str:
+    def revise(match: re.Match) -> str:
+        try:
+            url = urllib.parse.urlsplit(html.unescape(match[3]))
+        except ValueError:
+            return match[0]
+        if url.scheme or url.netloc:
+            return match[0]
+        filename = next((filename for route, filename in _HTML_ASSETS.items()
+                         if url.path in (route, "./" + route, "/" + route, BASE_PATH + "/" + route)), None)
+        revision = _asset_revision(filename) if filename else None
+        if not revision:
+            return match[0]
+        query = [(key, value) for key, value in urllib.parse.parse_qsl(url.query, keep_blank_values=True)
+                 if key != "moss_rev"]
+        query.append(("moss_rev", revision))
+        revised = urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
+        return match[1] + match[2] + html.escape(revised, quote=True) + match[2]
+    return _ASSET_URL.sub(revise, tag[0])
+
+
 def _html(name: str) -> str:
-    return (BASE / name).read_text(encoding="utf-8").replace("__BASE__", BASE_PATH)
+    page = (BASE / name).read_text(encoding="utf-8").replace("__BASE__", BASE_PATH)
+    return _ASSET_TAG.sub(_revise_asset_tag, page)
 
 # ---------------------------------------------------------------- state
 
@@ -1462,7 +1512,7 @@ async def api_admin_force_power(req: Request):
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return _html("index.html")
+    return HTMLResponse(_html("index.html"), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/admin", response_class=HTMLResponse)
