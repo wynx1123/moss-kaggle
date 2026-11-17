@@ -111,8 +111,8 @@ cd D:\杂活文件\moss-kaggle
 $env:PYTHONUTF8='1'
 $env:CIVITAI_TOKEN='<你的 token>'
 
-python fetch_models.py            # 从 HF 镜像拉 CLIP/VAE/6个LoRA（免登录）
-python fetch_civitai.py           # 从 Civitai 拉主模型（需 token），带 SHA256 校验
+python scripts/fetch_models.py            # 从 HF 镜像拉 CLIP/VAE/6个LoRA（免登录）
+python scripts/fetch_civitai.py           # 从 Civitai 拉主模型（需 token），带 SHA256 校验
 ```
 
 上传：**用网页端** https://www.kaggle.com/datasets?new=true → 拖入 `dataset\moss-models` 文件夹。

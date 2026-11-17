@@ -8,7 +8,8 @@ import shutil
 import sys
 import tempfile
 
-NB = pathlib.Path(r"D:\杂活文件\moss-kaggle\batch\moss_batch.ipynb")
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
+NB = PROJECT_ROOT / "batch/moss_batch.ipynb"
 import json
 
 nb = json.loads(NB.read_text(encoding="utf-8"))
@@ -18,7 +19,7 @@ dl = next(c for c in cells if "USED_DATASET" in c)
 # Fake a Kaggle sandbox: /kaggle/input/<slug>/moss-models + a writable working dir
 root = pathlib.Path(tempfile.mkdtemp(prefix="kagglesim_"))
 SRC = root / "input" / "parklijie" / "moss-image-6lora-8step-dmd-models" / "moss-models"
-REAL = pathlib.Path(r"D:\杂活文件\moss-kaggle\dataset\moss-models")
+REAL = PROJECT_ROOT / "dataset/moss-models"
 for sub in ("diffusion_models", "text_encoders", "vae", "loras"):
     (SRC / sub).mkdir(parents=True, exist_ok=True)
     for f in (REAL / sub).iterdir():

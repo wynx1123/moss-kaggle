@@ -1,5 +1,10 @@
 import json, os, time, urllib.request
 
+from pathlib import Path
+
+OUTPUT = Path(__file__).resolve().parents[2] / "examples/diagnostics"
+OUTPUT.mkdir(parents=True, exist_ok=True)
+
 REPO = "mossloras/moss-image-lora-archive"
 API = f"https://huggingface.co/api/models/{REPO}/tree/main"
 
@@ -66,4 +71,4 @@ for d in dates:
 print("\n=== SUMMARY ===")
 for mid, desc in TARGETS.items():
     print(f"{'OK ' if mid in found else 'MISS'} {desc}: {found.get(mid, [])}")
-json.dump(found, open("mirror_hits.json", "w", encoding="utf-8"), indent=2)
+json.dump(found, open(OUTPUT / "mirror_hits.json", "w", encoding="utf-8"), indent=2)

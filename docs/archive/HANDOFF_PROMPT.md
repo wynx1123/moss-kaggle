@@ -1,9 +1,9 @@
 你是一名资深全栈工程师，接手一个已经能跑通的自建 AI 生图服务，任务是**优化它的 Web 面板**。
 
-> 提示词库补充（2.2）：首页已接入 954 个动漫词条与风格模板；搜索、分类、收藏、正负插入、模板应用、撤销及用户 JSON 导入导出。VPS 需要同时部署 `panel/prompt_library.js` 和 `panel/prompt_catalog.json`（平铺时与 panel.py 同目录）；离线构建与第三方 MIT 许可见 PROMPT_LIBRARY.md / THIRD_PARTY_NOTICES.md。当前验证：103 项 pytest + 13 项鉴权检查；浏览器验证含手机与桌面。
+> 提示词库补充（2.2）：首页已接入 954 个动漫词条与风格模板；搜索、分类、收藏、正负插入、模板应用、撤销及用户 JSON 导入导出。VPS 需要同时部署 `panel/prompt_library.js` 和 `panel/prompt_catalog.json`（平铺时与 panel.py 同目录）；离线构建与第三方 MIT 许可见 [提示词指南](../PROMPT_LIBRARY.md) / [第三方许可](../THIRD_PARTY_NOTICES.md)。当前验证：103 项 pytest + 13 项鉴权检查；浏览器验证含手机与桌面。
 
 
-> 工作流升级补充（2.1）：VPS 持久化工作流库，上传改为保存并检查，显式启用前校验依赖；来源和名称映射可导出分享。新增 `workflow_support.py`、`panel/workflow_library.py`，部署时必须一起更新，notebook 已重新生成。详细格式、API 与迁移见 WORKFLOWS.md。
+> 工作流升级补充（2.1）：VPS 持久化工作流库，上传改为保存并检查，显式启用前校验依赖；来源和名称映射可导出分享。新增 `workflow_support.py`、`panel/workflow_library.py`，部署时必须一起更新，notebook 已重新生成。详细格式、API 与迁移见 [工作流指南](../WORKFLOWS.md)。
 
 
 # 项目背景
@@ -34,7 +34,7 @@ panel/login.html        登录页
 panel/test_auth.py      13 项鉴权回归测试（python panel/test_auth.py）
 panel/add_moss_nginx.py 往 nginx 插 /moss/ 反代（幂等，自动备份）
 workflows/anime_8step_2x.json  示例工作流（带占位符）
-mock_comfy.py           本地假 ComfyUI，用于无 GPU 调试
+tests/support/mock_comfy.py           本地假 ComfyUI，用于无 GPU 调试
 README.md               部署使用说明
 HANDOFF.md              完整交接文档（先读这个）
 ```
@@ -89,7 +89,7 @@ Kaggle 机器：ComfyUI :8188 ← moss_api.py 网关 ← cloudflared 隧道
 - **不要破坏同机其它服务**：VPS 上还有 3000 / 5244 / 8443 / 18999 / 6080 等服务在跑，nginx 配置改动前必须 `nginx -t` 并备份
 - **保持鉴权**：新增的所有接口默认都要登录；只有明确需要公开的（如 `/healthz`）才放行
 - **不要硬编码凭据**：密码 / API Key 走 systemd 环境变量，Kaggle 凭据走 `KAGGLE_CONFIG_DIR`
-- **改完必须自测**：`python panel/test_auth.py` 要 13/13 通过，并执行 `python -m pytest -q`；其中真实 HTTP 集成测试会启动 `mock_comfy.py`、网关和控制台，无需 GPU
+- **改完必须自测**：`python panel/test_auth.py` 要 13/13 通过，并执行 `python -m pytest -q`；其中真实 HTTP 集成测试会启动 `tests/support/mock_comfy.py`、网关和控制台，无需 GPU
 - **部署前先在本机跑通**，再 scp 到 VPS 并 `systemctl restart moss-panel`
 - **Windows 上跑 kaggle CLI 记得 `set PYTHONUTF8=1`**，否则中文路径报 gbk 解码错
 

@@ -10,7 +10,7 @@
 
 ### 1. 部署脚本包含固定登录密码和 API key
 
-位置：[panel/deploy_moss_path.sh](D:/杂活文件/moss-kaggle/panel/deploy_moss_path.sh:3)。
+位置：[panel/deploy_moss_path.sh](../../panel/deploy_moss_path.sh)。
 
 脚本直接保存固定的 PASS 和 APIKEY，并写入 systemd。拿到项目副本的人可以获得部署使用的凭据；重复部署还会覆盖管理员后来轮换的值。报告不重复列出凭据内容。
 
@@ -18,7 +18,7 @@
 
 ### 2. 默认公网网关绕过控制台登录
 
-位置：[build_batch.py](D:/杂活文件/moss-kaggle/build_batch.py:62)、[moss_api.py](D:/杂活文件/moss-kaggle/moss_api.py:178)。
+位置：[build_batch.py](../../build_batch.py)、[moss_api.py](../../moss_api.py)。
 
 notebook 默认 API_KEY 为空，并通过 cloudflared 暴露整个网关。check_auth 在空 key 时直接放行，因此掌握隧道 URL 的人可以绕过 VPS 登录，直接生图、上传/删除工作流、调用 /shutdown。隧道 URL 还会发布到固定的 ntfy topic。
 
@@ -28,7 +28,7 @@ notebook 默认 API_KEY 为空，并通过 cloudflared 暴露整个网关。chec
 
 ### 3. /workflow/use 漏掉鉴权
 
-位置：[moss_api.py](D:/杂活文件/moss-kaggle/moss_api.py:610)。
+位置：[moss_api.py](../../moss_api.py)。
 
 该路由直接读取 JSON 并改写 _active.txt，没有调用 check_auth。即使设置了网关 key，未认证请求仍可以切换全局工作流，影响后续所有用户生成任务。
 
@@ -38,7 +38,7 @@ notebook 默认 API_KEY 为空，并通过 cloudflared 暴露整个网关。chec
 
 ### 4. 控制台没有向受保护网关发送凭据
 
-位置：[panel/panel.py](D:/杂活文件/moss-kaggle/panel/panel.py:558)、[生图转发](D:/杂活文件/moss-kaggle/panel/panel.py:655)、[关机](D:/杂活文件/moss-kaggle/panel/panel.py:591)。
+位置：[panel/panel.py](../../panel/panel.py)、[生图转发](../../panel/panel.py)、[关机](../../panel/panel.py)。
 
 工作流代理仅发送 content-type；生图和关机同样没有 Authorization。控制台接受的 Bearer 只在本机完成校验。因此，一旦给公网网关启用 key，正常登录和合法 Bearer 客户端也无法完成这些操作。
 
@@ -48,7 +48,7 @@ notebook 默认 API_KEY 为空，并通过 cloudflared 暴露整个网关。chec
 
 ### 5. 隧道发现接受未认证发布者提供的地址
 
-位置：[panel/panel.py](D:/杂活文件/moss-kaggle/panel/panel.py:429)、[候选选择](D:/杂活文件/moss-kaggle/panel/panel.py:475)。
+位置：[panel/panel.py](../../panel/panel.py)、[候选选择](../../panel/panel.py)。
 
 notebook 向固定 ntfy topic 发布裸 URL，面板读取同一 topic，只要求域名属于 trycloudflare.com 且 /health 返回非空 JSON。没有消息签名或实例身份验证。其他发布者可以提供自己的有效隧道，并伪造 /health，使面板选择它并把用户提示词及管理请求转发过去。
 
@@ -58,7 +58,7 @@ notebook 向固定 ntfy topic 发布裸 URL，面板读取同一 topic，只要�
 
 ### 6. 开机逻辑丢失旧实例地址，并允许重复推送
 
-位置：[panel/panel.py](D:/杂活文件/moss-kaggle/panel/panel.py:571)、[_do_push](D:/杂活文件/moss-kaggle/panel/panel.py:613)。
+位置：[panel/panel.py](../../panel/panel.py)、[_do_push](../../panel/panel.py)。
 
 _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后从同一位置读取旧地址，导致旧实例清理通常被跳过。与此同时，服务端只阻止 ready 状态的开机请求，booting/deploying 状态仍会创建新推送线程。直接调用 API、多个浏览器或重复点击强制开机均可触发，可能占满 Kaggle 会话数并重复消耗 GPU 配额。
 
@@ -70,7 +70,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 7. ComfyUI 不可用时仍显示“就绪”
 
-位置：[panel/panel.py](D:/杂活文件/moss-kaggle/panel/panel.py:498)。
+位置：[panel/panel.py](../../panel/panel.py)。
 
 网关 /health 在 ComfyUI 不可用时返回 HTTP 200 和非空 JSON，其中 status=degraded、comfy_ready=false。面板以 JSON 真值判定健康，候选选择、RUNNING 和 QUEUED 分支都存在相同判断。
 
@@ -80,7 +80,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 8. 生图参数缺少类型校验及资源上限
 
-位置：[moss_api.py](D:/杂活文件/moss-kaggle/moss_api.py:438)、[NovelAI 参数](D:/杂活文件/moss-kaggle/moss_api.py:490)。
+位置：[moss_api.py](../../moss_api.py)、[NovelAI 参数](../../moss_api.py)。
 
 宽高和步数直接转数值并传给 ComfyUI，没有像素总量及最大步数限制；_round16 仅设置最小尺寸。异常类型和格式则在路由内抛出未处理异常。较大的合法整数可能导致 OOM 或长时间占用 GPU，错误输入返回 500 而非参数错误。
 
@@ -90,7 +90,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 9. %lora_strength% 不使用默认强度
 
-位置：[moss_api.py](D:/杂活文件/moss-kaggle/moss_api.py:359)。
+位置：[moss_api.py](../../moss_api.py)。
 
 启用含 %lora_strength% 的工作流时，只有请求显式提供 lora_strength 才填充该占位符；否则遗留检查抛出 ValueError。控制台表单没有发送这个字段，因此这类宣称支持的工作流不能直接在面板使用。
 
@@ -100,7 +100,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 10. KSamplerAdvanced 的 seed 注入字段错误
 
-位置：[moss_api.py](D:/杂活文件/moss-kaggle/moss_api.py:142)。
+位置：[moss_api.py](../../moss_api.py)。
 
 自动注入以类名包含 KSampler 匹配节点，随后一律写 inputs.seed。KSamplerAdvanced 使用 noise_seed，因此会保留导入时的实际种子，同时新增一个不起作用的 seed 字段。
 
@@ -110,7 +110,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 11. 下载续传可能永久损坏 .part 文件
 
-位置：[fetch_models.py](D:/杂活文件/moss-kaggle/fetch_models.py:65)、[fetch_civitai.py](D:/杂活文件/moss-kaggle/fetch_civitai.py:56)。
+位置：[fetch_models.py](../../scripts/fetch_models.py)、[fetch_civitai.py](../../scripts/fetch_civitai.py)。
 
 已有部分文件时直接以 ab 写入，没有确认服务器是否返回 206 及正确的 Content-Range。服务器忽略 Range 返回完整内容时会重复追加；fetch_models 在 .part 已达到目标大小时也不直接完成或重置，而是继续追加。失败后保留超大的 .part，后续重试无法恢复。
 
@@ -120,7 +120,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 12. 首次部署脚本与当前鉴权要求不兼容
 
-位置：[panel/setup_vps.sh](D:/杂活文件/moss-kaggle/panel/setup_vps.sh:24)。
+位置：[panel/setup_vps.sh](../../panel/setup_vps.sh)。
 
 首次部署写入的 systemd 配置没有 MOSS_PANEL_PASSWORD，而 panel.py 在密码缺失时立即 SystemExit(2)，因此脚本创建的服务进入重启循环。它还使用旧 kernel id，与当前 batch 元数据不一致；重新执行会覆盖已有正常服务配置。
 
@@ -130,7 +130,7 @@ _handle_power('on') 在线程启动前将 STATE.url 清空，而 _do_push 随后
 
 ### 13. nginx 缓冲修复脚本重复执行会产生重复指令
 
-位置：[panel/fix_moss_buffering.py](D:/杂活文件/moss-kaggle/panel/fix_moss_buffering.py:18)。
+位置：[panel/fix_moss_buffering.py](../../panel/fix_moss_buffering.py)。
 
 每次运行都会在 proxy_read_timeout 前插入整组缓冲指令，但不会移除上次插入的内容。第二次执行会生成重复的 proxy_buffering 等指令，nginx -t 失败；无效配置已经写到磁盘，脚本却没有回滚或非零退出。
 

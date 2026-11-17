@@ -6,10 +6,10 @@
 
 > 2.4.0 已部署 Oracle Cloud（2026-11-16 20:51，北京时间）：已替换 `/home/ubuntu/moss` 的控制台、共享模块、前端与 24 格 notebook；公网入口 https://wynx1123.cc.cd/moss/。Kaggle `parklijie/moss-anime-api2`（kernel ID 145202520）已绑定 `MOSS_GATEWAY_KEY` Secret，现有密码、API key 和会话密钥保留在私有 `.panel.env`。原版 2.0 备份 `/home/ubuntu/moss-backups/20261116-124828`；最终部署前备份 `/home/ubuntu/moss-backups/20261116-125113`，回执见服务器 `deployment-receipt.json` 与本地 `output/deploy/deployment-receipt.json`。真实节点进度采用 POST SSE + 独立 ComfyUI WebSocket，断流不重提任务；持久化停机意图及 notebook 签名 watchdog 已部署（失联 120 秒 / 运行 7200 秒退出），保留 `workflow_data/power.json`。平台排队撤销仍需 Kaggle Cancel Run，界面明确显示未确认状态。已验证公网健康、旧会话、鉴权、壁纸切换、手机布局及停机签名；163 项 pytest + 13 项鉴权自测通过。部署没有 push/启动 Kaggle，没有进行 GPU 出图实测；下次从控制台开机才会提交新版 notebook。部署中修正 systemd 路径引用及 Cloudflare 拒绝默认 urllib 请求头的问题。
 
-> 提示词库补充（2.2）：首页已接入 954 个动漫词条与风格模板；搜索、分类、收藏、正负插入、模板应用、撤销及用户 JSON 导入导出。VPS 需要同时部署 `panel/prompt_library.js` 和 `panel/prompt_catalog.json`（平铺时与 panel.py 同目录）；离线构建与第三方 MIT 许可见 PROMPT_LIBRARY.md / THIRD_PARTY_NOTICES.md。当前验证：103 项 pytest + 13 项鉴权检查；浏览器验证含手机与桌面。
+> 提示词库补充（2.2）：首页已接入 954 个动漫词条与风格模板；搜索、分类、收藏、正负插入、模板应用、撤销及用户 JSON 导入导出。VPS 需要同时部署 `panel/prompt_library.js` 和 `panel/prompt_catalog.json`（平铺时与 panel.py 同目录）；离线构建与第三方 MIT 许可见 [提示词指南](../PROMPT_LIBRARY.md) / [第三方许可](../THIRD_PARTY_NOTICES.md)。当前验证：103 项 pytest + 13 项鉴权检查；浏览器验证含手机与桌面。
 
 
-> 工作流升级补充（2.1）：VPS 持久化工作流库，上传改为保存并检查，显式启用前校验依赖；来源和名称映射可导出分享。新增 `workflow_support.py`、`panel/workflow_library.py`，部署时必须一起更新，notebook 已重新生成。详细格式、API 与迁移见 WORKFLOWS.md。
+> 工作流升级补充（2.1）：VPS 持久化工作流库，上传改为保存并检查，显式启用前校验依赖；来源和名称映射可导出分享。新增 `workflow_support.py`、`panel/workflow_library.py`，部署时必须一起更新，notebook 已重新生成。详细格式、API 与迁移见 [工作流指南](../WORKFLOWS.md)。
 
 
 > 交给其他 AI / 开发者接手时，把本文件 + 项目目录一起给出去。
@@ -52,7 +52,7 @@
 | `panel/setup_vps.sh` | 首次装依赖 / 建 systemd |
 | `workflows/anime_8step_2x.json` | 示例工作流（占位符版，1024² 生成 + 2× 放大） |
 | `workflows/marker_512_test.json` | 验证"工作流是否真的生效"的测试用工作流（硬编码 512） |
-| `mock_comfy.py` | 本地假的 ComfyUI，用于无 GPU 调试网关 |
+| `tests/support/mock_comfy.py` | 本地假的 ComfyUI，用于无 GPU 调试网关 |
 | `README.md` | 部署与使用说明 |
 
 Kaggle 凭据：`D:\杂活文件\.kaggle\kaggle.json`（username + key）
@@ -162,7 +162,7 @@ Cloudflare ──► VPS nginx (/moss/) ──► panel.py :25678
 
 ```bash
 # 本机跑网关（不需要 GPU，用假 ComfyUI）
-python mock_comfy.py                          # 端口 8188
+python tests/support/mock_comfy.py                          # 端口 8188
 MOSS_WF_DIR=./_wf MOSS_OUT_DIR=./_out \
   MOSS_API_KEY=local-test-key \
   uvicorn moss_api:app --port 8002

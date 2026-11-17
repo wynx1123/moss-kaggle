@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from mock_comfy import PNG
+from support.mock_comfy import PNG
 from test_regressions import KEY, services
 
 AUTH = {"Authorization": "Bearer " + KEY}

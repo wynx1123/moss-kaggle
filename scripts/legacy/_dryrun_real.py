@@ -4,7 +4,8 @@ import pathlib
 import shutil
 import tempfile
 
-NB = pathlib.Path(r"D:\杂活文件\moss-kaggle\batch\moss_batch.ipynb")
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
+NB = PROJECT_ROOT / "batch/moss_batch.ipynb"
 nb = json.loads(NB.read_text(encoding="utf-8"))
 cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
 dl = next(c for c in cells if "USED_DATASET" in c)
@@ -12,7 +13,7 @@ dl = next(c for c in cells if "USED_DATASET" in c)
 root = pathlib.Path(tempfile.mkdtemp(prefix="kagglesim_"))
 # Kaggle mounts datasets at /kaggle/input/<dataset-name> — WITHOUT the username prefix
 SRC = root / "input" / "moss-image-6lora-8step-dmd-models" / "moss-models"
-REAL = pathlib.Path(r"D:\杂活文件\moss-kaggle\dataset\moss-models")
+REAL = PROJECT_ROOT / "dataset/moss-models"
 # Exact filenames as they came back from the Kaggle API, with real sizes
 KAGGLE_FILES = {
     "diffusion_models": [

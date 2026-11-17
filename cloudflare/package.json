@@ -1,0 +1,16 @@
+{
+  "name": "moss-cloudflare-panel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare-hosted MOSS Studio, synchronized with the Python panel",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node local-config.mjs && wrangler dev --config wrangler.local.jsonc --port 8787",
+    "test": "node --test tests/*.test.mjs",
+    "check": "npm run build && npm test && wrangler deploy --dry-run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "4.164.0" }
+}

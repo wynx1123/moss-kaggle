@@ -15,8 +15,8 @@
 
 ## 固定版本与原始授权文件
 
-- n714：`31199613c8ed198eb6fa74b20cc63725d568e62f`，Copyright (c) 2023 n714。原始全文保存在 [third_party/prompts/n714/LICENSE](third_party/prompts/n714/LICENSE)。[固定版本许可](https://github.com/n714/stable-diffusion-prompt-library-zh_CN/blob/31199613c8ed198eb6fa74b20cc63725d568e62f/LICENSE)。
-- twri：`51068179927f79dce14f38c6b1984390ab242be2`，Copyright (c) 2023 twri。原始全文保存在 [third_party/prompts/twri/LICENSE](third_party/prompts/twri/LICENSE)。[固定版本许可](https://github.com/twri/sdxl_prompt_styler/blob/51068179927f79dce14f38c6b1984390ab242be2/LICENSE)。
+- n714：`31199613c8ed198eb6fa74b20cc63725d568e62f`，Copyright (c) 2023 n714。原始全文保存在 [third_party/prompts/n714/LICENSE](../third_party/prompts/n714/LICENSE)。[固定版本许可](https://github.com/n714/stable-diffusion-prompt-library-zh_CN/blob/31199613c8ed198eb6fa74b20cc63725d568e62f/LICENSE)。
+- twri：`51068179927f79dce14f38c6b1984390ab242be2`，Copyright (c) 2023 twri。原始全文保存在 [third_party/prompts/twri/LICENSE](../third_party/prompts/twri/LICENSE)。[固定版本许可](https://github.com/twri/sdxl_prompt_styler/blob/51068179927f79dce14f38c6b1984390ab242be2/LICENSE)。
 
 原始数据保存在 `third_party/prompts/`，打包到 GitHub 或分发项目时保留这些 LICENSE 和本文件。`panel/prompt_catalog.json` 的每个词条保留来源，页面展示词库与许可链接。
 

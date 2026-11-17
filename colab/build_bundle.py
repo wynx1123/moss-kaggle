@@ -1,41 +1,112 @@
-"""Build a source-only Colab deployment archive and verified local model manifest."""
+"""Build a source-only Colab archive, including checkouts without Git metadata."""
 import hashlib
+import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
-import io
 
 ROOT = Path(__file__).resolve().parents[1]
-manifest_path = ROOT / 'colab' / 'model-manifest.json'
-if not manifest_path.exists():
-    models = []
-    model_root = ROOT / 'dataset' / 'moss-models'
-    for path in sorted(model_root.rglob('*.safetensors')):
-        with path.open('rb') as source:
-            digest = hashlib.file_digest(source, 'sha256').hexdigest()
-        models.append({'path': path.relative_to(model_root).as_posix(),
-                       'bytes': path.stat().st_size, 'sha256': digest})
-        print('Verified', path.name, flush=True)
-    if len(models) != 9:
-        raise SystemExit('Expected the nine existing workflow models')
-    manifest_path.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding='utf-8')
 
-try:
-    paths = subprocess.check_output(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=ROOT, stderr=subprocess.DEVNULL).decode().split('\0')
-except subprocess.CalledProcessError:
-    paths = json.loads((ROOT / 'colab/source-files.json').read_text())
-paths = {path for path in paths if path}
-paths.update(path.relative_to(ROOT).as_posix() for path in (ROOT / 'colab').rglob('*')
-             if path.is_file() and '__pycache__' not in path.parts)
-paths.discard('colab/source-files.json')
-output = ROOT / 'output' / 'colab' / 'moss-project.tar.gz'
-output.parent.mkdir(parents=True, exist_ok=True)
-with tarfile.open(output, 'w:gz') as archive:
-    for relative in sorted(paths):
-        archive.add(ROOT / relative, arcname=relative, recursive=False)
-    manifest = json.dumps(sorted(paths)).encode()
-    info = tarfile.TarInfo('colab/source-files.json')
-    info.size = len(manifest)
-    archive.addfile(info, io.BytesIO(manifest))
-print(json.dumps({'archive': str(output), 'files': len(paths), 'bytes': output.stat().st_size}))
+# Older extracted source archives contain a manifest from the former root layout.
+RELOCATIONS = {
+    **{name: f"docs/{name}" for name in (
+        "API_COMPATIBILITY.md", "DATASET.md", "PROMPT_LIBRARY.md",
+        "THIRD_PARTY_NOTICES.md", "WORKFLOWS.md")},
+    **{name: f"docs/archive/{name}" for name in (
+        "HANDOFF.md", "HANDOFF_PROMPT.md", "REVIEW.md")},
+    **{name: f"scripts/legacy/{name}" for name in (
+        "_dryrun_mount.py", "_dryrun_real.py", "_poll_kernel.py", "_probe_cancel.py",
+        "_probe_grpc.py", "_probe_host.py", "_probe_sdk2.py", "_probe_sid.py",
+        "_scan_mirror.py", "_watch_upload.py", "walk2.py", "walk_mirror.py")},
+    **{name: f"scripts/{name}" for name in (
+        "fetch_models.py", "fetch_civitai.py", "cancel_kernel.py")},
+    "mock_comfy.py": "tests/support/mock_comfy.py",
+    **{name: f"examples/images/{name}" for name in (
+        "marker_out.png", "out_512.png", "out_api_anime.png", "out_nai_image_0.png",
+        "out_wf_real.png", "sample_anime_8step.webp")},
+    "mirror_files.json": "examples/diagnostics/mirror_files.json",
+    "mirror_hits.json": "examples/diagnostics/mirror_hits.json",
+    "req_openai.json": "examples/requests/req_openai.json",
+}
+
+
+def source_path(root, relative):
+    """Reject missing, private, generated and escaping paths in any manifest."""
+    if not isinstance(relative, str):
+        return None
+    relative = relative.replace("\\", "/")
+    name = PurePosixPath(relative)
+    if name.is_absolute() or ".." in name.parts or ":" in relative:
+        return None
+    migrated = RELOCATIONS.get(relative)
+    if migrated and (root / migrated).is_file():
+        relative = migrated
+    name = PurePosixPath(relative)
+    excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output",
+                "node_modules", "dist", ".wrangler", "test-results", "_klog", ".wfout",
+                ".playwright-mcp", "workflow_data"}
+    if excluded.intersection(name.parts) or relative.startswith("dataset/moss-models/"):
+        return None
+    filename = name.name
+    if (filename in {"kaggle.json", ".secret", ".panel.env", ".env", ".dev.vars"}
+            or filename.startswith(".env.") and filename != ".env.example"
+            or filename.startswith(".dev.vars.") and filename != ".dev.vars.example"
+            or name.suffix.lower() in {".pyc", ".pem", ".key", ".safetensors", ".ckpt", ".pt", ".pth"}):
+        return None
+    path = root / relative
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+        return None
+    return relative
+
+
+def source_files(root):
+    try:
+        candidates = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=root, stderr=subprocess.DEVNULL).decode("utf-8").split("\0")
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        candidates = json.loads((root / "colab/source-files.json").read_text(encoding="utf-8"))
+    candidates.extend(path.relative_to(root).as_posix()
+                      for path in (root / "colab").rglob("*") if path.is_file())
+    paths = {relative for candidate in candidates if (relative := source_path(root, candidate))}
+    paths.discard("colab/source-files.json")
+    return sorted(paths)
+
+
+def build_model_manifest(root):
+    manifest_path = root / "colab/model-manifest.json"
+    if manifest_path.exists():
+        return
+    model_root = root / "dataset/moss-models"
+    models = []
+    for path in sorted(model_root.rglob("*.safetensors")):
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        models.append({"path": path.relative_to(model_root).as_posix(),
+                       "bytes": path.stat().st_size, "sha256": digest})
+        print("Verified", path.name, flush=True)
+    if len(models) != 9:
+        raise SystemExit("Expected the nine existing workflow models")
+    manifest_path.write_text(json.dumps(models, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def build_archive(root=ROOT):
+    build_model_manifest(root)
+    paths = source_files(root)
+    manifest = json.dumps(paths, ensure_ascii=False, indent=2).encode("utf-8")
+    # Keep fallback available in GitHub downloads as well as nested Colab archives.
+    (root / "colab/source-files.json").write_bytes(manifest)
+    output = root / "output/colab/moss-project.tar.gz"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(output, "w:gz") as archive:
+        for relative in paths:
+            archive.add(root / relative, arcname=relative, recursive=False)
+        info = tarfile.TarInfo("colab/source-files.json")
+        info.size = len(manifest)
+        archive.addfile(info, io.BytesIO(manifest))
+    return {"archive": str(output), "files": len(paths), "bytes": output.stat().st_size}
+
+
+if __name__ == "__main__":
+    print(json.dumps(build_archive()))

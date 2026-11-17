@@ -6,7 +6,7 @@ import uuid
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response, JSONResponse
 
-from mock_comfy import PNG
+from support.mock_comfy import PNG
 
 app = FastAPI()
 sockets, completed, workers = {}, set(), set()

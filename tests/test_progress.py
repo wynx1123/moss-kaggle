@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from mock_comfy import PNG
+from support.mock_comfy import PNG
 from moss_progress import ComfyProgress
 from test_regressions import KEY, services
 

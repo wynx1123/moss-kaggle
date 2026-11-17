@@ -177,7 +177,7 @@ def test_workflow_defaults_advanced_seed_and_zero_values(services, monkeypatch):
 
 def test_panel_forwards_server_credential_with_separate_client_key(services, monkeypatch):
     gateway, panel = services
-    from mock_comfy import PNG
+    from support.mock_comfy import PNG
     async def run(*args): return PNG
     monkeypatch.setattr(gateway, "_run_once", run)
     real_client = httpx.AsyncClient
@@ -461,6 +461,33 @@ def test_deploy_preserves_settings_reads_metadata_and_rotates_sessions(tmp_path)
     prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": "new password"})
     assert read_environment(stage / "panel.env")["MOSS_SECRET"] != "existing-secret"
     assert env.read_text() == original
+
+
+def test_deploy_persists_shared_libraries_and_provider_cache_across_updates(tmp_path):
+    root, env, unit, stage = config_fixture(tmp_path)
+    storage = {
+        "ARTIST_LIBRARY_DB": "/srv/moss/shared data/artists.sqlite3",
+        "MOSS_GALLERY_DB": "/srv/moss/shared data/gallery.sqlite3",
+        "MOSS_IMAGE_CACHE": "/srv/moss/kaggle/images",
+        "MOSS_WORKFLOW_LIBRARY": "/srv/moss/kaggle/workflows.json",
+        "MOSS_POWER_STATE_FILE": "/srv/moss/kaggle/power.json",
+    }
+    initial = 'MOSS_PANEL_PASSWORD="password"\nMOSS_GATEWAY_KEY="gateway"\nMOSS_SECRET="secret"\n'
+    initial += "".join(f'{key}="{value}"\n' for key, value in storage.items())
+    env.write_text(initial, encoding="utf-8")
+
+    prepare(root, env, unit, stage, {})
+    settings = read_environment(stage / "panel.env")
+    assert {key: settings[key] for key in storage} == storage
+    assert env.read_text(encoding="utf-8") == initial  # Preparation leaves the live file intact.
+
+    # The deploy script installs this staged file as the next live environment.
+    env.write_bytes((stage / "panel.env").read_bytes())
+    unit.write_bytes((stage / "moss-panel.service").read_bytes())
+    updated = {**storage, "MOSS_IMAGE_CACHE": "/srv/moss/kaggle/new images"}
+    prepare(root, env, unit, tmp_path / "second-stage", {"MOSS_IMAGE_CACHE": updated["MOSS_IMAGE_CACHE"]})
+    settings = read_environment(tmp_path / "second-stage/panel.env")
+    assert {key: settings[key] for key in updated} == updated
 
 
 def test_env_values_round_trip_and_reject_newlines(tmp_path):

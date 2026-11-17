@@ -57,3 +57,25 @@ test('user cancellation aborts the request without a second POST',async()=>{
   const controller=new AbortController();const pending=generate({prompt:'x'},{signal:controller.signal});
   controller.abort();await assert.rejects(pending,{name:'AbortError'});assert.equal(posts,1);
 });
+
+test('final result and server errors settle even when stream cancellation never settles',async()=>{
+  for(const kind of ['final','error']){
+    let posts=0,cancelled=0,released=0;
+    global.fetch=async()=>{posts++;return {
+      status:200,ok:true,headers:new Headers({'content-type':'text/event-stream'}),
+      body:{getReader:()=>({
+        read:async()=>({done:false,value:new TextEncoder().encode(event(kind,1,kind==='final'?{data:[{url:'image'}]}:{message:'engine failed'}))}),
+        cancel:()=>{cancelled++;return new Promise(()=>{});},
+        releaseLock:()=>{released++;}
+      })}
+    };};
+    const work=generate({prompt:'x'},{});
+    let deadline;
+    const watchdog=new Promise((resolve,reject)=>{deadline=setTimeout(()=>reject(new Error('stream cleanup blocked the result')),150);});
+    try{
+      if(kind==='final') assert.equal((await Promise.race([work,watchdog])).j.data[0].url,'image');
+      else await assert.rejects(Promise.race([work,watchdog]),/engine failed/);
+      assert.equal(posts,1);assert.equal(cancelled,1);assert.equal(released,1);
+    }finally{clearTimeout(deadline);}
+  }
+});

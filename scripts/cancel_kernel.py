@@ -5,7 +5,7 @@ defines POST /api/v1/kernels/cancel-session/{kernel_session_id}.
 We discover the session id from the page/session APIs, then cancel.
 
 Usage:
-    python cancel_kernel.py <owner/slug> [--session-id N] [--dry-run]
+    python scripts/cancel_kernel.py <owner/slug> [--session-id N] [--dry-run]
 """
 from __future__ import annotations
 

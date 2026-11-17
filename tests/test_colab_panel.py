@@ -173,7 +173,7 @@ def test_managed_proxy_preserves_cloudflare_host_and_public_image_prefix(service
 
 def test_managed_generated_image_url_routes_through_server_prefix(services, monkeypatch):
     gateway, panel = services
-    from mock_comfy import PNG
+    from support.mock_comfy import PNG
     setup_managed(panel, monkeypatch)
     monkeypatch.setitem(panel.STATE, 'url', 'https://owned-runtime.trycloudflare.com')
     monkeypatch.setattr(panel, 'BASE_PATH', '/moss-colab')

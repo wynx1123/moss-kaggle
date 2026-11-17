@@ -24,7 +24,7 @@ def test_real_http_stack(tmp_path):
     gateway_url = f"http://127.0.0.1:{gateway_port}"
     panel_url = f"http://127.0.0.1:{panel_port}"
     common = {k: v for k, v in os.environ.items() if not k.startswith("MOSS_")}
-    common.update(PYTHONPATH=str(ROOT), PYTHONUTF8="1", PYTHONUNBUFFERED="1",
+    common.update(PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]), PYTHONUTF8="1", PYTHONUNBUFFERED="1",
                   MOSS_KERNEL="test/live-stack", KAGGLE_CONFIG_DIR=str(tmp_path / "empty-kaggle"))
     gateway_env = {**common, "MOSS_API_KEY": "live-test-gateway-key",
                    "COMFY_URL": f"http://127.0.0.1:{comfy_port}",
@@ -55,7 +55,7 @@ def test_real_http_stack(tmp_path):
             time.sleep(0.05)
         raise AssertionError("test service did not start")
     try:
-        launch(["-c", f"from mock_comfy import H, HTTPServer; HTTPServer(('127.0.0.1',{comfy_port}),H).serve_forever()"], common, "comfy")
+        launch(["-c", f"from support.mock_comfy import H, HTTPServer; HTTPServer(('127.0.0.1',{comfy_port}),H).serve_forever()"], common, "comfy")
         wait_ready(f"http://127.0.0.1:{comfy_port}/system_stats")
         launch(["-m", "uvicorn", "moss_api:app", "--host", "127.0.0.1", "--port", str(gateway_port)], gateway_env, "gateway")
         wait_ready(gateway_url + "/health")

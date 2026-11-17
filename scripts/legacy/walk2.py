@@ -1,8 +1,13 @@
 """Fetch the FULL recursive file list of the HF mirror repo (paginated) and locate targets."""
 import json, re, time, urllib.request, urllib.error
 
+from pathlib import Path
+
+OUTPUT = Path(__file__).resolve().parents[2] / "examples/diagnostics"
+OUTPUT.mkdir(parents=True, exist_ok=True)
+
 REPO = "mossloras/moss-image-lora-archive"
-OUT = r"D:\杂活文件\moss-kaggle\mirror_files.json"
+OUT = OUTPUT / "mirror_files.json"
 
 
 def fetch(url):

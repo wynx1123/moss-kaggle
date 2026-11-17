@@ -9,9 +9,11 @@ import pathlib
 import sys
 import time
 import urllib.request
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 from download_utils import download
 
-ROOT = pathlib.Path(r"D:\杂活文件\moss-kaggle\dataset\moss-models")
+ROOT = PROJECT_ROOT / "dataset" / "moss-models"
 TOKEN = os.environ.get("CIVITAI_TOKEN", "")
 UA = {"User-Agent": "Mozilla/5.0"}
 

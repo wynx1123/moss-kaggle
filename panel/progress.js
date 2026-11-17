@@ -23,6 +23,11 @@
     };
   }
   const errorText = value => typeof value === 'string' ? value : value?.message || JSON.stringify(value || '请求失败');
+  function cancelWithoutWaiting(stream){
+    // Fetch body cancellation can remain pending after a final SSE packet.
+    // Release transport resources without delaying the result or its error.
+    try{Promise.resolve(stream.cancel()).catch(()=>{});}catch{}
+  }
   async function generate(body,{signal,onProgress,onHeartbeat}){
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
@@ -36,7 +41,7 @@
       if(response.status === 404 || response.status === 405){
         // Only a missing endpoint is safe to retry through the old protocol.
         // Once an SSE request is accepted, disconnects must never resubmit it.
-        await response.body?.cancel(); clearTimeout(timer);
+        if(response.body) cancelWithoutWaiting(response.body); clearTimeout(timer);
         onProgress?.({source:'legacy',phase:'waiting',transport:'unsupported',current:null,total:null,percent:null});
         response = await fetch('api/generate',{...options,headers:{'content-type':'application/json'}});
         if(response.status === 401){ root.location.href = 'login'; throw new Error('登录已失效'); }
@@ -75,7 +80,7 @@
       throw error;
     }finally{
       clearTimeout(timer); signal?.removeEventListener('abort',abort);
-      if(reader) { try{await reader.cancel();}catch{} reader.releaseLock(); }
+      if(reader) { cancelWithoutWaiting(reader); try{reader.releaseLock();}catch{} }
     }
   }
   const api = {createParser,generate};
