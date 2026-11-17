@@ -75,6 +75,7 @@
 </style>
 <link rel="stylesheet" href="studio.css?v=3.0.0" />
 <script src="studio.js?v=3.0.0"></script>
+<script src="power_controls.js?v=3.0.0"></script>
 </head>
 <body class="admin-page">
 
@@ -99,7 +100,7 @@
   <div class="kv"><span>上游 URL</span><b id="stUrl">—</b></div>
   <div class="kv"><span>运行时长</span><b id="stElapsed">—</b></div>
   <div class="kv"><span>详情</span><b id="stDetail">—</b></div>
-  <a class="btn" id="adminCancelLink" hidden target="_blank" rel="noopener">到 Kaggle 确认 / Cancel Run ↗</a>
+  <a class="btn" id="adminCancelLink" hidden target="_blank" rel="noopener">到平台确认停止 ↗</a>
   <div class="hint" id="stError"></div>
 </div>
 
@@ -136,7 +137,7 @@
     <button class="btn-on"  id="btnForceOn">强制开机</button>
     <button class="btn-off" id="btnForceOff">强制关机</button>
   </div>
-  <div class="hint">开机提交 Kaggle notebook，由平台分配 GPU 并挂载模型。关机持久化停止请求并通知实例退出；收到 Kaggle 结束状态后才确认停止。</div>
+  <div class="hint" id="forcePowerHint">开机由当前平台分配 GPU 并准备模型；关机保存停止请求，以所属平台确认释放为准。</div>
 </div>
 
 <!-- API 用法 -->
@@ -174,7 +175,7 @@ const wfNotes = {};          // 工作流名 -> {cls, text}
 
 function toast(msg, ms) {
   const t = $("#toast");
-  t.textContent = msg || "";
+  t.textContent = window.MossRuntimeStatus.errorMessage(msg);
   t.style.display = "block";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.style.display = "none"; }, ms || 3600);
@@ -208,6 +209,7 @@ async function apiJson(url, opts) {
 
 /* ---------------- 状态 ---------------- */
 let statusPending = null;
+let currentRuntimeProvider = window.MossRuntimeStatus.providerOf();
 function refreshStatus() {
   if (!statusPending) statusPending = readStatus().finally(() => { statusPending = null; });
   return statusPending;
@@ -217,23 +219,26 @@ async function readStatus() {
     const res = await apiJson("api/status", {signal:AbortSignal.timeout(8000)});
     if (!res.r.ok) throw new Error("HTTP " + res.r.status);
     const s = res.j;
+    const runtimeView = window.MossRuntimeStatus.presentation(s);
+    currentRuntimeProvider = runtimeView.provider;
     const p = PHASES[s.phase] || ["未知", "pill"];
     const pill = $("#pill");
     pill.textContent = p[0];
     pill.className = p[1];
     $("#stPhase").textContent = s.phase || "—";
     $("#stKernel").textContent = s.kernel || s.kaggle || "—";
-    $("#stPlatformLabel").textContent = s.runtime_provider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
+    $("#stPlatformLabel").textContent = currentRuntimeProvider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
     $("#stUrl").textContent = s.url || "—";
     $("#stElapsed").textContent = s.phase === "off" ? "—" : fmtDur(s.elapsed);
-    $("#stDetail").textContent = s.detail || "—";
-    $("#stError").textContent = s.last_error ? ("最近错误：" + s.last_error) : "";
-    const link = $("#adminCancelLink"); link.hidden = !(s.stop_requested && s.phase !== "off");
-    if (s.kaggle_url?.startsWith("https://www.kaggle.com/code/")) link.href = s.kaggle_url;
-    $("#btnOn").disabled  = (s.runtime_provider === 'colab' && !s.runtime_managed) || busy || (s.phase !== "off" && s.phase !== "error");
-    $("#btnOff").disabled = (s.runtime_provider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
-    $("#btnForceOn").disabled = s.runtime_provider === 'colab' && !s.runtime_managed;
-    $("#btnForceOff").disabled = s.runtime_provider === 'colab' && !s.runtime_managed;
+    $("#stDetail").textContent = window.MossRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || "—";
+    $("#stError").textContent = runtimeView.error ? ("最近错误：" + runtimeView.error) : "";
+    const link = $("#adminCancelLink"); link.hidden = !runtimeView.showStopLink;
+    link.href = runtimeView.stopLink; link.textContent = runtimeView.stopLabel;
+    $("#forcePowerHint").textContent = runtimeView.powerSummary;
+    $("#btnOn").disabled  = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || (s.phase !== "off" && s.phase !== "error");
+    $("#btnOff").disabled = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
+    $("#btnForceOn").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
+    $("#btnForceOff").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
     $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : s.kaggle === "QUEUED" || s.phase === "booting" ? "取消排队" : "关机";
   } catch (e) {
     if (String(e.message) === "unauthorized") return;
@@ -262,7 +267,7 @@ async function power(action) {
 
 async function forcePower(action) {
   if (busy) return;
-  if (!confirm((action === "on" ? "强制开机" : "强制关机") + "？会直接调 Kaggle CLI / 上游 /shutdown。")) return;
+  if (!confirm((action === "on" ? "强制开机" : "强制关机") + "？将请求 " + (currentRuntimeProvider === 'colab' ? 'Colab' : 'Kaggle') + " 处理本部署的 GPU；释放仍需平台确认。")) return;
   busy = true;
   try {
     const res = await apiJson("api/admin/force-power", {
@@ -281,7 +286,10 @@ async function forcePower(action) {
 /* ---------------- 工作流 ---------------- */
 function renderWorkflow(j) {
   lastWorkflow = j;
-  $("#wfActive").textContent = j.active ? ("当前：" + j.active) : "内置流程";
+  let offlineSelection = false;
+  try {offlineSelection = JSON.parse(document.getElementById('moss-edge-config')?.textContent || '{}').deployment === 'cloudflare';} catch {}
+  const canSelect = j.online || offlineSelection;
+  $("#wfActive").textContent = j.active ? (j.runtime_verified ? "GPU 已确认生效：" : "已保存选择，待 GPU 验证：") + j.active : "内置流程";
   const list = $("#wfList");
   if (!j.names || !j.names.length) {
     list.innerHTML = '<div class="hint" style="margin:10px 0 0">还没有上传过工作流（回到首页「工作流」卡片上传即可）。</div>';
@@ -293,9 +301,9 @@ function renderWorkflow(j) {
     return '<div class="wfrow">' +
       '<div class="wfhead">' +
         '<span class="wfname' + (name === j.active ? " active" : "") + '" title="' + n + '">' + n + '</span>' +
-        (name === j.active ? '<span class="wftag">当前</span>' : "") +
+        (name === j.active ? '<span class="wftag">' + (j.runtime_verified ? '已生效' : '待恢复') + '</span>' : "") +
         '<span class="wfbtns">' +
-          '<button data-use="' + n + '">启用</button>' +
+          '<button data-use="' + n + '"' + (canSelect ? '' : ' disabled') + '>' + (!j.online && offlineSelection ? '选择待开机' : '启用') + '</button>' +
           '<button data-check="' + n + '">校验</button>' +
           '<button data-del="' + n + '">删除</button>' +
         '</span>' +
@@ -330,7 +338,7 @@ async function wfUse(name) {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ name: name })
     });
-    toast(res.j.error || ("已启用 " + name));
+    toast(res.j.error || (res.j.runtime_verified === false ? "已保存选择，GPU 开机后验证并应用：" + name : "GPU 已确认启用：" + name));
   } catch (e) {
     if (String(e.message) !== "unauthorized") toast("启用失败：" + e.message);
   }
@@ -482,7 +490,6 @@ loadInfo();
 setInterval(refreshStatus, 3000);
 setInterval(function () { if (!document.hidden) loadInfo(); }, 10000);
 </script>
-<script src="power_controls.js?v=3.0.0"></script>
 <script src="runtime_switch.js?v=3.0.0"></script>
 </body>
 </html>

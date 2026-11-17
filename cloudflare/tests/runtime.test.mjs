@@ -27,6 +27,7 @@ function fixture(provider = 'colab', options = {}) {
   });
   const controller = new RuntimeController({ storage, id: { name: provider } }, configuration, {
     fetch: fetcher, now: () => now, loadCredentials: options.loadCredentials || (async () => ({})),
+    loadWorkflow: options.loadWorkflow || (async () => null),
     syncWorkflow: options.syncWorkflow || (async () => {}), persistResult: options.persistResult || (async (_context, result) => result),
   });
   return { controller, storage, calls, setNow: value => { now = value; }, now: () => now };
@@ -107,6 +108,19 @@ test('workflow-only Kaggle submission attaches no default private dataset', asyn
   const client = new KaggleClient({ ...configuration, MOSS_MODEL_DATASET: '' }, async (_url, init) => { request = JSON.parse(init.body); return Response.json({ ref: 'owner/moss-edge', versionNumber: 1 }); });
   await client.submit({ cells: [] }, 300);
   assert.deepEqual(request.datasetDataSources, []);
+});
+
+test('dataset bootstrap also freezes and installs the active workflow dependencies', async () => {
+  const selected = { name: 'six-lora', workflow_hash: 'e'.repeat(64), bundle: { workflow: { '1': { class_type: 'easy cleanGpuUsed', inputs: {} } }, sources: {} } };
+  const f = fixture('colab', { loadWorkflow: async () => selected });
+  f.controller.workflowByName = async () => selected;
+  f.controller.dependencyLoader = async () => ({ github: 'fake-install-token' });
+  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  const state = await f.controller.read();
+  const config = await f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket });
+  assert.equal(config.setup_mode, 'dataset'); assert.deepEqual(config.workflow_bundle, selected.bundle);
+  assert.equal(config.download_credentials.github, 'fake-install-token'); assert.ok(config.kaggle_credentials.key);
+  assert.deepEqual(state.boot_workflow, { name: selected.name, workflow_hash: selected.workflow_hash });
 });
 
 test('off wins while an on request is still loading configuration', async () => {

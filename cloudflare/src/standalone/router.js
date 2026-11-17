@@ -43,7 +43,11 @@ async function edgeInfo(context) {
 async function adminInfo(context) {
   const runtime = await getRuntime(context.env, context.provider);
   const state = typeof runtime.snapshot === 'function' ? await runtime.snapshot() : runtime;
-  return json({ version: '3.0.0-cf', deployment: 'cloudflare', started_at_text: 'Cloudflare 按需运行', uptime: 0, python: 'Cloudflare Workers', kernel: state.kernel || context.provider, phase: state.phase, upstream_health: { ok: state.phase === 'ready' }, api_key_enabled: !!context.env.MOSS_API_KEY, session_ttl: 2592000, logs: state.logs || [] });
+  const startup = { request_id: state.request_id || null, pending_allocation: state.pending_allocation || null,
+    allocation_inflight_until: state.allocation_inflight_until || 0, kernel_id: state.kernel_id || null,
+    deploy_dispatched: !!state.deploy_dispatched, bootstrap_claimed: !!state.bootstrap_claimed,
+    deployment_uncertain: !!state.deployment_uncertain };
+  return json({ version: '3.0.0-cf', deployment: 'cloudflare', started_at_text: 'Cloudflare 按需运行', uptime: 0, python: 'Cloudflare Workers', kernel: state.kernel || context.provider, phase: state.phase, startup, upstream_health: { ok: state.phase === 'ready' }, api_key_enabled: !!context.env.MOSS_API_KEY, session_ttl: 2592000, logs: state.logs || [] });
 }
 
 export async function handleRequest(request, env, ctx = {}) {

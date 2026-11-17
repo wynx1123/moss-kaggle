@@ -142,6 +142,7 @@
   "scripts/setup_server.py",
   "tests/artists.test.js",
   "tests/comfy_progress_fixture.py",
+  "tests/power_controls.test.js",
   "tests/progress.test.js",
   "tests/support/__init__.py",
   "tests/support/mock_comfy.py",

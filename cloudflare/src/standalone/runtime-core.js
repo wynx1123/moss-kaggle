@@ -153,7 +153,9 @@ export class RuntimeController {
       throw new RuntimeApiError('runtime source is not published', 503);
     const credentials = kaggleCredentials(config);
     const workflowMode = config.MOSS_MODEL_DATASET === '';
-    const active = workflowMode ? await this.workflowLoader(provider) : null;
+    // Dataset models do not include every custom node/model in the selected
+    // workflow. Freeze that selection in both modes so bootstrap installs it.
+    const active = await this.workflowLoader(provider);
     if (workflowMode && !active) throw new RuntimeApiError('请先导入并选择工作流，或在配置页指定模型数据集', 409);
     if ((!workflowMode || provider === 'kaggle') && (!credentials.username || !credentials.key)) throw new RuntimeApiError('模型数据集不可访问，请授权或在配置页更换', 401);
     if (provider === 'colab' && !config.MOSS_COLAB_OAUTH) throw new RuntimeApiError('Colab OAuth configuration required', 401);

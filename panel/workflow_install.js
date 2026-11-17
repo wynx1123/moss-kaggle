@@ -12,13 +12,32 @@
     <label class="lbl" for="wfHfToken">Hugging Face 访问令牌</label><input class="field" id="wfHfToken" type="password" autocomplete="off" placeholder="hf_…" />
     <label class="lbl" for="wfCivitaiToken">Civitai API 令牌</label><input class="field" id="wfCivitaiToken" type="password" autocomplete="off" />
     <label class="lbl" for="wfGithubToken">GitHub 访问令牌（私有节点仓库）</label><input class="field" id="wfGithubToken" type="password" autocomplete="off" />
-    <p class="hint">令牌保存在服务器私有配置中，供当前 GPU 下载使用；工作流导出不包含令牌。提供模型文件直链或节点仓库链接后，点击自动补齐依赖。</p>`;
+    <p class="hint">令牌保存在当前部署的私有配置中，供当前 GPU 下载使用；工作流导出不包含令牌。提供模型文件直链或节点仓库链接后，点击自动补齐依赖。</p>`;
   actions.after(credentials);
   const status = document.createElement('p'); status.className = 'hint'; status.id = 'wfPersistence';
   document.querySelector('#wfActive').closest('.card-h').after(status);
   const progress = document.createElement('div'); progress.className = 'vres info'; progress.hidden = true;
   progress.id = 'wfInstallStatus'; progress.setAttribute('role','status'); progress.setAttribute('aria-live','polite');
   credentials.after(progress);
+  const credentialFields = [['huggingface','wfHfToken'],['civitai','wfCivitaiToken'],['github','wfGithubToken']];
+  async function savePendingCredentials() {
+    const values = {};
+    for (const [key,id] of credentialFields) {
+      const value = document.getElementById(id).value.trim(); if (value) values[key] = value;
+    }
+    if (!Object.keys(values).length) return false;
+    const response = await api('api/workflows/credentials', {method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify(values)});
+    if (!response.ok || response.j.error) throw new Error(errText(response.j.error) || '下载访问权限未保存');
+    for (const [,id] of credentialFields) document.getElementById(id).value = '';
+    return true;
+  }
+  if (WF.offlineSelection) {
+    const save = document.createElement('button'); save.type='button'; save.className='btn'; save.textContent='保存下载访问权限';
+    credentials.append(save);
+    save.onclick = () => wfAction(async () => {
+      toast(await savePendingCredentials() ? '下载访问权限已加密保存，开机时可自动下载' : '请先填写需要的下载访问令牌');
+    });
+  }
   let running = false, checking = null, timer = null, desiredName = null, lastRevision = null;
   const stateNames = {queued:'等待当前生图完成',installing:'正在安装依赖',restarting:'正在重新加载节点',ready:'依赖检查通过',needs_input:'部分依赖需要提供文件直链或节点仓库',error:'依赖安装失败',interrupted:'依赖安装已中断',offline:'当前 GPU 未启动'};
   const itemNames = {needs_source:'需要来源链接',installing:'安装中',installed:'节点已安装',downloading:'下载中',downloaded:'下载完成',cached:'已存在',reused:'已复用现有同名模型'};
@@ -67,7 +86,7 @@
       wfRenderState();
       const state = r.j.sync_state;
       const label = {offline:'已保存，待开机恢复',pending:'已保存，等待确认运行状态',blocked:'已保存，依赖未就绪',active:'已保存，GPU 已确认生效',builtin:'GPU 正在使用内置流程'}[state] || '工作流已持久保存';
-      status.textContent = '服务器保存 ' + WF.names.length + ' 个工作流 · ' + label;
+      status.textContent = '当前部署保存 ' + WF.names.length + ' 个工作流 · ' + label;
       document.querySelector('#wfActive').textContent = (WF.active || '内置流程') + ' · ' + label;
       document.querySelector('#wfList').querySelectorAll('.wf-item.on .tag').forEach(tag => {tag.textContent = r.j.runtime_verified ? '已生效' : '待恢复';});
       if (r.j.sync_error) vres(document.querySelector('#wfCheckOut'),'warn','恢复未完成：' + esc(r.j.sync_error));
@@ -110,6 +129,7 @@
   });
   const originalUse = wfUseName;
   wfUseName = async function(name) {
+    if (WF.offlineSelection) await savePendingCredentials();
     await originalUse(name);
     // A use request can automatically initiate known dependency downloads.
     const r = await api('api/workflows/install');
@@ -117,7 +137,5 @@
       desiredName = name; showJob(r.j); clearTimeout(timer); timer = setTimeout(pollJob,1000);
     }
   };
-  const hint = credentials.parentElement.querySelector('p.hint:last-of-type');
-  if (hint && hint.textContent.includes('模型文件请放进')) hint.textContent = '工作流保存在服务器，关机时也能上传。已识别的模型和节点可自动下载；其他依赖可填写文件直链或 GitHub 仓库。私有文件可提供平台令牌，Kaggle 和 Colab 都会下载到各自 GPU。';
   setTimeout(wfRefresh,100);
 })();

@@ -331,6 +331,7 @@
 </style>
 <link rel="stylesheet" href="studio.css?v=3.0.0" />
 <script src="studio.js?v=3.0.0"></script>
+<script src="power_controls.js?v=3.0.0"></script>
 <script src="progress.js?v=3.0.0"></script>
 </head>
 <body>
@@ -466,7 +467,7 @@
         </div>
         <div class="errbox" id="mErr" hidden></div>
         <p class="hint" id="mHint">开机后要下载 13GB 权重，首次约 5–8 分钟；关机后不再消耗 GPU 配额。</p>
-        <a class="btn btn-sm" id="mCancelLink" hidden target="_blank" rel="noopener">到 Kaggle 确认 / Cancel Run ↗</a>
+        <a class="btn btn-sm" id="mCancelLink" hidden target="_blank" rel="noopener">到平台确认停止 ↗</a>
       </section>
 
       <section class="card pad o4" aria-labelledby="hPresets">
@@ -510,7 +511,7 @@
               <button class="btn" id="wfSources" type="button">保存下载来源</button>
               <button class="btn btn-primary" id="wfEnable" type="button">检查并启用</button>
             </div>
-            <p class="hint">工作流保存在 VPS，关机时也能上传；开机后检查通过再启用。模型文件请放进提示目录（Kaggle 可打包为 dataset），刷新 ComfyUI 后重新检查。下载链接由工作流作者提供；搜索结果需要自行确认版本。</p>
+            <p class="hint">工作流保存在当前部署的存储中，关机时也能上传。已识别的模型和节点可自动下载；其他依赖可填写模型文件直链或 GitHub 节点仓库。私有文件可提供下载访问令牌，Kaggle 和 Colab 各自在自己的 GPU 上下载。</p>
             <p class="hint">支持占位符 <b>%prompt% %negative% %width% %height% %seed% %steps% %cfg%</b>；没有占位符时会自动定位 KSampler 注入参数。</p>
           </div></div></div>
         </div>
@@ -794,14 +795,15 @@ async function refreshStatus(){
   }
   const prevPhase = M.phase, prevUrl = M.url;
   M.online = true; M.phase = s.phase; M.url = s.url || null; M.kaggle = s.kaggle;
-  M.runtimeProvider = s.runtime_provider;
+  const runtimeView = window.MossRuntimeStatus.presentation(s);
+  M.runtimeProvider = runtimeView.provider;
   M.runtimeManaged = s.runtime_managed;
   M.policy = s.power_policy || window.MossPowerPolicy;
   if (s.power_policy) window.MossPowerPolicy = s.power_policy;
   const [label, cls, hint] = PHASES[s.phase] || ["未知", "", ""];
   $("#pill").textContent = label; $("#pill").className = "pill " + cls;
   $("#mLabel").textContent = label; $("#mDot").className = "dot " + cls;
-  $("#mDetail").textContent = s.detail || hint;
+  $("#mDetail").textContent = window.MossRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || hint;
   $("#mKaggle").textContent = s.kaggle || "—";
   $("#mKaggle").title = M.runtimeProvider === 'colab' ? 'Colab 运行时状态' : 'Kaggle kernel 状态';
   M.elapsedBase = s.phase === "off" ? 0 : (s.elapsed || 0); M.elapsedAt = Date.now(); tickElapsed();
@@ -812,10 +814,10 @@ async function refreshStatus(){
     st[i].className = p === "error" ? (i === 0 ? "fail" : "") : idx === undefined ? "" : i < idx ? "done" : i === idx ? "act" : "";
   }
   const err = $("#mErr");
-  if (s.last_error && p !== "ready"){ err.hidden = false; err.textContent = "最近错误：" + s.last_error; } else err.hidden = true;
-  const cancelLink = $("#mCancelLink"); cancelLink.hidden = !(s.stop_requested && p !== "off");
-  if (s.kaggle_url?.startsWith("https://www.kaggle.com/code/")) cancelLink.href = s.kaggle_url;
-  $("#mHint").textContent = p === "stopping" ? "停止请求已保存。只有 Kaggle 返回结束状态才确认停止；旧 notebook 需到平台点 Cancel Run。"
+  if (runtimeView.error && p !== "ready"){ err.hidden = false; err.textContent = "最近错误：" + runtimeView.error; } else err.hidden = true;
+  const cancelLink = $("#mCancelLink"); cancelLink.hidden = !runtimeView.showStopLink;
+  cancelLink.href = runtimeView.stopLink; cancelLink.textContent = runtimeView.stopLabel;
+  $("#mHint").textContent = p === "stopping" ? runtimeView.stopHint
     : p === "ready" ? "引擎在线，空闲关机策略在下方设置；首次出图仍需要读取模型到内存。"
     : p === "off" || p === "error" ? "开机需要等待 GPU、准备模型并启动环境，耗时以实际记录为准。" : hint;
   if (M.runtimeProvider === 'colab' && !M.runtimeManaged) $("#mHint").textContent = '此会话在 Colab 中运行。请回到 Colab 断开并删除运行时以释放 GPU；作品请先下载保存。';
@@ -832,7 +834,7 @@ async function power(action){
   if (M.powerBusy) return;
   if (action === "off"){
     const queued = M.kaggle === "QUEUED" || M.phase === "booting";
-    const ok = await confirmDlg({ title:queued ? "取消开机 / 排队？" : "确认关机？", text: (queued ? "保存停机请求，阻止新版实例继续运行；队列是否撤销以 Kaggle 确认为准。" : "关机后会释放 GPU，当前生成任务会中断。") + "已保存的工作流和预设会保留；图片原始链接可能失效，建议先下载作品。", ok:queued ? "请求停止" : "关机", danger:true });
+    const ok = await confirmDlg({ title:queued ? "取消开机 / 排队？" : "确认关机？", text: (queued ? window.MossRuntimeStatus.presentation({runtime_provider:M.runtimeProvider}).queueStopHint : "关机后会释放 GPU，当前生成任务会中断。") + "已保存的工作流和预设会保留；图片原始链接可能失效，建议先下载作品。", ok:queued ? "请求停止" : "关机", danger:true });
     if (!ok) return;
   }
   M.powerBusy = true; updateButtons();
@@ -1309,7 +1311,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) refr
 })();
 
 /* ---------------- 工作流 ---------------- */
-const WF = {active:null, names:[], chosen:null, parsed:null, busy:false, avail:false, online:false, report:null, reportName:null};
+const WF = {active:null, names:[], chosen:null, parsed:null, busy:false, avail:false, online:false, report:null, reportName:null,
+  offlineSelection:(() => {try{return JSON.parse(document.getElementById('moss-edge-config')?.textContent || '{}').deployment === 'cloudflare';}catch{return false;}})()};
 const PLACEHOLDERS = ["%prompt%","%negative%","%width%","%height%","%seed%","%steps%","%cfg%","%lora_strength%"];
 function vres(el, kind, html){
   if (!kind){ el.hidden = true; return; }
@@ -1317,13 +1320,15 @@ function vres(el, kind, html){
   el.innerHTML = ic({ok:"check",warn:"alert",bad:"alert",info:"info"}[kind]) + `<span>${html}</span>`;
 }
 function wfButtons(){
+  const canSelect = WF.online || WF.offlineSelection;
   $("#wfUp").disabled = WF.busy || !WF.parsed || !WF.avail;
   $("#wfCheck").disabled = WF.busy || !WF.avail || !WF.active;
   $("#wfOff").disabled = WF.busy || !WF.avail || !WF.active;
-  $("#wfEnable").disabled = WF.busy || !WF.online || !WF.reportName;
+  $("#wfEnable").disabled = WF.busy || !WF.avail || !canSelect || !WF.reportName;
+  $("#wfEnable").textContent = !WF.online && WF.offlineSelection ? "保存选择（开机后验证）" : "检查并启用";
   $("#wfMap").disabled = WF.busy || !WF.reportName || WF.reportName === WF.active;
   $("#wfSources").disabled = WF.busy || !WF.reportName;
-  $("#wfList").querySelectorAll("button").forEach(b => b.disabled = WF.busy || (b.hasAttribute("data-use") && !WF.online));
+  $("#wfList").querySelectorAll("button").forEach(b => b.disabled = WF.busy || (b.hasAttribute("data-use") && !canSelect));
 }
 function wfRenderState(msg){
   const tag = $("#wfActive");
@@ -1334,7 +1339,7 @@ function wfRenderState(msg){
   $("#wfList").innerHTML = WF.names.map(n => `<div class="wf-item ${n === WF.active ? "on" : ""}">
     <span class="nm" title="${esc(n)}">${esc(n)}</span>
     <button class="btn btn-sm" type="button" data-check="${esc(n)}">依赖</button>
-    ${n === WF.active ? '<span class="tag on">使用中</span>' : `<button class="btn btn-sm" type="button" data-use="${esc(n)}">启用</button>`}
+    ${n === WF.active ? '<span class="tag on">已选择</span>' : `<button class="btn btn-sm" type="button" data-use="${esc(n)}">${!WF.online && WF.offlineSelection ? "选择待开机" : "启用"}</button>`}
     <button class="btn btn-ghost btn-sm" type="button" data-export="${esc(n)}">导出</button>
     <button class="btn btn-ghost btn-sm btn-icon" type="button" data-del="${esc(n)}" aria-label="删除 ${esc(n)}">${ic("trash")}</button>
     </div>`).join("");
@@ -1361,7 +1366,7 @@ function wfLink(url, label){
 }
 function wfReport(name, report){
   WF.reportName = name; WF.report = report;
-  const summary = report.ok ? "依赖齐全，可以启用" : report.verified ? "依赖未就绪，请按下方说明处理" : "已保存；机器未运行或检查失败，模型状态尚未确认";
+  const summary = report.ok ? "依赖齐全，可以启用" : report.verified ? "依赖未就绪，请按下方说明处理" : WF.offlineSelection && !WF.online ? "已保存；可保存下次开机的选择，GPU 开机后验证依赖与实际工作流" : "已保存；机器未运行或检查失败，模型状态尚未确认";
   const notes = [...(report.invalid_inputs || []), ...(report.warnings || [])];
   if (report.check_error) notes.unshift(report.check_error);
   vres($("#wfCheckOut"), report.ok ? "ok" : "warn", `<b>${esc(name)}</b> · ${summary}` + (notes.length ? "<br>" + notes.map(esc).join("<br>") : ""));
@@ -1399,7 +1404,7 @@ async function wfCheckName(name){
 async function wfUseName(name){
   const r = await postJson("api/workflows/use", {name});
   if (r.j.report) wfReport(name, r.j.report);
-  toast(errText(r.j.error) || (r.j.runtime_verified === false ? "已保存选择，GPU 开机后检查生效：" + name : "已启用 " + name),{bad:!!r.j.error});
+  toast(errText(r.j.error) || (r.j.runtime_verified === false ? "已保存选择，GPU 开机后验证并应用：" + name : "GPU 已确认启用：" + name),{bad:!!r.j.error});
 }
 $("#wfList").addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -1412,7 +1417,7 @@ $("#wfList").addEventListener("click", async e => {
     const a = document.createElement("a"); a.href=u; a.download=b.dataset.export+".json"; a.click(); setTimeout(() => URL.revokeObjectURL(u),1000);
   });
   if (b.dataset.del){
-    if (!(await confirmDlg({title:"删除工作流？",text:`「${b.dataset.del}」会从 VPS 工作流库删除。`,ok:"删除",danger:true}))) return;
+    if (!(await confirmDlg({title:"删除工作流？",text:`「${b.dataset.del}」会从当前部署的工作流库删除。`,ok:"删除",danger:true}))) return;
     wfAction(async () => {
       const r = await api("api/workflows/"+encodeURIComponent(b.dataset.del),{method:"DELETE"});
       toast(errText(r.j.error) || "已删除",{bad:!!r.j.error});
@@ -1448,7 +1453,7 @@ $("#wfUp").onclick=() => wfAction(async () => {
   vres($("#wfVres"),"info","正在保存并检查依赖…");
   const r=await postJson("api/workflows",{name:$("#wfSaveName").value,workflow:WF.parsed,overwrite:$("#wfOverwrite").checked});
   if (!r.ok || r.j.error){vres($("#wfVres"),"bad",esc(errText(r.j.error) || "保存失败"));return;}
-  vres($("#wfVres"),"ok",`已保存「${esc(r.j.name)}」到 VPS · 检查通过后点「检查并启用」`);
+  vres($("#wfVres"),"ok",`已保存「${esc(r.j.name)}」到当前部署 · ${WF.offlineSelection && !WF.online ? "点「保存选择（开机后验证）」用于下次开机" : "GPU 就绪后点「检查并启用」"}`);
   wfReport(r.j.name,r.j.report);
   WF.parsed=null;WF.chosen=null;$("#wfFile").value="";
 });
@@ -1497,7 +1502,6 @@ setTimeout(wfRefresh, 800);
 <script src="prompt-library.js?v=3.0.0"></script>
 <script src="artist_library.js?v=3.0.0"></script>
 <script src="workflow_install.js?v=3.0.0"></script>
-<script src="power_controls.js?v=3.0.0"></script>
 <script src="runtime_switch.js?v=3.0.0"></script>
 </body>
 </html>

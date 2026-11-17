@@ -7,10 +7,10 @@
 ## 页面操作
 
 1. 在 ComfyUI 设置中开启开发者选项，使用 **Export (API)** / **Save (API Format)** 导出 JSON。普通界面 JSON 里的 `nodes`、`links` 和自定义节点的 widget 参数无法可靠通用转换，上传时会给出重新导出的说明。
-2. 打开首页「工作流」，选择或拖入 JSON，填写保存名称，点击「保存并检查依赖」。机器关机时也能保存；此时模型显示「尚未确认」。独立 Cloudflare 可以再点「检查并启用」保存下次开机的选择，页面显示「待恢复」；GPU 就绪并检查通过后才确认生效。
+2. 打开首页「工作流」，选择或拖入 JSON，填写保存名称，点击「保存并检查依赖」。机器关机时也能保存；此时模型显示「尚未确认」。独立 Cloudflare 可以再点「保存选择（开机后验证）」保存下次开机的选择，页面显示「待恢复」；GPU 就绪并检查通过后才确认生效。服务器部署可以离线保存和检查，首次选择流程需先开机，再点「检查并启用」。
 3. 检查依赖列表。每个模型显示文件名、所在节点、模型目录和当前状态；缺失插件显示节点类型、作者仓库或 GitHub 搜索入口。
 4. 缺模型或节点时点击「自动补齐依赖」。项目已配置 MOSS 基础组件、六个常用 LoRA、Anime LoRA 和 RealESRGAN 来源，并识别 `easy cleanGpuUsed` 对应的 ComfyUI-Easy-Use 节点仓库。启用或恢复已选工作流时，也会尝试自动补齐有明确来源的依赖。
-5. 其他文件请在依赖卡片填写 **模型文件直链** 或 **HTTPS GitHub 节点仓库链接**。私有或需授权文件可在「下载访问权限」填写 Hugging Face、Civitai 或 GitHub 令牌。服务器把令牌保存到权限为 600 的私有配置，独立 Cloudflare 部署加密保存到 KV；都不包含在工作流导出中。下载在当前 Kaggle/Colab GPU 中进行，支持模型续传和复用已存在文件；安装节点依赖后会等当前生图完成，在确认队列空闲时重启 ComfyUI。页面显示下载字节数、安装结果及重新检查报告；需要令牌、链接失效或缺少来源时提示用户。
+5. 其他文件请在依赖卡片填写 **模型文件直链** 或 **HTTPS GitHub 节点仓库链接**，点击「保存下载来源」。私有或需授权文件可在「下载访问权限」填写 Hugging Face、Civitai 或 GitHub 令牌。服务器在在线点击「自动补齐依赖」时把令牌保存到权限为 600 的私有配置；独立 Cloudflare 可离线点击「保存下载访问权限」，或直接保存流程选择，将令牌加密保存到 KV。都不包含在工作流导出中。下载在当前 Kaggle/Colab GPU 中进行，支持模型续传和复用已存在文件；安装节点依赖后会等当前生图完成，在确认队列空闲时重启 ComfyUI。页面显示下载字节数、安装结果及重新检查报告；需要令牌、链接失效或缺少来源时提示用户。
 6. 如果实例里已有唯一同名文件，自动补齐会在工作流要求的目录建立符号链接复用，包含 Kaggle 只读 dataset 中的模型，无需重新下载。多个同名候选需要用户选择名称并点击「保存模型名称映射」。映射只修改选中节点的模型输入。
 7. 在线时点击「检查并启用」会重新校验；缺依赖、缺必需参数或非法下拉选项会阻止切换。独立 Cloudflare 的工作流依赖模式需要先保存并离线选择流程，再开机自动下载；离线选择不等于 GPU 已确认生效。检查其他工作流不会改变当前使用的流程。
 
@@ -102,7 +102,7 @@ Colab managed 模式由服务器或独立 Worker 保存电源意图与工作流�
 | GET | `/api/workflows` | 列表、选中状态、在线状态、恢复错误 |
 | POST | `/api/workflows` | `{name, workflow, sources?, overwrite?}`，保存但不启用 |
 | POST | `/api/workflows/check` | `{name}` 或 `{workflow, sources?}`，不改变当前工作流 |
-| POST | `/api/workflows/use` | `{name}`，检查通过后启用 |
+| POST | `/api/workflows/use` | `{name}`，在线检查通过后启用；独立 Cloudflare 离线时仅保存下次开机的选择，返回 `runtime_verified:false` |
 | POST | `/api/workflows/off` | `{}`，切回内置并保存选择 |
 | POST | `/api/workflows/map` | `{name, mappings:[{node_id,input,filename}]}`，修改指定模型输入 |
 | POST | `/api/workflows/sources` | `{name, sources:{models:{},nodes:{}}}`，更新来源 |
