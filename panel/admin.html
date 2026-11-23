@@ -223,7 +223,7 @@ async function readStatus() {
     currentRuntimeProvider = runtimeView.provider;
     const p = PHASES[s.phase] || ["未知", "pill"];
     const pill = $("#pill");
-    pill.textContent = p[0];
+    pill.textContent = runtimeView.queued ? runtimeView.phaseLabel : p[0];
     pill.className = p[1];
     $("#stPhase").textContent = s.phase || "—";
     $("#stKernel").textContent = s.kernel || s.kaggle || "—";
@@ -239,7 +239,7 @@ async function readStatus() {
     $("#btnOff").disabled = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
     $("#btnForceOn").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
     $("#btnForceOff").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
-    $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : s.kaggle === "QUEUED" || s.phase === "booting" ? "取消排队" : "关机";
+    $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : (runtimeView.queued && s.phase !== "ready") || s.phase === "booting" ? "取消排队" : "关机";
   } catch (e) {
     if (String(e.message) === "unauthorized") return;
     const pill = $("#pill");

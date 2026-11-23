@@ -774,7 +774,7 @@ const PHASES = {
   stopping:  ["关机中", "busy", "正在通知机器释放 GPU"],
   error:     ["出错",   "err",  "看下面的提示"]
 };
-const M = { phase:null, url:null, online:false, powerBusy:false, elapsedBase:0, elapsedAt:0, kaggle:null };
+const M = { phase:null, url:null, online:false, powerBusy:false, elapsedBase:0, elapsedAt:0, kaggle:null, queued:false };
 const fmtDur = s => { s = Math.max(0, Math.round(s)); const m = Math.floor(s/60); return m ? `${m}:${String(s%60).padStart(2,"0")}` : `${s}s`; };
 
 let statusRequest = null;
@@ -797,10 +797,12 @@ async function refreshStatus(){
   M.online = true; M.phase = s.phase; M.url = s.url || null; M.kaggle = s.kaggle;
   const runtimeView = window.MossRuntimeStatus.presentation(s);
   M.runtimeProvider = runtimeView.provider;
+  M.queued = runtimeView.queued;
   M.runtimeManaged = s.runtime_managed;
   M.policy = s.power_policy || window.MossPowerPolicy;
   if (s.power_policy) window.MossPowerPolicy = s.power_policy;
-  const [label, cls, hint] = PHASES[s.phase] || ["未知", "", ""];
+  const [phaseName, cls, hint] = PHASES[s.phase] || ["未知", "", ""];
+  const label = runtimeView.queued ? runtimeView.phaseLabel : phaseName;
   $("#pill").textContent = label; $("#pill").className = "pill " + cls;
   $("#mLabel").textContent = label; $("#mDot").className = "dot " + cls;
   $("#mDetail").textContent = window.MossRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || hint;
@@ -833,7 +835,7 @@ setInterval(tickElapsed, 1000);
 async function power(action){
   if (M.powerBusy) return;
   if (action === "off"){
-    const queued = M.kaggle === "QUEUED" || M.phase === "booting";
+    const queued = (M.queued && M.phase !== "ready") || M.phase === "booting";
     const ok = await confirmDlg({ title:queued ? "取消开机 / 排队？" : "确认关机？", text: (queued ? window.MossRuntimeStatus.presentation({runtime_provider:M.runtimeProvider}).queueStopHint : "关机后会释放 GPU，当前生成任务会中断。") + "已保存的工作流和预设会保留；图片原始链接可能失效，建议先下载作品。", ok:queued ? "请求停止" : "关机", danger:true });
     if (!ok) return;
   }
@@ -1151,7 +1153,7 @@ function updateButtons(){
   const p = M.phase, run = G.mode === "running";
   $("#btnOn").disabled  = (M.runtimeProvider === 'colab' && !M.runtimeManaged) || !M.online || M.powerBusy || run || (p !== "off" && p !== "error");
   $("#btnOff").disabled = (M.runtimeProvider === 'colab' && !M.runtimeManaged) || !M.online || M.powerBusy || p === "off";
-  $("#btnOff").innerHTML = `${ic("power")}${p === "stopping" ? "重试停止" : M.kaggle === "QUEUED" || p === "booting" ? "取消排队" : "关机"}`;
+  $("#btnOff").innerHTML = `${ic("power")}${p === "stopping" ? "重试停止" : (M.queued && p !== "ready") || p === "booting" ? "取消排队" : "关机"}`;
   const ready = M.online && p === "ready";
   const auto = M.online && (window.MossPowerPolicy || M.policy)?.auto_start && ['off','error','booting','deploying'].includes(p);
   const bg = $("#btnGen"), bc = $("#btnCancel"), stat = $("#gbStat");

@@ -44,14 +44,42 @@
     }
     return provider === 'colab' ? 'https://colab.research.google.com/' : 'https://www.kaggle.com/code/';
   }
+  // Kaggle 排队不是独立 phase：面板保持 booting（或旧实例仍可用时 ready），
+  // Cloudflare 独立版保持 deploying；两端都通过 kaggle=QUEUED 表示排队。
+  function isQueued(state = {}, config = edgeConfig()) {
+    return providerOf(state, config) === 'kaggle' && state.kaggle === 'QUEUED' &&
+      ['booting', 'deploying', 'ready'].includes(state.phase);
+  }
+  const PHASE_LABELS = {checking:'检查状态中', off:'已关机', booting:'开机中', deploying:'部署中', ready:'就绪',
+    stopping:'等待平台确认停止', error:'引擎异常'};
+  function phaseLabel(state = {}, config = edgeConfig()) {
+    if (isQueued(state, config)) return state.phase === 'ready' ? '就绪 · 新实例排队中' : '排队中';
+    return PHASE_LABELS[state.phase] || '等待引擎状态';
+  }
+  function powerBadge(data = {}, config = edgeConfig()) {
+    const settings = data.settings || {}, info = data.activity, phase = data.phase;
+    // 停止 / 已关机优先，过期的任务数不能盖住它们
+    if (phase === 'off' || phase === 'stopping') return PHASE_LABELS[phase];
+    const tasks = info?.pending > 0 ? `${info.pending} 项任务` : '';
+    if (phase === 'ready') {
+      const queued = isQueued(data, config) ? ' · 新实例排队中' : '';
+      if (tasks) return `${tasks} · 暂停空闲计时${queued}`;
+      if (info?.ready) return (settings.idle_minutes ? `空闲关机剩余 ${Math.max(0, Math.ceil((settings.idle_minutes * 60 - info.idle_seconds) / 60))} 分钟` : '空闲关机已关闭') + queued;
+      return phaseLabel(data, config);
+    }
+    const label = phaseLabel(data, config);
+    return tasks ? `${label} · ${tasks}` : label;
+  }
   function presentation(state = {}, config = edgeConfig()) {
-    const provider = providerOf(state, config), colab = provider === 'colab';
-    return { provider, label: colab ? 'Colab' : 'Kaggle', error: errorMessage(state.last_error),
+    const provider = providerOf(state, config), colab = provider === 'colab', queued = isQueued(state, config);
+    return { provider, label: colab ? 'Colab' : 'Kaggle', error: errorMessage(state.last_error), queued,
+      phaseLabel: phaseLabel(state, config),
       stopLink: platformLink(state, provider), showStopLink: state.phase !== 'off' && (state.stop_requested || state.phase === 'stopping'),
       stopLabel: colab ? '到 Colab 确认运行时 ↗' : '到 Kaggle 确认 / Cancel Run ↗',
       stopHint: colab ? '停止请求已保存。只有 Google 确认当前 Colab 运行时已释放，才显示已关机；可到 Colab 核实运行时。'
         : '停止请求已保存。只有 Kaggle 返回结束状态才确认停止；旧 notebook 需到平台点 Cancel Run。',
       phaseHint: state.phase === 'checking' ? `正在获取 ${colab ? 'Colab' : 'Kaggle'} 的实际状态`
+        : queued ? (state.phase === 'ready' ? '新实例在 Kaggle 排队，当前实例仍可出图' : 'Kaggle 队列中，等待分配 GPU')
         : state.phase === 'booting' ? (colab ? '正在申请 Colab GPU 并准备运行环境' : '正在提交 Kaggle 任务') : '',
       queueStopHint: colab ? '保存停止请求，取消本部署的 Colab 申请；以 Google 确认运行时已释放为准。'
         : '保存停机请求，阻止新版实例继续运行；队列是否撤销以 Kaggle 确认为准。',
@@ -61,7 +89,7 @@
         : '总时长保护到点会停止本部署的任务；以 Kaggle 结束状态确认 GPU 停止。'
     };
   }
-  return {providerOf, errorMessage, presentation};
+  return {providerOf, errorMessage, presentation, isQueued, phaseLabel, powerBadge};
 });
 
 (() => {
@@ -102,11 +130,7 @@
       q('#powerStartup').value = settings.startup_minutes;
       q('#powerMax').value = settings.max_runtime_minutes;
     }
-    const info = data.activity;
-    let label = data.phase === 'off' ? '已关机' : data.phase === 'stopping' ? '等待平台确认停止' : '等待引擎状态';
-    if (info?.pending > 0) label = `${info.pending} 项任务 · 暂停空闲计时`;
-    else if (info?.ready) label = settings.idle_minutes ? `空闲关机剩余 ${Math.max(0, Math.ceil((settings.idle_minutes * 60 - info.idle_seconds) / 60))} 分钟` : '空闲关机已关闭';
-    q('#powerPolicyBadge').textContent = label;
+    q('#powerPolicyBadge').textContent = window.MossRuntimeStatus.powerBadge(data);
     const m = data.startup || {};
     q('#powerStartupMetrics').textContent = Number.isFinite(m.mount_link_seconds) ? `本次挂载链接 ${m.mount_link_seconds.toFixed(2)} 秒${Number.isFinite(m.sample_read_mib_s) ? ` · 实读 ${m.sample_read_mib_s.toFixed(1)} MiB/s（${m.sample_read_mib} MiB 样本）` : ''}${Number.isFinite(m.service_ready_seconds) ? ` · 服务启动 ${m.service_ready_seconds.toFixed(1)} 秒（不含平台排队、首图加载）` : ''}` : '';
   };

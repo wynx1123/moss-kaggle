@@ -258,8 +258,12 @@ app = FastAPI(title="MOSS control panel")
 
 # ---------------------------------------------------------------- logging helpers
 
-def _set(**kw):
+def _set(_unless_stopping=False, **kw):
+    """Update STATE. Poller inferences pass _unless_stopping=True: a saved stop
+    request must win and is checked under the same lock as request_stop/off."""
     with LOCK:
+        if _unless_stopping and (PUSH_CANCEL.is_set() or STATE["phase"] == "stopping"):
+            return False
         old_phase = STATE["phase"]
         changed_phase = bool(kw.get("phase")) and kw["phase"] != old_phase
         STATE.update(kw)
@@ -268,6 +272,7 @@ def _set(**kw):
         detail = kw.get("detail")
     if changed_phase:
         log.info("状态 %s → %s%s", old_phase, kw["phase"], ("：" + detail) if detail else "")
+    return True
 
 
 def _note_health(ok: bool, url: str, detail: str = ""):
@@ -779,6 +784,20 @@ def poll_colab():
     if COLAB_CONTROL: lifecycle_tick()
 
 
+# 过渡阶段每次 poller 循环（约 5 秒）都查 Kaggle，稳定阶段 20 秒一次。
+KAGGLE_FAST_PHASES = {'checking', 'booting', 'deploying', 'stopping'}
+KAGGLE_FAST_STATUSES = {'QUEUED', 'CANCEL_REQUESTED', 'CANCEL_ACKNOWLEDGED', 'UNKNOWN'}
+
+
+def _kaggle_poll_interval() -> int:
+    with LOCK:
+        phase, status, pushing = STATE['phase'], str(STATE['kaggle']), PUSH_RUNNING
+    if (pushing or PUSH_CANCEL.is_set() or phase in KAGGLE_FAST_PHASES or status in KAGGLE_FAST_STATUSES
+            or status.startswith('ERR:') or POWER.snapshot().get('awaiting_run')):
+        return 5
+    return 20
+
+
 def poller():
     last_kaggle = 0.0
     last_ntfy = 0.0
@@ -791,14 +810,19 @@ def poller():
             now = time.time()
             if CFG.get("force_url") and health(CFG["force_url"]) is not None:
                 _set(url=CFG["force_url"])
-            if now - last_kaggle > (5 if PUSH_CANCEL.is_set() else 20) or STATE["kaggle"] in ("UNKNOWN", "ERR"):
+            if now - last_kaggle >= _kaggle_poll_interval():
                 last_kaggle = now
+                with LOCK:
+                    epoch = STATE.get('kaggle_epoch', 0)
                 st = kaggle_status()
-                if st != STATE["kaggle"]:
-                    _set(kaggle=st)
+                with LOCK:
+                    # A status fetched while a new version was being pushed may
+                    # describe the old run; _do_push bumps the epoch to drop it.
+                    if STATE.get('kaggle_epoch', 0) == epoch:
+                        STATE['kaggle'] = st
 
             # 隧道地址随时可能变（重启就是新域名）：从最新往旧找，选第一个还活着的
-            if now - last_ntfy > 60 and not CFG.get("force_url"):
+            if now - last_ntfy > 60 and not CFG.get("force_url") and not PUSH_RUNNING:
                 last_ntfy = now
                 cands = ntfy_urls()
                 if cands:
@@ -811,10 +835,12 @@ def poller():
                     if chosen and chosen != STATE["url"]:
                         _set(url=chosen)
                         if STATE["phase"] in ("booting", "deploying"):
-                            _set(phase="ready", detail="已连上可用实例")
+                            _set(_unless_stopping=True, phase="ready", detail="已连上可用实例")
 
-            k = STATE["kaggle"]
-            if k in {'RUNNING', 'QUEUED'} and POWER.snapshot().get('awaiting_run'):
+            with LOCK:
+                k, pushing = STATE["kaggle"], PUSH_RUNNING
+            # 推送新版本期间旧实例的 RUNNING/QUEUED 不能当作新运行已被 Kaggle 接收
+            if k in {'RUNNING', 'QUEUED'} and not pushing and POWER.snapshot().get('awaiting_run'):
                 POWER.update(awaiting_run=False)
             if k == "RUNNING":
                 if STATE.get("push_at"):
@@ -828,14 +854,16 @@ def poller():
                     _set(phase="stopping", detail="已请求关机，等待实例退出")
                     if h is not None:
                         _shutdown_sync(url)
+                elif pushing:
+                    pass  # 正在推送新版本：旧实例的 RUNNING 不代表新实例在部署
                 elif is_ready(h):
                     ready_instance = h.get("instance")
                     with LOCK:
                         STATE['startup'] = h.get('startup', {})
-                    _set(phase="ready", steps=h.get("steps", STATE["steps"]),
+                    _set(_unless_stopping=True, phase="ready", steps=h.get("steps", STATE["steps"]),
                          detail="机器就绪，可以出图")
-                elif STATE["phase"] != "stopping":
-                    _set(phase="deploying", detail="机器在跑，正在下载权重 / 起服务")
+                else:
+                    _set(_unless_stopping=True, phase="deploying", detail="机器在跑，正在下载权重 / 起服务")
             elif k in ("QUEUED",):
                 old_ok = health(STATE["url"]) if STATE["url"] else None
                 if STATE["url"]:
@@ -843,16 +871,20 @@ def poller():
                                  "旧实例仍可服务" if old_ok else "旧实例不可用")
                 if PUSH_CANCEL.is_set() or STATE["phase"] == "stopping":
                     _set(phase="stopping", detail="停止请求已保存；Kaggle 队列尚未确认撤销。新版实例启动时会立即退出；可到 Kaggle 点 Cancel Run")
+                    # 只有请求停止时才关旧实例；单纯排队不影响正在服务的实例
                     if old_ok is not None:
                         _shutdown_sync(STATE["url"])
+                elif pushing:
+                    pass
                 elif is_ready(old_ok):
+                    # phase 保持 ready（旧实例仍可出图），排队由 kaggle=QUEUED 表示，前端显示「新实例排队中」
                     ready_instance = old_ok.get("instance")
-                    _set(phase="ready", steps=old_ok.get("steps", STATE["steps"]),
-                         detail="新实例在排队，当前用的是上一个还活着的实例")
+                    _set(_unless_stopping=True, phase="ready", steps=old_ok.get("steps", STATE["steps"]),
+                         detail="新实例在 Kaggle 排队；当前仍由上一个可用实例出图")
                 else:
                     limit = STATE.get('quota', {}).get('session_limit_seconds')
                     suffix = f"（本次最多 {int(limit) // 60} 分钟）" if limit else ''
-                    _set(phase="booting", detail="Kaggle 队列中，等待分配 GPU" + suffix)
+                    _set(_unless_stopping=True, phase="booting", detail="Kaggle 队列中，等待分配 GPU" + suffix)
             elif k == 'CANCEL_ACKNOWLEDGED':
                 policy = POWER.snapshot()
                 confirmed = STATE['phase'] == 'off' and policy['desired'] == 'off' and policy.get('confirmed_at')
@@ -862,7 +894,7 @@ def poller():
                 with LOCK:
                     current = POWER.snapshot()
                     old_phase = STATE['phase']
-                    if PUSH_RUNNING or current['desired'] == 'on':
+                    if (PUSH_RUNNING or current['desired'] == 'on') and not PUSH_CANCEL.is_set():
                         STATE.update(phase='booting', detail='已提交新开机，等待 Kaggle 刷新运行状态')
                     elif STATE['phase'] == 'off' and current.get('confirmed_at'):
                         pass
@@ -885,7 +917,7 @@ def poller():
                     _set(phase="off", url=None, detail=f"Kaggle 已确认停止（{k}）")
                 elif just_pushed:
                     # 刚 push 完，旧版本状态还没刷新，先当启动中
-                    _set(phase="booting", detail="已提交，等待 Kaggle 分配 GPU")
+                    _set(_unless_stopping=True, phase="booting", detail="已提交，等待 Kaggle 分配 GPU")
                 else:
                     _set(phase="off", detail=f"机器已停止（{k}）")
                 if STATE['phase'] == 'off' and POWER.snapshot()['desired'] != 'off':
@@ -973,6 +1005,7 @@ def power_settings():
     with LOCK:
         info = STATE.get('activity')
         phase = STATE['phase']
+        kaggle = STATE.get('kaggle')
         url = STATE.get('url')
     if not info or info.get('instance_url') != url or time.time() - info.get('checked_at', 0) > 15:
         info = None
@@ -980,7 +1013,7 @@ def power_settings():
             'runtime_provider': CFG.get('runtime_provider', 'kaggle'),
             'runtime_managed': bool(COLAB_CONTROL) if CFG.get('runtime_provider') == 'colab' else True,
             'runtime_url': CFG.get('runtime_url', ''),
-            'activity': info, 'phase': phase, 'stop_reason': state.get('stop_reason'),
+            'activity': info, 'phase': phase, 'kaggle': kaggle, 'stop_reason': state.get('stop_reason'),
             'confirmed_at': state.get('confirmed_at'), 'startup': STATE.get('startup', {})}
 
 
@@ -1250,6 +1283,10 @@ def _do_push(old: str | None = None):
             cancelled = PUSH_CANCEL.is_set()
             if not ok:
                 POWER.update(desired='off', awaiting_run=False)
+            else:
+                # 推送前取到的 Kaggle 状态属于旧版本，作废后立即重新查询
+                STATE['kaggle'] = 'UNKNOWN'
+                STATE['kaggle_epoch'] = STATE.get('kaggle_epoch', 0) + 1
             STATE.update(phase="stopping" if cancelled else ("booting" if ok else "error"),
                          detail="停止请求已保存，等待 Kaggle 确认；新版实例启动时立即退出" if cancelled else
                          ("已提交，等待 Kaggle 分配 GPU" if ok else "push 失败"),
