@@ -79,3 +79,21 @@ test('final result and server errors settle even when stream cancellation never 
     }finally{clearTimeout(deadline);}
   }
 });
+
+test('disconnect after the gateway accepted a job reports its job id for recovery, never resubmits',async()=>{
+  // EOF mid-stream
+  let posts=0;
+  global.fetch=async()=>{posts++;return stream(event('progress',1,{phase:'采样中',current:3,total:8},'job-1'));};
+  await assert.rejects(generate({prompt:'x'},{}),error=>error.jobId==='job-1'&&error.disconnected===true&&/请勿重复提交/.test(error.message));
+  // network error while reading
+  global.fetch=async()=>{posts++;let sent=false;return {status:200,ok:true,headers:new Headers({'content-type':'text/event-stream'}),
+    body:{getReader:()=>({read:async()=>{ if(sent) throw new TypeError('network lost'); sent=true; return {done:false,value:new TextEncoder().encode(event('progress',1,{},'job-2'))}; },
+      cancel:()=>Promise.resolve(),releaseLock:()=>{}})}};};
+  await assert.rejects(generate({prompt:'x'},{}),error=>error.jobId==='job-2'&&error.disconnected===true);
+  assert.equal(posts,2);
+  // engine errors and pre-acceptance failures carry no job id
+  global.fetch=async()=>stream(event('error',1,{message:'engine failed'},'job-3'));
+  await assert.rejects(generate({prompt:'x'},{}),error=>!error.jobId&&/engine failed/.test(error.message));
+  global.fetch=async()=>{throw new TypeError('network failed');};
+  await assert.rejects(generate({prompt:'x'},{}),error=>!error.jobId);
+});

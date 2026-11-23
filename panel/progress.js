@@ -32,7 +32,14 @@
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
     if(signal?.aborted) abort(); else signal?.addEventListener('abort',abort,{once:true});
-    let reader, timer, timedOut = false;
+    let reader, timer, timedOut = false, job = null;
+    const disconnected = () => {
+      // 已被网关接收的任务：断线后 GPU 仍会跑完。带上 job_id，调用方可到最近结果中取回，绝不重复提交。
+      const error = new Error(timedOut ? '35 秒未收到进度或心跳，连接可能中断；当前任务不会自动重复提交'
+        : '进度连接已断开，当前图片可能仍在生成；请勿重复提交当前任务');
+      error.jobId = job; error.disconnected = true;
+      return error;
+    };
     const touch = (notify=true) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; controller.abort(); },35000); if(notify) onHeartbeat?.(); };
     const options = {method:'POST',headers:{'content-type':'application/json','accept':'text/event-stream'},body:JSON.stringify(body),signal:controller.signal};
     try{
@@ -56,7 +63,7 @@
       }
       if(!response.headers.get('content-type')?.startsWith('text/event-stream') || !response.body) throw new Error('网关未提供流式进度响应，请更新网关；当前请求不会自动重复提交');
       touch();
-      let final = null, lastSeq = 0, job = null, failure = null;
+      let final = null, lastSeq = 0, failure = null;
       const parse = createParser((kind,packet) => {
         if(!packet || typeof packet !== 'object') throw new Error('进度事件格式错误');
         if(packet.job_id){ if(job && job !== packet.job_id) throw new Error('进度事件与当前任务不匹配'); job = packet.job_id; }
@@ -68,15 +75,18 @@
       reader = response.body.getReader();
       const decoder = new TextDecoder();
       while(!final && !failure){
-        const {value,done} = await reader.read();
+        let chunk;
+        try{ chunk = await reader.read(); }
+        catch(error){ if(signal?.aborted || !job) throw error; throw disconnected(); }
+        const {value,done} = chunk;
         if(done){ parse(decoder.decode()); break; }
         touch(); parse(decoder.decode(value,{stream:true}));
       }
       if(failure) throw new Error(failure);
-      if(!final) throw new Error('进度连接已断开，当前图片可能仍在生成；请勿重复提交当前任务');
+      if(!final) throw disconnected();
       return {ok:true,status:200,j:final};
     }catch(error){
-      if(timedOut) throw new Error('35 秒未收到进度或心跳，连接可能中断；当前任务不会自动重复提交');
+      if(timedOut && !error.disconnected) throw new Error('35 秒未收到进度或心跳，连接可能中断；当前任务不会自动重复提交');
       throw error;
     }finally{
       clearTimeout(timer); signal?.removeEventListener('abort',abort);

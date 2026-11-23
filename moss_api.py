@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import io
 import hmac
 import json
@@ -394,9 +395,16 @@ async def _cancel_comfy_prompt(pid):
     with ACTIVITY.lock:
         ACTIVITY.accepting = False
     ENGINE_JOB.update(phase='stop_unconfirmed', stopped_at=time.time())
+    write_stop_file()
+
+
+def write_stop_file() -> Path:
+    """写停止文件，让运行时守护进程退出。路径由启动方通过 MOSS_STOP_FILE 指定
+    （Cloudflare 版 Kaggle/Colab 是 <work>/STOP），未设置时沿用 Kaggle 批处理的默认值。"""
     stop = Path(os.environ.get('MOSS_STOP_FILE', '/kaggle/working/STOP'))
     stop.parent.mkdir(parents=True, exist_ok=True)
     stop.write_text(str(time.time()), encoding='utf-8')
+    return stop
 
 
 async def _wait_comfy(c, pid, timeout, monitor, progress):
@@ -706,6 +714,24 @@ async def images_generations(request: Request):
 
 BACKGROUND_GENERATIONS: set[asyncio.Task] = set()
 
+# 最近结束的实时进度任务（成功含图片文件名，失败含原因），有上限。浏览器断线后
+# GPU 仍会跑完当前图片：面板通过 /recent-results 取回结果写入图库，避免丢图。
+RECENT_RESULTS_LIMIT = 50
+RECENT_RESULTS: collections.deque = collections.deque(maxlen=RECENT_RESULTS_LIMIT)
+
+
+def remember_result(job_id: str, **values) -> None:
+    """每个任务只记录一次（第一次的结局为准）。只在事件循环线程调用。"""
+    if any(item['job_id'] == job_id for item in RECENT_RESULTS):
+        return
+    RECENT_RESULTS.append({'job_id': job_id, 'finished_at': time.time(), **values})
+
+
+@app.get('/recent-results')
+async def recent_results(request: Request):
+    check_auth(request)
+    return {'items': list(reversed(RECENT_RESULTS)), 'limit': RECENT_RESULTS_LIMIT}
+
 
 @app.post("/generate-stream")
 async def images_progress_stream(request: Request):
@@ -743,18 +769,26 @@ async def images_progress_stream(request: Request):
                 events.get_nowait()  # A slow reader sees fresh state, never an unbounded backlog.
             events.put_nowait((kind, item))
 
+        meta = {'prompt': body['prompt'].strip(), 'seed': str(seed), 'steps': steps, 'size': f'{width}x{height}',
+                'upscale': bool(body['upscale'])}
+        if body['negative_prompt'] is not None:
+            meta['neg'] = body['negative_prompt']
+
         async def work():
             try:
                 png = await generate(body['prompt'].strip(),
                     body['negative_prompt'] if body['negative_prompt'] is not None else DEFAULT_NEG,
                     width, height, steps, cfg, seed, body['lora_strength'], body['upscale'], explicit, progress=emit)
-                if connected:
-                    emit({'source': 'gateway', 'phase': 'publishing', 'current': None, 'total': None, 'percent': None})
-                    name = save_png(png)
-                    emit({'source': 'gateway', 'data': [{'url': image_url(request, name),
-                          'revised_prompt': body['prompt'].strip(), 'seed': str(seed)}]}, 'final')
+                # 不论浏览器是否仍连接都保存：GPU 已经跑完，断线不能丢图（emit 在断线后不再推送）。
+                emit({'source': 'gateway', 'phase': 'publishing', 'current': None, 'total': None, 'percent': None})
+                name = save_png(png)
+                remember_result(job_id, status='complete', name=name, **meta)
+                emit({'source': 'gateway', 'data': [{'url': image_url(request, name),
+                      'revised_prompt': body['prompt'].strip(), 'seed': str(seed)}]}, 'final')
             except Exception as exc:
-                emit({'source': 'gateway', 'message': str(exc)[:1000] or type(exc).__name__}, 'error')
+                message = str(exc)[:1000] or type(exc).__name__
+                remember_result(job_id, status='error', message=message)
+                emit({'source': 'gateway', 'message': message}, 'error')
 
         task = asyncio.create_task(work())
         BACKGROUND_GENERATIONS.add(task)
@@ -779,6 +813,7 @@ async def images_progress_stream(request: Request):
                 task.cancel()
                 with anyio.CancelScope(shield=True):
                     await asyncio.gather(task, return_exceptions=True)
+                remember_result(job_id, status='error', message='连接断开时任务尚未提交给引擎，已取消；可以重新生成')
 
     return StreamingResponse(stream(), media_type='text/event-stream',
         headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', 'X-Moss-Progress': '1'})
@@ -988,7 +1023,7 @@ async def idle_shutdown(request: Request):
         return JSONResponse({'stopping': False, 'comfy_jobs': queued, **ACTIVITY.snapshot()}, status_code=409)
     if not ACTIVITY.stop_if_idle(seconds):
         return JSONResponse({'stopping': False, **ACTIVITY.snapshot()}, status_code=409)
-    Path('/kaggle/working/STOP').write_text(str(time.time()), encoding='utf-8')
+    write_stop_file()
     return {'stopping': True, **ACTIVITY.snapshot()}
 
 
@@ -998,7 +1033,7 @@ async def shutdown(request: Request):
     check_auth(request)
     with ACTIVITY.lock:
         ACTIVITY.accepting = False
-    Path("/kaggle/working/STOP").write_text(str(time.time()), encoding="utf-8")
+    write_stop_file()
     return {"ok": True, "message": "shutdown requested"}
 
 

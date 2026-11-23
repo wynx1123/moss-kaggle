@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import hashlib
 import importlib
 import io
@@ -48,6 +49,8 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setenv("MOSS_IMAGE_CACHE", str(tmp_path / "images"))
     monkeypatch.setenv("MOSS_KERNEL", KERNEL)
     monkeypatch.setenv("MOSS_INSTANCE_ID", INSTANCE)
+    # Never touch the real /kaggle/working/STOP; the parent is created on demand.
+    monkeypatch.setenv("MOSS_STOP_FILE", str(tmp_path / "runtime" / "STOP"))
     gateway = importlib.import_module("moss_api")
     with patch("threading.Thread.start"):
         panel = importlib.import_module("panel.panel")
@@ -77,6 +80,11 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setattr(panel, "IMAGE_CACHE", ImageCache(tmp_path / "images"))
     monkeypatch.setitem(panel.CFG, "kernel", KERNEL)
     monkeypatch.setitem(panel.CFG, "force_url", "")
+    # The poller's background recent-results import starts real threads; tests
+    # that exercise it reset this marker themselves.
+    monkeypatch.setattr(panel, "RECENT_SYNC", {"at": 0.0, "running": True})
+    monkeypatch.setattr(panel, "RECENT_IMPORTED", collections.OrderedDict())
+    monkeypatch.setattr(gateway, "RECENT_RESULTS", collections.deque(maxlen=gateway.RECENT_RESULTS_LIMIT))
     monkeypatch.setattr(panel, "STATE", {"phase": "off", "kaggle": "RUNNING", "url": None,
         "detail": "", "since": 0, "push_at": 0, "last_error": "", "steps": 8})
     return gateway, panel

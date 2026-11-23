@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -21,6 +22,44 @@ PROCESSES = []
 
 class ModelDatasetAccessError(RuntimeError):
     pass
+
+
+def stop_processes(timeout=10):
+    """结束本次部署启动的服务（ComfyUI、网关、隧道）。
+
+    它们都用 start_new_session=True 启动，各自是独立进程组的组长；只结束组长会留下
+    它派生的子进程，所以按进程组发信号：先 SIGTERM 让服务自行收尾，超时后 SIGKILL。
+    只处理本进程登记在 PROCESSES 里、发信号时仍在运行的进程，不碰其他进程。
+    """
+    live = []
+    for process in list(PROCESSES):
+        if process.poll() is not None:
+            continue
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            live.append(process)
+        except OSError:
+            pass
+    deadline = time.monotonic() + timeout
+    for process in live:
+        try:
+            process.wait(max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    for process in live:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)   # 清掉组内残留的子进程
+        except OSError:
+            pass
+
+
+def exit_runtime(code=0, _exit=os._exit):
+    """守护线程决定退出时调用：先结束子服务再退出，避免网关 / ComfyUI / 隧道在
+    os._exit 之后继续占用 GPU 或对外暴露。"""
+    try:
+        stop_processes()
+    finally:
+        _exit(code)
 
 
 def request_json(url, body=None, headers=None, timeout=20):
@@ -128,11 +167,11 @@ def run():
                 policy = fetch_policy(CONFIG['control_url'], CONFIG['kernel'], CONFIG['gateway_key'])
                 last_control = time.monotonic()
                 if policy['desired'] == 'off':
-                    os._exit(0)
+                    exit_runtime(0)
             except Exception:
                 pass
             if time.monotonic() - last_control > 120 or time.monotonic() - started > CONFIG['policy']['startup_minutes'] * 60:
-                os._exit(0)
+                exit_runtime(0)
     threading.Thread(target=startup_guard, daemon=True).start()
     report('deploying', 'installing_environment')
     if CONFIG['provider'] == 'colab' and CONFIG.get('setup_mode') != 'workflow':
@@ -203,7 +242,8 @@ def run():
             time.sleep(5)
     # Lifecycle guard runs for the full session and never relies on an open browser.
     cancelled.set()
-    start_lifecycle_guard(CONFIG['control_url'], CONFIG['kernel'], CONFIG['gateway_key'], 'http://127.0.0.1:8000')
+    start_lifecycle_guard(CONFIG['control_url'], CONFIG['kernel'], CONFIG['gateway_key'], 'http://127.0.0.1:8000',
+                          exit_process=exit_runtime)
     binary = work / 'cloudflared'
     if not binary.exists():
         urllib.request.urlretrieve('https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64', binary)
@@ -242,6 +282,4 @@ if __name__ == '__main__':
             pass
         raise
     finally:
-        for process in PROCESSES:
-            if process.poll() is None:
-                process.terminate()
+        stop_processes()

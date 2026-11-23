@@ -381,9 +381,26 @@ export class RuntimeController {
           }
           const activity = await this.gateway(state, '/activity');
           await this.update({ activity: { ...activity, checked_at: this.now() / 1000 }, last_error: null });
+          if (activity.accepting === false) {
+            // 网关已关闭任务入口（空闲关机、手动关机或引擎无响应）：它不会再接任务，
+            // 保持 ready 只会让每次生成都被拒绝，同时继续占用 GPU。转入停止流程。
+            await this.update({ desired: 'off', phase: 'stopping', detail: 'GPU 网关已停止接收任务，正在确认 GPU 释放' });
+            return;
+          }
           const hasJobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].some(job => !['complete', 'error'].includes(job.phase));
           if (!hasJobs && state.policy.idle_minutes && activity.ready && !activity.pending && activity.idle_seconds >= state.policy.idle_minutes * 60) {
-            const stopped = await this.gateway(state, '/shutdown-if-idle', 'POST', { idle_seconds: state.policy.idle_minutes * 60 });
+            let stopped;
+            try { stopped = await this.gateway(state, '/shutdown-if-idle', 'POST', { idle_seconds: state.policy.idle_minutes * 60 }); }
+            catch (error) {
+              // 409 = 网关复核后仍有任务或未到空闲时间，属正常拒绝。其他失败时网关
+              // 可能已关闭任务入口却没写成停止文件；空闲时限已到，直接转入停止流程。
+              if (!(error instanceof RuntimeApiError) || error.status !== 409) {
+                await this.update({ desired: 'off', phase: 'stopping', detail: '空闲自动关机请求失败，正在停止并确认 GPU 释放',
+                  last_error: { type: error.name || 'Error', status: error.status || 0 } });
+                return;
+              }
+              stopped = { stopping: false };
+            }
             if (stopped.stopping) await this.update({ desired: 'off', phase: 'stopping', detail: '空闲自动关机，正在确认 GPU 释放' });
           } else await this.drainJobs(state);
         } else if (state.provider === 'colab') await this.bootColab(state);
