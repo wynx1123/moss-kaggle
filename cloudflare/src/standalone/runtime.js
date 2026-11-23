@@ -74,7 +74,7 @@ export async function handleRuntimeApi(context, path) {
         const state = await stub.publicSnapshot(provider);
         const settings = Object.fromEntries(['idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes'].map(key => [key, flat[key]]));
         return json({ ok: true, settings, runtime_provider: provider, runtime_managed: true, activity: flat.activity,
-          phase: state.phase, elapsed: state.elapsed, stop_requested: state.stop_requested, stop_reason: state.detail, confirmed_at: state.confirmed_at,
+          phase: state.phase, kaggle: state.kaggle, elapsed: state.elapsed, stop_requested: state.stop_requested, stop_reason: state.detail, confirmed_at: state.confirmed_at,
           startup: { elapsed: state.elapsed, limit_seconds: settings.startup_minutes * 60 } });
       }
     }

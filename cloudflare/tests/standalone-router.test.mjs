@@ -66,6 +66,10 @@ test('production standalone entry uses real assets and isolated local DO/D1/R2/K
   await t.test('power policy responses match shared UI and keep provider policies independent', async () => {
     const initial = await (await session('/gpu-b/api/power-settings')).json();
     assert.equal(initial.runtime_provider, 'colab'); assert.equal(initial.runtime_managed, true); assert.equal(initial.phase, 'off');
+    // Shared power badge derives the Kaggle queue state from the same status field as /api/status.
+    assert.equal(initial.kaggle, 'COLAB');
+    const kaggleInitial = await (await session('/gpu-a/api/power-settings')).json();
+    assert.equal(kaggleInitial.runtime_provider, 'kaggle'); assert.equal(typeof kaggleInitial.kaggle, 'string');
     assert.equal(initial.settings.idle_minutes, 30); assert.equal(initial.settings.auto_start, true); assert.equal(typeof initial.elapsed, 'number');
     const policy = { idle_minutes: 7, auto_start: false, startup_minutes: 20, max_runtime_minutes: 60 };
     const saved = await post('/gpu-b/api/power-settings', policy); assert.equal(saved.status, 200); assert.deepEqual((await saved.json()).settings, policy);

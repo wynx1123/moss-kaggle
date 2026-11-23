@@ -35,7 +35,9 @@
 
   function render(info) {
     const { backend, frontend, edge, status, links } = info;
-    const phase = phaseNames[status.phase] ?? status.phase ?? '未知';
+    // Kaggle 排队期间 phase 仍是 booting/deploying，用 kaggle=QUEUED 区分显示
+    const queued = status.runtime_provider !== 'colab' && status.kaggle === 'QUEUED' && ['booting', 'deploying'].includes(status.phase);
+    const phase = queued ? '排队中' : phaseNames[status.phase] ?? status.phase ?? '未知';
     const provider = status.runtime_provider === 'colab' ? 'Colab' : 'Kaggle';
     text('#edgeConnection', '连接正常');
     text('#edgeChecked', '检查于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }));
