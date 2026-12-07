@@ -76,12 +76,12 @@ export async function handleRequest(request, env, ctx = {}) {
       if (PAGES.get(path) !== 'login.html' && !auth.session) return new Response(null, { status: 302, headers: { location: context.base + '/login', 'cache-control': 'no-store' } });
       return asset(context, PAGES.get(path), PAGES.get(path) === 'login.html');
     }
-    const isProtocol = /^\/(v1|ai)\//.test(path) || ['/models', '/images/generations'].includes(path);
+    const isProtocol = /^\/(v1|ai)\//.test(path) || ['/models', '/images/generations', '/images/edits'].includes(path);
     const isImage = path.startsWith('/files/') && ['GET', 'HEAD'].includes(request.method);
     if (!auth.session && !((isProtocol || isImage) && auth.bearer)) return json({ error: '请先登录' }, 401);
     if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method) && (!isProtocol && !sameOrigin(request) || request.headers.get('origin') && request.headers.get('origin') !== url.origin)) return json({ error: '跨站请求已拒绝' }, 403);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { allow: METHODS.join(', ') } });
-    if (/^\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || /^\/wallpapers\/[a-zA-Z0-9_-]+\.(svg|webp|png|jpe?g|avif)$/.test(path)) return asset(context, path.slice(1));
+    if (/^\/[a-zA-Z0-9_-]+\.(css|js)$/.test(path) || path === '/manifest.webmanifest' || /^\/wallpapers\/[a-zA-Z0-9_-]+\.(svg|webp|png|jpe?g|avif)$/.test(path)) return asset(context, path.slice(1));
     if (path === '/api/prompt-library' && request.method === 'GET') return asset(context, 'prompt_catalog.json');
     if (path === '/api/edge/info' && request.method === 'GET') return edgeInfo(context);
     if (path === '/api/admin/info' && request.method === 'GET') return adminInfo(context);

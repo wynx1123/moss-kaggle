@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { normalizeWorkflow, workflowHash, inspectWorkflow, applyMappings, safeName, KNOWN_SOURCES } from '../src/standalone/workflows.js';
+import { normalizeWorkflow, workflowHash, inspectWorkflow, applyMappings, safeName, KNOWN_SOURCES, convertUiToApi, extractLoraSlots } from '../src/standalone/workflows.js';
 
 const graph = {
   '2': { class_type: 'LoraLoaderModelOnly', inputs: { lora_name: 'artist/style.safetensors', strength_model: 1 } },
@@ -65,4 +65,34 @@ test('six-LoRA dependency graphs retain nodes and known download sources offline
   assert.equal(report.dependencies.filter(item => item.folder === 'loras').length, 6);
   assert.ok(report.dependencies.every(item => item.source_url));
   assert.ok(Object.values(KNOWN_SOURCES).some(url => url.includes('3422966')));
+});
+
+test('convertUiToApi resolves Reroute, control_after_generate, and exposes lora_slots', async () => {
+  const ui = {
+    nodes: [
+      { id: 1, type: 'UNETLoader', widgets_values: ['moss.safetensors', 'default'], inputs: [], outputs: [{ name: 'MODEL', links: [1] }] },
+      { id: 2, type: 'Reroute', inputs: [{ name: '', link: 1 }], outputs: [{ name: 'MODEL', links: [2] }] },
+      { id: 3, type: 'LoraLoaderModelOnly', inputs: [{ name: 'model', link: 2 }], widgets_values: ['artist/style.safetensors', 0.8], outputs: [{ name: 'MODEL', links: [3] }] },
+      { id: 4, type: 'KSampler', inputs: [{ name: 'model', link: 3 }], widgets_values: [999, 'randomize', 8, 1.5, 'er_sde', 'simple', 0.7] },
+      { id: 5, type: 'Note', widgets_values: ['ignore me'] },
+    ],
+    links: [[1, 1, 0, 2, 0, 'MODEL'], [2, 2, 0, 3, 0, 'MODEL'], [3, 3, 0, 4, 0, 'MODEL']],
+  };
+  const uiInfo = {
+    UNETLoader: { input: { required: { unet_name: [['moss.safetensors']], weight_dtype: [['default']] } } },
+    LoraLoaderModelOnly: info.LoraLoaderModelOnly,
+    KSampler: { input: { required: { model: ['MODEL'], seed: ['INT', { control_after_generate: true }], steps: ['INT'], cfg: ['FLOAT'], sampler_name: [['er_sde']], scheduler: [['simple']], denoise: ['FLOAT'] } } },
+  };
+  const bundle = convertUiToApi(ui, uiInfo);
+  assert.deepEqual(Object.keys(bundle.workflow).sort(), ['1', '3', '4']);
+  assert.deepEqual(bundle.workflow['3'].inputs.model, ['1', 0]);
+  assert.equal(bundle.workflow['4'].inputs.seed, 999);
+  assert.equal(bundle.workflow['4'].inputs.steps, 8);
+  assert.equal(bundle.workflow['4'].inputs.denoise, 0.7);
+  const slots = extractLoraSlots(bundle);
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].lora_name, 'artist/style.safetensors');
+  assert.equal(slots[0].strength_model, 0.8);
+  const report = await inspectWorkflow(bundle, uiInfo);
+  assert.deepEqual(report.lora_slots, slots);
 });

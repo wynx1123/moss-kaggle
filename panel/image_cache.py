@@ -1,6 +1,7 @@
 """Private, bounded PNG cache for managed GPU image downloads."""
 from __future__ import annotations
 
+import io
 import os
 import re
 import struct
@@ -15,6 +16,10 @@ import httpx
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
 IMAGE_NAME = re.compile(r'moss_[0-9]+_[0-9a-f]{8}\.png', re.ASCII)
+THUMB_MAX_EDGE = 512
+THUMB_QUALITY = 84
+PREVIEW_MAX_EDGE = 1600
+PREVIEW_QUALITY = 88
 
 
 class ImageFetchError(Exception):
@@ -58,6 +63,31 @@ def _valid_png(data: bytes) -> bool:
     return False
 
 
+def _encode_webp(png_path: Path, max_edge: int, quality: int) -> bytes | None:
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(png_path) as img:
+            if img.mode not in ('RGB', 'RGBA'):
+                has_alpha = 'A' in img.getbands() or (img.mode == 'P' and 'transparency' in img.info)
+                img = img.convert('RGBA' if has_alpha else 'RGB')
+            else:
+                img = img.copy()
+            resample = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', getattr(Image, 'BICUBIC', 3))
+            if max(img.size) > max_edge:
+                img.thumbnail((max_edge, max_edge), resample)
+            buf = io.BytesIO()
+            img.save(buf, format='WEBP', quality=quality, method=4)
+            data = buf.getvalue()
+            if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+                return data
+            return None
+    except Exception:
+        return None
+
+
 class ImageCache:
     def __init__(self, path):
         self.path = Path(path).resolve()
@@ -84,13 +114,13 @@ class ImageCache:
         except OSError:
             raise ImageFetchError(503, '图片缓存暂不可用') from None
 
-    def _store(self, target: Path, png: bytes):
+    def _store(self, target: Path, data: bytes):
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(dir=self.path, prefix='.image-', delete=False) as output:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.image-', delete=False) as output:
                 temporary = Path(output.name)
                 temporary.chmod(0o600)
-                output.write(png)
+                output.write(data)
                 output.flush()
                 os.fsync(output.fileno())
             os.replace(temporary, target)
@@ -105,6 +135,75 @@ class ImageCache:
                 except OSError:
                     pass
 
+    def _unlink_variants(self, name: str) -> None:
+        for subdir in ('.thumbs', '.previews'):
+            variant = self.path / subdir / (name + '.webp')
+            try:
+                if variant.is_symlink():
+                    continue
+                variant.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def store_png(self, name, data: bytes) -> Path:
+        if not isinstance(name, str) or len(name) > 160 or not IMAGE_NAME.fullmatch(name):
+            raise ImageFetchError(400, '图片文件名无效')
+        if not isinstance(data, (bytes, bytearray)):
+            raise ImageFetchError(400, '仅支持有效的 PNG 图片')
+        raw = bytes(data)
+        if len(raw) > MAX_IMAGE_BYTES:
+            raise ImageFetchError(413, '图片超过 32 MB 限制')
+        if not _valid_png(raw):
+            raise ImageFetchError(400, '仅支持有效的 PNG 图片')
+        with self._guard:
+            lock = self._locks.setdefault(name, threading.Lock())
+        with lock:
+            target = self.path / name
+            if target.is_symlink():
+                raise ImageFetchError(400, '图片路径无效')
+            stored = self._store(target, raw)
+            self._unlink_variants(name)
+            return stored
+
+    def _variant(self, name: str, subdir: str, max_edge: int, quality: int,
+                 url=None, key=None) -> tuple[bytes, str]:
+        original = self.fetch(url, name, key)
+        with self._guard:
+            lock = self._locks.setdefault(name, threading.Lock())
+        with lock:
+            if not original.is_file() or original.is_symlink():
+                raise ImageFetchError(404, '图片不存在')
+            variant_dir = self.path / subdir
+            variant_path = variant_dir / (name + '.webp')
+            if variant_path.is_symlink():
+                raise ImageFetchError(404, '图片不存在')
+            try:
+                if variant_path.is_file() and variant_path.stat().st_size > 0:
+                    data = variant_path.read_bytes()
+                    if len(data) >= 12 and data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+                        return data, 'image/webp'
+            except OSError:
+                pass
+            webp_data = _encode_webp(original, max_edge=max_edge, quality=quality)
+            if webp_data is None:
+                try:
+                    return original.read_bytes(), 'image/png'
+                except OSError:
+                    raise ImageFetchError(503, '图片缓存暂不可用') from None
+            try:
+                variant_dir.mkdir(parents=True, exist_ok=True)
+                variant_dir.chmod(0o700)
+                self._store(variant_path, webp_data)
+            except (OSError, ImageFetchError):
+                pass
+            return webp_data, 'image/webp'
+
+    def thumbnail(self, name, url=None, key=None) -> tuple[bytes, str]:
+        return self._variant(name, '.thumbs', THUMB_MAX_EDGE, THUMB_QUALITY, url=url, key=key)
+
+    def preview(self, name, url=None, key=None) -> tuple[bytes, str]:
+        return self._variant(name, '.previews', PREVIEW_MAX_EDGE, PREVIEW_QUALITY, url=url, key=key)
+
     def discard(self, name):
         if not isinstance(name,str) or len(name)>160 or not IMAGE_NAME.fullmatch(name):
             raise ImageFetchError(404,'图片不存在')
@@ -117,6 +216,7 @@ class ImageCache:
             try:
                 existed = target.is_file()
                 target.unlink(missing_ok=True)
+                self._unlink_variants(name)
                 return existed
             except OSError:
                 raise ImageFetchError(503,'图片删除暂未完成，请重试') from None

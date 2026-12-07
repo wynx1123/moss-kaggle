@@ -9,7 +9,10 @@ export const PLACEHOLDERS = [
   "%seed%",
   "%steps%",
   "%cfg%",
-  "%lora_strength%"
+  "%lora_strength%",
+  "%init_image%",
+  "%mask_image%",
+  "%denoise%"
 ];
 export const MODEL_FIELDS = {
   "ckpt_name": "checkpoints",
@@ -142,6 +145,103 @@ export async function workflowHash(bundle) {
   const bytes = new TextEncoder().encode(canonical(normalizeWorkflow(bundle).workflow));
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
+const UI_SKIP_TYPES = new Set(['Note', 'MarkdownNote', 'Reroute', 'PrimitiveNode', 'GetNode', 'SetNode']);
+const WIDGET_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO']);
+const CONTROL_AFTER_VALUES = new Set(['fixed', 'increment', 'decrement', 'randomize']);
+
+export function isUiWorkflow(value) {
+  return object(value) && Array.isArray(value.nodes);
+}
+
+export function convertUiToApi(uiData, objectInfo, sources) {
+  if (!isUiWorkflow(uiData)) throw new WorkflowError('输入不是 ComfyUI 界面格式（缺少 nodes 列表）');
+  if (!object(objectInfo) || !Object.keys(objectInfo).length) throw new WorkflowError('转换界面工作流需要在线读取 ComfyUI /object_info');
+  const nodesById = new Map();
+  for (const node of uiData.nodes) if (object(node) && node.id != null) nodesById.set(String(node.id), node);
+  const linksById = new Map();
+  for (const link of uiData.links || []) if (Array.isArray(link) && link.length >= 5) linksById.set(link[0], [String(link[1]), Number(link[2])]);
+
+  const resolveLink = (linkId, depth = 0) => {
+    if (depth > 24 || !linksById.has(linkId)) return null;
+    const [originId, originSlot] = linksById.get(linkId);
+    const originNode = nodesById.get(originId);
+    if (!originNode || originNode.mode === 2 || originNode.mode === 4) return null;
+    if (originNode.type === 'Reroute') {
+      const first = originNode.inputs?.[0];
+      return first?.link != null ? resolveLink(first.link, depth + 1) : null;
+    }
+    if (originNode.type === 'PrimitiveNode') {
+      return { kind: 'literal', value: originNode.widgets_values?.[0] ?? null };
+    }
+    return { kind: 'link', value: [originId, originSlot] };
+  };
+
+  const graph = {};
+  for (const node of uiData.nodes) {
+    if (!object(node) || node.id == null || node.mode === 2 || node.mode === 4) continue;
+    const ct = node.type;
+    if (typeof ct !== 'string' || !ct.trim() || UI_SKIP_TYPES.has(ct)) continue;
+    const spec = objectInfo[ct];
+    if (!object(spec)) throw new WorkflowError(`无法转换界面工作流：当前 ComfyUI 缺少节点 ${ct}，请先安装对应插件或使用 Export (API)`);
+    const inputsOut = {};
+    const wired = new Set();
+    for (const inp of node.inputs || []) {
+      if (!object(inp) || !inp.name || inp.link == null) continue;
+      const resolved = resolveLink(inp.link);
+      if (!resolved) continue;
+      inputsOut[inp.name] = resolved.value;
+      wired.add(inp.name);
+    }
+    const ordered = [];
+    for (const group of ['required', 'optional']) {
+      for (const [fname, fspec] of Object.entries(spec.input?.[group] || {})) {
+        if (Array.isArray(fspec) && fspec.length && (Array.isArray(fspec[0]) || WIDGET_TYPES.has(fspec[0]))) {
+          ordered.push([fname, fspec]);
+        }
+      }
+    }
+    const widgets = node.widgets_values;
+    if (object(widgets)) {
+      for (const [fname] of ordered) if (!wired.has(fname) && Object.hasOwn(widgets, fname)) inputsOut[fname] = widgets[fname];
+    } else if (Array.isArray(widgets)) {
+      let wi = 0;
+      for (const [fname, fspec] of ordered) {
+        if (wired.has(fname)) continue;
+        if (wi >= widgets.length) break;
+        inputsOut[fname] = widgets[wi++];
+        const meta = object(fspec[1]) ? fspec[1] : {};
+        if ((meta.control_after_generate || fname === 'seed' || fname === 'noise_seed') && wi < widgets.length && typeof widgets[wi] === 'string' && CONTROL_AFTER_VALUES.has(widgets[wi])) wi++;
+      }
+    }
+    graph[String(node.id)] = { class_type: ct, inputs: inputsOut };
+  }
+  if (!Object.keys(graph).length) throw new WorkflowError('界面工作流中没有可转换的有效节点');
+  return normalizeWorkflow(graph, sources);
+}
+
+export function extractLoraSlots(bundle) {
+  const graph = bundle?.format === FORMAT ? bundle.workflow : bundle;
+  if (!object(graph)) return [];
+  const slots = [];
+  for (const [id, node] of Object.entries(graph)) {
+    const ct = String(node?.class_type || '');
+    if (!/lora/i.test(ct) || !object(node?.inputs)) continue;
+    const loraName = node.inputs.lora_name;
+    if (typeof loraName !== 'string' || !loraName.trim()) continue;
+    const sm = node.inputs.strength_model;
+    const sc = node.inputs.strength_clip;
+    slots.push({
+      node_id: String(id),
+      class_type: ct,
+      lora_name: loraName,
+      strength_model: typeof sm === 'number' ? sm : 1.0,
+      strength_clip: typeof sc === 'number' ? sc : null,
+      enabled: true,
+    });
+  }
+  return slots;
+}
+
 export async function inspectWorkflow(value, info = null) {
   const bundle = normalizeWorkflow(value), graph = bundle.workflow, sources = bundle.sources;
   const dependencies = [], missing = new Set(), invalid = [], unknown = [];
@@ -179,7 +279,7 @@ export async function inspectWorkflow(value, info = null) {
   if (!placeholders.length && !Object.values(graph).some(node => node.class_type.includes('KSampler'))) warnings.push('未找到占位符或 KSampler；界面的提示词、尺寸和种子可能不会生效');
   return { ok: info !== null && !missingNodes.length && !invalid.length && !unknown.length && dependencies.every(item => item.status === 'available'), verified: info !== null,
     nodes: Object.keys(graph).length, placeholders, dependencies, missing_models: [...new Set(dependencies.filter(item => item.status === 'missing').map(item => `${item.input}=${item.filename}`))].sort(),
-    missing_nodes: missingNodes, unverified_models: unknown, invalid_inputs: invalid, warnings, workflow_hash: await workflowHash(bundle),
+    missing_nodes: missingNodes, unverified_models: unknown, invalid_inputs: invalid, warnings, workflow_hash: await workflowHash(bundle), lora_slots: extractLoraSlots(bundle),
     node_dependencies: missingNodes.map(type => ({ class_type: type, source_url: sources.nodes[type] ?? KNOWN_NODES[type] ?? null, source_label: sources.nodes[type] ? '作者提供的仓库' : KNOWN_NODES[type] ? '项目识别的节点仓库' : null, search_url: 'https://github.com/search?type=repositories&q=' + encodeURIComponent('ComfyUI ' + type) })) };
 }
 
@@ -208,6 +308,7 @@ async function gatewayJson(context, path, options) {
   return value;
 }
 export async function checkWorkflow(context, bundle) { return gatewayJson(context, '/workflow/check', { method: 'POST', body: { workflow: normalizeWorkflow(bundle) } }); }
+export async function convertRuntimeWorkflow(context, workflow, sources) { return gatewayJson(context, '/workflow/convert', { method: 'POST', body: { workflow, ...(sources ? { sources } : {}) } }); }
 export async function installWorkflow(context, bundle, credentials = {}) { return gatewayJson(context, '/workflow/install', { method: 'POST', body: { workflow: normalizeWorkflow(bundle), credentials } }); }
 export async function getInstallStatus(context) { return gatewayJson(context, '/workflow/install'); }
 export async function listRuntimeWorkflows(context) { return gatewayJson(context, '/workflow'); }

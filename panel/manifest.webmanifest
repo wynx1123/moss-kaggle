@@ -1,0 +1,17 @@
+{
+  "name": "MOSS Studio",
+  "short_name": "MOSS",
+  "description": "支持 Kaggle 与 Google Colab 双算力、Python 服务器与 Cloudflare Workers 双部署的个人 MOSS 影像创作工作台。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0e1312",
+  "theme_color": "#111917",
+  "icons": [
+    {
+      "src": "wallpapers/mist.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,0 +1,1200 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Sparkles, ListOrdered, Layers, Image as ImageIcon, Cpu, Palette, LogOut,
+  Cloud, ShieldCheck, Sliders, Square, ChevronRight,
+} from 'lucide-react';
+import {
+  StudioApi,
+  extractFilenameFromUrl,
+  generateWithProgress,
+  readEdgeConfig,
+  resolveGalleryImageUrl,
+  resolveGalleryPreviewUrl,
+  resolveGalleryThumbUrl,
+} from './api.js';
+import { MOSS_PROFILES, parseAndExpandSeeds } from './mossPresets.js';
+import { buildLoraOverridesPayload, mergeWorkflowLoraSlots } from './loraSlots.js';
+import { appendTagDedup, applyArtistPrompt, applyStyleTemplate } from './promptTools.js';
+import DrawPage from './pages/DrawPage.jsx';
+import QueuePage from './pages/QueuePage.jsx';
+import WorkflowsPage from './pages/WorkflowsPage.jsx';
+import GalleryPage from './pages/GalleryPage.jsx';
+import EnginePage from './pages/EnginePage.jsx';
+import MossLayoutModal from './components/MossLayoutModal.jsx';
+import BatchParserModal from './components/BatchParserModal.jsx';
+import PromptLibraryDrawer from './components/PromptLibraryDrawer.jsx';
+import ArtistLibraryModal from './components/ArtistLibraryModal.jsx';
+import LightboxModal from './components/LightboxModal.jsx';
+import MaskEditorModal from './components/MaskEditorModal.jsx';
+import CloudGalleryModal from './components/CloudGalleryModal.jsx';
+
+const DRAFT_KEY = 'moss.studio.draft.v2';
+const ARTIST_SEL_KEY = 'moss.artist.selected.v2';
+
+const DEFAULT_FORM = {
+  mode: 'txt2img',
+  prompt: '',
+  negative_prompt: '',
+  width: 1024,
+  height: 1024,
+  steps: 8,
+  cfg_scale: 1.0,
+  lora_strength: 1.0,
+  shift: 3.0,
+  denoise: 0.72,
+  grow_mask_by: 6,
+  seed: '',
+  upscale: false,
+  count: 1,
+};
+
+function loadDraft() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? { ...DEFAULT_FORM, ...parsed } : { ...DEFAULT_FORM };
+  } catch {
+    return { ...DEFAULT_FORM };
+  }
+}
+
+export default function App() {
+  const edgeConfig = useMemo(() => readEdgeConfig(), []);
+  const isCloudflare = edgeConfig.deployment === 'cloudflare';
+
+  const [tab, setTab] = useState('draw');
+  const [form, setForm] = useState(loadDraft);
+  const [initImage, setInitImage] = useState('');
+  const [maskImage, setMaskImage] = useState('');
+  const [loraSlots, setLoraSlots] = useState([]);
+  const [profileId, setProfileId] = useState('dmd8');
+  const [tier, setTier] = useState('std');
+  const [undoPrompt, setUndoPrompt] = useState(null);
+
+  const [status, setStatus] = useState({ phase: 'checking', runtime_provider: edgeConfig.currentProvider || 'kaggle' });
+  const [powerData, setPowerData] = useState(null);
+  const [workflowState, setWorkflowState] = useState({ names: [], active: null, online: false, runtime_verified: false, sync_state: 'builtin' });
+
+  const [artistEntries, setArtistEntries] = useState([]);
+  const [artistRevision, setArtistRevision] = useState(0);
+  const [artistSyncNote, setArtistSyncNote] = useState('正在读取画师串库…');
+  const [selectedArtistId, setSelectedArtistId] = useState(() => {
+    try { return localStorage.getItem(ARTIST_SEL_KEY) || null; } catch { return null; }
+  });
+
+  const [galleryItems, setGalleryItems] = useState([]);
+  const [galleryProjects, setGalleryProjects] = useState([]);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [cloudGalleryConfig, setCloudGalleryConfig] = useState(null);
+  const cloudConfigRef = useRef(null);
+  const [sessionHistory, setSessionHistory] = useState([]);
+  const [latestImage, setLatestImage] = useState(null);
+
+  const [jobs, setJobs] = useState([]);
+  const abortMapRef = useRef(new Map());
+  const runningRef = useRef(false);
+
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [promptsOpen, setPromptsOpen] = useState(false);
+  const [artistsOpen, setArtistsOpen] = useState(false);
+  const [maskOpen, setMaskOpen] = useState(false);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [lightboxItem, setLightboxItem] = useState(null);
+  const [toasts, setToasts] = useState([]);
+
+  const addToast = useCallback((message, tone = 'normal') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  // Persist draft cleanly
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
+    } catch {}
+  }, [form]);
+
+  const currentProvider = status?.runtime_provider || edgeConfig.currentProvider || 'kaggle';
+  const providerLinks = useMemo(() => {
+    const raw = status?.provider_links || {};
+    const fromEdge = edgeConfig?.providerBases
+      ? Object.fromEntries(Object.entries(edgeConfig.providerBases).map(([k, v]) => [k, v.replace(/\/$/, '') + '/']))
+      : {};
+    return { ...fromEdge, ...raw };
+  }, [status?.provider_links, edgeConfig]);
+
+  // Poll status & power settings
+  const refreshStatus = useCallback(async () => {
+    try {
+      const [st, pw] = await Promise.all([
+        StudioApi.getStatus(),
+        StudioApi.getPowerSettings().catch(() => null),
+      ]);
+      setStatus(st);
+      if (pw) setPowerData(pw);
+    } catch {}
+  }, []);
+
+  const refreshWorkflows = useCallback(async () => {
+    try {
+      const wf = await StudioApi.listWorkflows();
+      setWorkflowState(wf);
+      if (wf.active) {
+        const rep = await StudioApi.checkWorkflow({ name: wf.active }).catch(() => null);
+        const slots = rep?.lora_slots || rep?.report?.lora_slots || [];
+        setLoraSlots((prev) => mergeWorkflowLoraSlots(slots, prev));
+      } else {
+        setLoraSlots((prev) => mergeWorkflowLoraSlots([], prev));
+      }
+    } catch {}
+  }, []);
+
+  const refreshArtists = useCallback(async () => {
+    try {
+      const data = await StudioApi.getArtistLibrary();
+      setArtistEntries(data.entries || []);
+      setArtistRevision(data.revision ?? 0);
+      setArtistSyncNote('已同步 · Kaggle 与 Colab 共用');
+    } catch (err) {
+      setArtistSyncNote('暂不可达：' + err.message);
+    }
+  }, []);
+
+  const hydrateGalleryItem = useCallback((item) => {
+    const provider = item?.provider || currentProvider || 'kaggle';
+    const enriched = { ...item, provider };
+    return {
+      ...enriched,
+      url: resolveGalleryImageUrl(enriched, currentProvider, edgeConfig),
+      thumbUrl: resolveGalleryThumbUrl(enriched, currentProvider, edgeConfig),
+      previewUrl: resolveGalleryPreviewUrl(enriched, currentProvider, edgeConfig),
+      tags: Array.isArray(enriched.tags) ? enriched.tags : [],
+      project: enriched.project || '',
+    };
+  }, [currentProvider, edgeConfig]);
+
+  const refreshProjects = useCallback(async () => {
+    try {
+      const data = await StudioApi.listProjects();
+      if (Array.isArray(data?.projects)) {
+        setGalleryProjects(data.projects);
+      }
+    } catch {}
+  }, []);
+
+  const refreshCloudConfig = useCallback(async () => {
+    try {
+      const cfg = await StudioApi.getCloudGalleryConfig();
+      if (cfg && typeof cfg === 'object') {
+        setCloudGalleryConfig(cfg);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    cloudConfigRef.current = cloudGalleryConfig;
+  }, [cloudGalleryConfig]);
+
+  const refreshGallery = useCallback(async () => {
+    setGalleryLoading(true);
+    try {
+      const data = await StudioApi.getGallery(200, 0);
+      const list = (data.items || []).map(hydrateGalleryItem);
+      setGalleryItems(list);
+      if (Array.isArray(data.projects)) {
+        setGalleryProjects(data.projects);
+      } else {
+        void refreshProjects();
+      }
+      setLightboxItem((prev) => {
+        if (!prev?.name) return prev;
+        const found = list.find(
+          (g) => g.name === prev.name && (g.provider || currentProvider) === (prev.provider || currentProvider),
+        );
+        return found || prev;
+      });
+    } catch (err) {
+      addToast('读取图库失败：' + err.message, 'bad');
+    } finally {
+      setGalleryLoading(false);
+    }
+  }, [hydrateGalleryItem, refreshProjects, currentProvider, addToast]);
+
+  useEffect(() => {
+    void refreshStatus();
+    void refreshWorkflows();
+    void refreshArtists();
+    void refreshGallery();
+    void refreshCloudConfig();
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshStatus();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [refreshStatus, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig]);
+
+  // Profile selection
+  const handleSelectProfile = (id) => {
+    const prof = MOSS_PROFILES[id];
+    if (!prof) return;
+    setProfileId(id);
+    setForm((prev) => ({
+      ...prev,
+      steps: prof.defaults.steps,
+      cfg_scale: prof.defaults.cfg_scale,
+      shift: prof.defaults.shift,
+      lora_strength: prof.defaults.lora_strength,
+      width: prof.defaults.width,
+      height: prof.defaults.height,
+    }));
+    addToast(`已切换为「${prof.name}」推荐参数`);
+  };
+
+  // Enqueue frozen snapshot jobs
+  const enqueueSnapshots = useCallback((snapshots) => {
+    const created = snapshots.map((snap, idx) => ({
+      id: `job-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      title: snap.title || `生成任务 · ${snap.width}×${snap.height}`,
+      status: 'queued',
+      progress: null,
+      snapshot: { ...snap },
+      result: null,
+      error: '',
+      createdAt: Date.now(),
+    }));
+    setJobs((prev) => [...created, ...prev].slice(0, 60));
+    addToast(created.length > 1 ? `已冻结并加入 ${created.length} 个任务到队列` : '任务已冻结快照并加入队列', 'good');
+  }, [addToast]);
+
+  const handleSubmitGenerate = () => {
+    const artist = artistEntries.find((a) => a.id === selectedArtistId) || null;
+    const finalPrompt = applyArtistPrompt(form.prompt, artist);
+    const count = Math.max(1, Math.min(4, Number(form.count) || 1));
+    let seeds;
+    try {
+      seeds = parseAndExpandSeeds(form.seed, count);
+    } catch (err) {
+      addToast(err.message, 'bad');
+      return;
+    }
+    const lorasPayload = buildLoraOverridesPayload(loraSlots);
+    const mode = form.mode || 'txt2img';
+    const batch = seeds.map((itemSeed, i) => ({
+      title: count > 1
+        ? `连发 #${i + 1}/${count}`
+        : mode === 'inpaint'
+          ? '局部重绘'
+          : mode === 'img2img'
+            ? '图生图'
+            : (workflowState.active || 'MOSS 生图'),
+      mode,
+      prompt: finalPrompt,
+      basePrompt: form.prompt.trim(),
+      negative_prompt: form.negative_prompt.trim(),
+      width: Number(form.width) || 1024,
+      height: Number(form.height) || 1024,
+      steps: Number(form.steps) || 8,
+      cfg_scale: Number(form.cfg_scale),
+      lora_strength: Number(form.lora_strength),
+      denoise: mode === 'txt2img' ? 1.0 : Number(form.denoise ?? 0.72),
+      grow_mask_by: Number(form.grow_mask_by ?? 6),
+      init_image: mode !== 'txt2img' ? initImage : null,
+      mask_image: mode === 'inpaint' ? maskImage : null,
+      loras: lorasPayload.length ? lorasPayload : null,
+      seed: itemSeed,
+      upscale: Boolean(form.upscale),
+      artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
+      wf: workflowState.active || null,
+    }));
+    enqueueSnapshots(batch);
+  };
+
+  // Serial Queue Runner (keeps 1 active GPU request at a time, preserving frozen snapshots)
+  useEffect(() => {
+    if (runningRef.current) return;
+    const nextJob = [...jobs].reverse().find((j) => j.status === 'queued');
+    if (!nextJob) return;
+
+    runningRef.current = true;
+    const controller = new AbortController();
+    abortMapRef.current.set(nextJob.id, controller);
+
+    setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'running', progress: { phase: '正在提交至 GPU…' } } : j)));
+
+    const run = async () => {
+      const snap = nextJob.snapshot;
+      const body = {
+        mode: snap.mode || 'txt2img',
+        prompt: snap.prompt,
+        negative_prompt: snap.negative_prompt,
+        width: snap.width,
+        height: snap.height,
+        steps: snap.steps,
+        cfg_scale: snap.cfg_scale,
+        lora_strength: snap.lora_strength,
+        upscale: snap.upscale,
+        n: 1,
+        response_format: 'url',
+      };
+      if (snap.init_image) body.init_image = snap.init_image;
+      if (snap.mask_image) body.mask_image = snap.mask_image;
+      if (snap.mode && snap.mode !== 'txt2img') {
+        body.denoise = snap.denoise ?? 0.72;
+        body.grow_mask_by = snap.grow_mask_by ?? 6;
+      }
+      if (Array.isArray(snap.loras) && snap.loras.length) body.loras = snap.loras;
+      if (snap.seed) body.seed = snap.seed;
+
+      try {
+        const res = await generateWithProgress(body, {
+          signal: controller.signal,
+          onProgress: (pkt) => {
+            setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, progress: pkt } : j)));
+          },
+        });
+        const first = res?.data?.[0];
+        if (!first?.url) throw new Error('生成完成但未返回图片地址');
+        const filename = extractFilenameFromUrl(first.url);
+        const imageName = filename || `moss_${Math.floor(Date.now() / 1000)}.png`;
+        const imageItem = {
+          id: `${currentProvider}:${filename || Date.now()}`,
+          provider: currentProvider,
+          name: imageName,
+          url: first.url,
+          thumbUrl: filename ? resolveGalleryThumbUrl({ provider: currentProvider, name: filename }, currentProvider, edgeConfig) : first.url,
+          previewUrl: filename ? resolveGalleryPreviewUrl({ provider: currentProvider, name: filename }, currentProvider, edgeConfig) : first.url,
+          prompt: snap.prompt,
+          basePrompt: snap.basePrompt || snap.prompt,
+          neg: snap.negative_prompt,
+          size: `${snap.width}x${snap.height}`,
+          steps: snap.steps,
+          seed: first.seed != null ? String(first.seed) : snap.seed,
+          wf: snap.wf,
+          artist: snap.artist,
+          upscale: snap.upscale,
+          favorite: false,
+          project: '',
+          tags: [],
+          t: Date.now(),
+        };
+
+        setLatestImage(imageItem);
+        setSessionHistory((prev) => [imageItem, ...prev].slice(0, 30));
+        setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'done', result: imageItem, progress: { phase: '已完成', percent: 100 } } : j)));
+
+        // Persist metadata to shared gallery library & optional background auto-sync to JSimages/R2
+        if (filename) {
+          StudioApi.saveGalleryRecord({
+            provider: currentProvider,
+            name: filename,
+            prompt: imageItem.prompt,
+            basePrompt: imageItem.basePrompt,
+            neg: imageItem.neg,
+            size: imageItem.size,
+            steps: imageItem.steps,
+            seed: imageItem.seed || undefined,
+            wf: imageItem.wf || undefined,
+            artist: imageItem.artist || undefined,
+            upscale: imageItem.upscale,
+            t: imageItem.t,
+          })
+            .then(async () => {
+              await refreshGallery();
+              const cfg = cloudConfigRef.current;
+              if (cfg?.enabled && cfg?.auto_sync) {
+                try {
+                  const pushed = await StudioApi.pushToCloudGallery({ provider: currentProvider, name: filename });
+                  if (pushed?.ok || pushed?.url) {
+                    addToast('已自动推送到云端图库 (JSimages)', 'good');
+                    await refreshGallery();
+                  }
+                } catch (cloudErr) {
+                  addToast('云端自动同步失败：' + cloudErr.message, 'bad');
+                }
+              }
+            })
+            .catch(() => {});
+        }
+        addToast('图片生成完成', 'good');
+      } catch (err) {
+        const cancelled = controller.signal.aborted;
+        setJobs((prev) =>
+          prev.map((j) =>
+            j.id === nextJob.id
+              ? { ...j, status: cancelled ? 'cancelled' : 'failed', error: cancelled ? '已取消' : err.message || '生成失败' }
+              : j,
+          ),
+        );
+        if (!cancelled) addToast('生成失败：' + (err.message || '未知错误'), 'bad');
+      } finally {
+        abortMapRef.current.delete(nextJob.id);
+        runningRef.current = false;
+      }
+    };
+
+    void run();
+  }, [jobs, currentProvider, edgeConfig, refreshGallery, addToast]);
+
+  const activeJob = jobs.find((j) => j.status === 'running') || null;
+  const queuedCount = jobs.filter((j) => j.status === 'queued').length;
+
+  const handleCancelJob = (id) => {
+    abortMapRef.current.get(id)?.abort('user-cancel');
+  };
+
+  const handleSendImageToEdit = useCallback(async (item, targetMode = 'img2img') => {
+    if (!item?.url) return;
+    try {
+      const resp = await fetch(item.url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取图片失败'));
+        reader.readAsDataURL(blob);
+      });
+      setInitImage(dataUrl);
+      setMaskImage('');
+      const [w, h] = String(item.size || '').split('x').map(Number);
+      setForm((prev) => ({
+        ...prev,
+        mode: targetMode,
+        denoise: targetMode === 'inpaint' ? 0.85 : 0.72,
+        prompt: item.basePrompt || item.prompt || prev.prompt,
+        negative_prompt: item.neg ?? prev.negative_prompt,
+        width: Number.isFinite(w) && w >= 256 ? w : prev.width,
+        height: Number.isFinite(h) && h >= 256 ? h : prev.height,
+      }));
+      setTab('draw');
+      if (targetMode === 'inpaint') setMaskOpen(true);
+      addToast(targetMode === 'inpaint' ? '已载入参考图，请涂抹需要局部重绘的区域' : '已载入参考图进入图生图模式', 'good');
+    } catch (err) {
+      addToast('加载原图失败：' + err.message, 'bad');
+    }
+  }, [addToast]);
+
+  const handleReuseMetadata = (item) => {
+    const [w, h] = String(item.size || '').split('x').map(Number);
+    setForm((prev) => ({
+      ...prev,
+      prompt: item.basePrompt || item.prompt || prev.prompt,
+      negative_prompt: item.neg ?? item.negative_prompt ?? prev.negative_prompt,
+      width: Number.isFinite(w) && w >= 256 ? w : (item.width || prev.width),
+      height: Number.isFinite(h) && h >= 256 ? h : (item.height || prev.height),
+      steps: item.steps || prev.steps,
+      cfg_scale: item.cfg_scale ?? prev.cfg_scale,
+      lora_strength: item.lora_strength ?? prev.lora_strength,
+      seed: item.seed ? String(item.seed) : '',
+      upscale: Boolean(item.upscale),
+    }));
+    if (item.artist?.id && artistEntries.some((a) => a.id === item.artist.id)) {
+      setSelectedArtistId(item.artist.id);
+    }
+    setTab('draw');
+    addToast('已复用全部参数到绘图台', 'good');
+  };
+
+  const handleToggleFavorite = async (item) => {
+    if (!item.name) return;
+    const nextFav = !item.favorite;
+    setGalleryItems((prev) => prev.map((g) => (g.name === item.name && g.provider === item.provider ? { ...g, favorite: nextFav } : g)));
+    if (lightboxItem?.name === item.name) setLightboxItem((prev) => ({ ...prev, favorite: nextFav }));
+    try {
+      await StudioApi.saveGalleryRecord({ provider: item.provider || currentProvider, name: item.name, favorite: nextFav });
+    } catch (err) {
+      addToast('收藏更新失败：' + err.message, 'bad');
+    }
+  };
+
+  const handleUpdateGalleryMetadata = useCallback(async (item, patch) => {
+    if (!item?.name) return;
+    const provider = item.provider || currentProvider;
+    setGalleryItems((prev) =>
+      prev.map((g) =>
+        g.name === item.name && (g.provider || currentProvider) === provider
+          ? { ...g, ...patch }
+          : g,
+      ),
+    );
+    setLightboxItem((prev) =>
+      prev && prev.name === item.name && (prev.provider || currentProvider) === provider
+        ? { ...prev, ...patch }
+        : prev,
+    );
+    try {
+      await StudioApi.saveGalleryRecord({ provider, name: item.name, ...patch });
+      if ('project' in patch) void refreshProjects();
+      addToast('作品信息已保存', 'good');
+    } catch (err) {
+      addToast('保存作品信息失败：' + err.message, 'bad');
+      void refreshGallery();
+    }
+  }, [currentProvider, refreshProjects, refreshGallery, addToast]);
+
+  const handleDeleteGalleryItems = async (targets, { deleteCloud = false } = {}) => {
+    if (!targets?.length) return;
+    const payloadItems = targets.map((item) => ({
+      provider: item.provider || currentProvider,
+      name: item.name,
+    }));
+    try {
+      await StudioApi.batchGallery({
+        action: 'delete',
+        items: payloadItems,
+        delete_cloud: Boolean(deleteCloud),
+      });
+    } catch {
+      for (const item of targets) {
+        try {
+          await StudioApi.deleteGalleryItem(item, currentProvider, edgeConfig);
+        } catch (err) {
+          addToast(`删除 ${item.name} 失败：${err.message}`, 'bad');
+        }
+      }
+      if (deleteCloud) {
+        const urls = targets.map((t) => t.cloud_url).filter(Boolean);
+        if (urls.length) {
+          await StudioApi.deleteFromCloudGallery(urls).catch(() => {});
+        }
+      }
+    }
+    setLightboxItem((prev) => {
+      if (!prev?.name) return prev;
+      const deleted = targets.some(
+        (t) => t.name === prev.name && (t.provider || currentProvider) === (prev.provider || currentProvider),
+      );
+      return deleted ? null : prev;
+    });
+    await refreshGallery();
+    addToast(deleteCloud ? `已永久删除 ${targets.length} 张作品（含云端副本）` : `已永久删除 ${targets.length} 张作品`);
+  };
+
+  const handleCreateProject = useCallback(async (name) => {
+    await StudioApi.createProject(name);
+    await refreshProjects();
+    addToast(`已新建项目文件夹「${name}」`, 'good');
+  }, [refreshProjects, addToast]);
+
+  const handleRenameProject = useCallback(async (oldName, newName) => {
+    await StudioApi.renameProject(oldName, newName);
+    await refreshGallery();
+    addToast(`项目已重命名为「${newName}」`, 'good');
+  }, [refreshGallery, addToast]);
+
+  const handleDeleteProject = useCallback(async (name) => {
+    try {
+      await StudioApi.deleteProject(name);
+      await refreshGallery();
+      addToast(`已删除项目文件夹「${name}」，原作品已移至未分类`);
+    } catch (err) {
+      addToast('删除项目失败：' + err.message, 'bad');
+    }
+  }, [refreshGallery, addToast]);
+
+  const handleBatchMove = useCallback(async (targets, project) => {
+    if (!targets?.length) return;
+    try {
+      const payloadItems = targets.map((t) => ({ provider: t.provider || currentProvider, name: t.name }));
+      await StudioApi.batchGallery({ action: 'move', items: payloadItems, project: project || '' });
+      await refreshGallery();
+      addToast(
+        project
+          ? `已将 ${targets.length} 张作品移入项目「${project}」`
+          : `已将 ${targets.length} 张作品移至「未分类」`,
+        'good',
+      );
+    } catch (err) {
+      addToast('批量移入项目失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, refreshGallery, addToast]);
+
+  const handleBatchTag = useCallback(async (targets, tags) => {
+    if (!targets?.length || !tags?.length) return;
+    try {
+      const payloadItems = targets.map((t) => ({ provider: t.provider || currentProvider, name: t.name }));
+      await StudioApi.batchGallery({ action: 'tag', items: payloadItems, tags });
+      await refreshGallery();
+      addToast(`已为 ${targets.length} 张作品添加标签（${tags.join('、')}）`, 'good');
+    } catch (err) {
+      addToast('批量打标失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, refreshGallery, addToast]);
+
+  const handleBatchFavorite = useCallback(async (targets, favorite = true) => {
+    if (!targets?.length) return;
+    try {
+      const payloadItems = targets.map((t) => ({ provider: t.provider || currentProvider, name: t.name }));
+      await StudioApi.batchGallery({ action: 'favorite', items: payloadItems, favorite: Boolean(favorite) });
+      await refreshGallery();
+      addToast(favorite ? `已批量收藏 ${targets.length} 张作品` : `已取消 ${targets.length} 张作品的收藏`, 'good');
+    } catch (err) {
+      addToast('批量收藏更新失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, refreshGallery, addToast]);
+
+  const handleBatchZip = useCallback(async (targets) => {
+    if (!targets?.length) return;
+    try {
+      const payloadItems = targets.map((t) => ({ provider: t.provider || currentProvider, name: t.name }));
+      const blob = await StudioApi.batchGalleryZip(payloadItems);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'moss-gallery-export.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      addToast(`已打包导出 ${targets.length} 张作品（原图 + JSON）`, 'good');
+    } catch (err) {
+      addToast('ZIP 打包导出失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, addToast]);
+
+  const handleBatchCloudPush = useCallback(async (targets) => {
+    if (!targets?.length) return;
+    try {
+      const payloadItems = targets.map((t) => ({ provider: t.provider || currentProvider, name: t.name }));
+      const res = await StudioApi.batchGallery({ action: 'cloud_push', items: payloadItems });
+      await refreshGallery();
+      const okCount = res?.succeeded ?? res?.pushed ?? res?.updated ?? targets.length;
+      const failCount = res?.failed ?? 0;
+      if (failCount > 0) {
+        addToast(`云端推送完成：成功 ${okCount} 张，失败 ${failCount} 张`, 'bad');
+      } else {
+        addToast(`已推送 ${okCount} 张作品到云端图库 (JSimages)`, 'good');
+      }
+    } catch (err) {
+      addToast('批量推送云端失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, refreshGallery, addToast]);
+
+  const handlePushItemToCloud = useCallback(async (item) => {
+    if (!item?.name) return;
+    if (!cloudConfigRef.current?.enabled) {
+      addToast('请先启用并配置云端图库 (JSimages)', 'bad');
+      setCloudModalOpen(true);
+      return;
+    }
+    const provider = item.provider || currentProvider;
+    try {
+      const res = await StudioApi.pushToCloudGallery({ provider, name: item.name });
+      const patch = {
+        ...(res?.item || {}),
+        cloud_url: res?.url || res?.item?.cloud_url || '',
+        cloud_provider: res?.item?.cloud_provider || cloudConfigRef.current?.provider || 'jsimages',
+        cloud_synced_at: res?.item?.cloud_synced_at || Date.now(),
+      };
+      setGalleryItems((prev) =>
+        prev.map((g) => (g.name === item.name && (g.provider || currentProvider) === provider ? { ...g, ...patch } : g)),
+      );
+      setLightboxItem((prev) =>
+        prev && prev.name === item.name && (prev.provider || currentProvider) === provider ? { ...prev, ...patch } : prev,
+      );
+      addToast('已推送到云端图库 (JSimages)', 'good');
+      void refreshGallery();
+    } catch (err) {
+      addToast('推送云端失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, refreshGallery, addToast]);
+
+  const handleDeleteCloudCopy = useCallback(async (item) => {
+    if (!item?.cloud_url) return;
+    try {
+      await StudioApi.deleteFromCloudGallery([item.cloud_url]);
+      const provider = item.provider || currentProvider;
+      await StudioApi.saveGalleryRecord({
+        provider,
+        name: item.name,
+        cloud_url: '',
+        cloud_provider: '',
+        cloud_synced_at: null,
+      }).catch(() => {});
+      const cleared = { cloud_url: '', cloud_provider: '', cloud_synced_at: null };
+      setGalleryItems((prev) =>
+        prev.map((g) => (g.name === item.name && (g.provider || currentProvider) === provider ? { ...g, ...cleared } : g)),
+      );
+      setLightboxItem((prev) =>
+        prev && prev.name === item.name && (prev.provider || currentProvider) === provider ? { ...prev, ...cleared } : prev,
+      );
+      addToast('已清理云端图库副本', 'good');
+    } catch (err) {
+      addToast('清理云端副本失败：' + err.message, 'bad');
+    }
+  }, [currentProvider, addToast]);
+
+  const handleImportGalleryFiles = useCallback(async (files, project = '') => {
+    if (!files?.length) return;
+    let okCount = 0;
+    const errors = [];
+    for (const file of files) {
+      try {
+        await StudioApi.importGalleryImage(file, { project: project || undefined });
+        okCount += 1;
+      } catch (err) {
+        errors.push(`${file.name || '图片'}：${err.message}`);
+      }
+    }
+    if (okCount > 0) {
+      await refreshGallery();
+      addToast(
+        project
+          ? `已导入 ${okCount} 张图片到项目「${project}」`
+          : `已导入 ${okCount} 张图片到图库`,
+        'good',
+      );
+    }
+    if (errors.length) {
+      addToast(`部分图片导入失败：${errors[0]}`, 'bad');
+    }
+  }, [refreshGallery, addToast]);
+
+  const handleSaveArtistEntries = async (nextEntries, nextSelectedId) => {
+    const res = await StudioApi.saveArtistLibrary(nextEntries, artistRevision);
+    setArtistEntries(res.entries || nextEntries);
+    setArtistRevision(res.revision ?? artistRevision + 1);
+    setSelectedArtistId(nextSelectedId);
+    try {
+      if (nextSelectedId) localStorage.setItem(ARTIST_SEL_KEY, nextSelectedId);
+      else localStorage.removeItem(ARTIST_SEL_KEY);
+    } catch {}
+  };
+
+  const handlePowerAction = async (action) => {
+    try {
+      await StudioApi.setPower(action);
+      addToast(action === 'on' ? '已发送开机请求' : '已保存停止请求，等待平台核实', 'good');
+      await refreshStatus();
+    } catch (err) {
+      addToast(err.message, 'bad');
+    }
+  };
+
+  const openAppearance = () => {
+    if (typeof window !== 'undefined' && window.MossAppearance?.open) {
+      window.MossAppearance.open();
+    } else {
+      const btn = document.getElementById('btnAppearance');
+      if (btn) btn.click();
+    }
+  };
+
+  const navItems = [
+    { id: 'draw', label: '绘图台', icon: Sparkles },
+    { id: 'queue', label: '任务队列', icon: ListOrdered, badge: (activeJob ? 1 : 0) + queuedCount || null },
+    { id: 'workflows', label: '工作流', icon: Layers, badge: workflowState.names?.length || null },
+    { id: 'gallery', label: '作品图库', icon: ImageIcon, badge: galleryItems.length || null },
+    { id: 'engine', label: 'GPU 引擎', icon: Cpu },
+  ];
+
+  const phase = status?.phase || 'checking';
+  const phaseShort = (typeof window !== 'undefined' && window.MossRuntimeStatus?.phaseLabel)
+    ? window.MossRuntimeStatus.phaseLabel(status || {}, edgeConfig)
+    : ({ ready: '就绪', off: '已关机', booting: '开机中', deploying: '部署中', stopping: '停止中', error: '异常' }[phase] || '检查中');
+
+  return (
+    <div className="ms-shell">
+      {/* Desktop Sidebar */}
+      <aside className="ms-sidebar">
+        <div className="ms-brand">
+          <div className="ms-brand-title">
+            <strong>MOSS Studio</strong>
+            <span>{isCloudflare ? 'Cloudflare Edge' : 'Dual-GPU Atelier'}</span>
+          </div>
+          <span className="ms-ver-pill">v2.2</span>
+        </div>
+
+        {/* Kaggle / Colab Dual Platform Switcher */}
+        <div className="ms-provider-switch" role="navigation" aria-label="GPU 平台切换">
+          {['kaggle', 'colab'].map((key) => {
+            const href = providerLinks[key];
+            const active = currentProvider === key;
+            const label = key === 'colab' ? 'Colab' : 'Kaggle';
+            return href && !active ? (
+              <a key={key} href={href} className="ms-provider-btn">{label}</a>
+            ) : (
+              <button key={key} type="button" className={`ms-provider-btn ${active ? 'active' : ''}`} onClick={() => setTab('engine')}>
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Live GPU Status Pill */}
+        <div className="ms-gpu-pill" onClick={() => setTab('engine')} style={{ cursor: 'pointer' }}>
+          <div className="ms-gpu-pill-top">
+            <span className="ms-row" style={{ gap: 6 }}>
+              <span className={`ms-dot ${phase}`} />
+              {currentProvider === 'colab' ? 'Colab GPU' : 'Kaggle GPU'}
+            </span>
+            <span className="ms-tag">{phaseShort}</span>
+          </div>
+          <span className="ms-gpu-pill-sub">{status?.detail || (phase === 'off' ? '点击进入引擎页启动' : '实时状态已同步')}</span>
+        </div>
+
+        {/* Main Navigation */}
+        <nav className="ms-nav">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`ms-nav-btn ${tab === item.id ? 'active' : ''}`}
+                onClick={() => setTab(item.id)}
+              >
+                <Icon size={17} />
+                <span>{item.label}</span>
+                {item.badge != null && <span className="ms-nav-badge">{item.badge}</span>}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Footer Shortcuts */}
+        <div className="ms-sidebar-foot">
+          <div className="ms-foot-row">
+            <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={openAppearance}>
+              <Palette size={14} /> 主题壁纸
+            </button>
+            <a className="ms-btn ms-btn-ghost ms-btn-sm" href="admin"><ShieldCheck size={14} /> 管理</a>
+          </div>
+          {isCloudflare && (
+            <div className="ms-foot-row">
+              <a className="ms-btn ms-btn-ghost ms-btn-sm" href="setup"><Sliders size={14} /> 配置引擎</a>
+              <a className="ms-btn ms-btn-ghost ms-btn-sm" href="cloudflare"><Cloud size={14} /> 连接状态</a>
+            </div>
+          )}
+          <a className="ms-btn ms-btn-ghost ms-btn-sm" href="logout" style={{ justifyContent: 'flex-start' }}>
+            <LogOut size={14} /> 退出登录
+          </a>
+        </div>
+      </aside>
+
+      {/* Mobile Top Bar */}
+      <header className="ms-mobile-header">
+        <div className="ms-row" style={{ gap: 8 }}>
+          <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>MOSS</strong>
+          <div className="ms-provider-switch" style={{ padding: 2 }}>
+            {['kaggle', 'colab'].map((key) => {
+              const href = providerLinks[key];
+              const active = currentProvider === key;
+              const label = key === 'colab' ? 'Colab' : 'Kaggle';
+              return href && !active ? (
+                <a key={key} href={href} className="ms-provider-btn" style={{ padding: '3px 7px', fontSize: '0.72rem' }}>{label}</a>
+              ) : (
+                <button key={key} type="button" className={`ms-provider-btn ${active ? 'active' : ''}`} style={{ padding: '3px 7px', fontSize: '0.72rem' }} onClick={() => setTab('engine')}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="ms-row" style={{ gap: 5 }}>
+          <button type="button" className="ms-chip" style={{ padding: '3px 8px', fontSize: '0.72rem' }} onClick={() => setTab('engine')}>
+            <span className={`ms-dot ${phase}`} style={{ width: 6, height: 6 }} /> {phaseShort}
+          </button>
+          <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" style={{ padding: 5 }} onClick={openAppearance} aria-label="外观设置">
+            <Palette size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* Main View Area */}
+      <main className="ms-main">
+        {tab === 'draw' && (
+          <DrawPage
+            form={form}
+            setForm={setForm}
+            initImage={initImage}
+            setInitImage={setInitImage}
+            maskImage={maskImage}
+            setMaskImage={setMaskImage}
+            loraSlots={loraSlots}
+            setLoraSlots={setLoraSlots}
+            profileId={profileId}
+            onSelectProfile={handleSelectProfile}
+            tier={tier}
+            setTier={setTier}
+            artistEntries={artistEntries}
+            selectedArtistId={selectedArtistId}
+            onSelectArtist={(id) => {
+              setSelectedArtistId(id);
+              try {
+                if (id) localStorage.setItem(ARTIST_SEL_KEY, id);
+                else localStorage.removeItem(ARTIST_SEL_KEY);
+              } catch {}
+            }}
+            workflowState={workflowState}
+            activeJob={activeJob}
+            queueCount={queuedCount}
+            latestImage={latestImage}
+            sessionHistory={sessionHistory}
+            status={status}
+            onSubmitGenerate={handleSubmitGenerate}
+            onCancelActive={() => activeJob && handleCancelJob(activeJob.id)}
+            onOpenLayout={() => setLayoutOpen(true)}
+            onOpenBatch={() => setBatchOpen(true)}
+            onOpenPrompts={() => setPromptsOpen(true)}
+            onOpenArtists={() => setArtistsOpen(true)}
+            onOpenMaskEditor={() => setMaskOpen(true)}
+            onOpenLightbox={setLightboxItem}
+            onSendImageToEdit={handleSendImageToEdit}
+            onGoTab={setTab}
+            onToast={addToast}
+          />
+        )}
+
+        {tab === 'queue' && (
+          <QueuePage
+            jobs={jobs}
+            onCancelJob={handleCancelJob}
+            onRemovePending={(id) => setJobs((prev) => prev.filter((j) => j.id !== id))}
+            onRetryJob={(job) => enqueueSnapshots([job.snapshot])}
+            onReuseSnapshot={handleReuseMetadata}
+            onClearFinished={() => setJobs((prev) => prev.filter((j) => ['running', 'queued'].includes(j.status)))}
+            onOpenLightbox={setLightboxItem}
+          />
+        )}
+
+        {tab === 'workflows' && (
+          <WorkflowsPage
+            workflowState={workflowState}
+            onRefreshWorkflows={refreshWorkflows}
+            isCloudflare={isCloudflare}
+            onToast={addToast}
+          />
+        )}
+
+        {tab === 'gallery' && (
+          <GalleryPage
+            items={galleryItems}
+            projects={galleryProjects}
+            cloudConfig={cloudGalleryConfig}
+            loading={galleryLoading}
+            onRefresh={refreshGallery}
+            onToggleFavorite={handleToggleFavorite}
+            onDeleteItems={handleDeleteGalleryItems}
+            onReuseItem={handleReuseMetadata}
+            onOpenLightbox={setLightboxItem}
+            onCreateProject={handleCreateProject}
+            onRenameProject={handleRenameProject}
+            onDeleteProject={handleDeleteProject}
+            onBatchMove={handleBatchMove}
+            onBatchTag={handleBatchTag}
+            onBatchFavorite={handleBatchFavorite}
+            onBatchZip={handleBatchZip}
+            onBatchCloudPush={handleBatchCloudPush}
+            onImportFiles={handleImportGalleryFiles}
+            onOpenCloudConfig={() => setCloudModalOpen(true)}
+            onToast={addToast}
+          />
+        )}
+
+        {tab === 'engine' && (
+          <EnginePage
+            status={status}
+            powerData={powerData}
+            edgeConfig={edgeConfig}
+            onPowerAction={handlePowerAction}
+            onSavePolicy={async (nextPolicy) => {
+              const saved = await StudioApi.savePowerSettings(nextPolicy);
+              setPowerData(saved);
+            }}
+            onToast={addToast}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="ms-mobile-nav">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button key={item.id} type="button" className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>
+              <Icon size={18} />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Global Floating SSE Task Progress Dock */}
+      {activeJob && tab !== 'queue' && (
+        <div className="ms-float-dock">
+          <div className="ms-row" style={{ justifyContent: 'space-between' }}>
+            <strong style={{ fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="ms-dot booting" />
+              {activeJob.progress?.total
+                ? `采样 ${activeJob.progress.current ?? 0}/${activeJob.progress.total}`
+                : activeJob.progress?.phase || '生成中…'}
+            </strong>
+            <div className="ms-row">
+              {queuedCount > 0 && <span className="ms-tag ms-mono">+{queuedCount} 排队</span>}
+              <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setTab('queue')}>
+                队列 <ChevronRight size={13} />
+              </button>
+              <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" onClick={() => handleCancelJob(activeJob.id)}>
+                <Square size={11} />
+              </button>
+            </div>
+          </div>
+          <div className="ms-progress-bar">
+            <div className="ms-progress-fill" style={{ width: `${Math.max(8, activeJob.progress?.percent ?? 14)}%` }} />
+          </div>
+        </div>
+      )}
+
+      {/* Creative Modals */}
+      <MossLayoutModal
+        open={layoutOpen}
+        width={form.width}
+        height={form.height}
+        currentPrompt={form.prompt}
+        currentNegative={form.negative_prompt}
+        onClose={() => setLayoutOpen(false)}
+        onToast={addToast}
+        onApply={({ compiledPrompt, width, height, cleanedNegative, removedNegTokens }) => {
+          setForm((prev) => ({
+            ...prev,
+            prompt: compiledPrompt,
+            width,
+            height,
+            negative_prompt: cleanedNegative !== null ? cleanedNegative : prev.negative_prompt,
+          }));
+          addToast(
+            removedNegTokens.length
+              ? `坐标排版已写入，并自动清理冲突负向词（${removedNegTokens.length} 项）`
+              : '坐标排版 JSON 已写入正向提示词',
+            'good',
+          );
+        }}
+      />
+
+      <BatchParserModal
+        open={batchOpen}
+        defaults={{
+          width: form.width,
+          height: form.height,
+          steps: form.steps,
+          cfg_scale: form.cfg_scale,
+          lora_strength: form.lora_strength,
+          upscale: form.upscale,
+        }}
+        onClose={() => setBatchOpen(false)}
+        onEnqueueBatch={(items) => {
+          const artist = artistEntries.find((a) => a.id === selectedArtistId) || null;
+          const snapshots = items.map((it) => ({
+            title: it.title,
+            prompt: applyArtistPrompt(it.prompt, artist),
+            basePrompt: it.prompt,
+            negative_prompt: it.negative_prompt || form.negative_prompt,
+            width: it.width,
+            height: it.height,
+            steps: it.steps,
+            cfg_scale: it.cfg_scale,
+            lora_strength: it.lora_strength,
+            seed: it.seed || '',
+            upscale: Boolean(it.upscale),
+            artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
+            wf: workflowState.active || null,
+          }));
+          enqueueSnapshots(snapshots);
+          setTab('queue');
+        }}
+      />
+
+      <PromptLibraryDrawer
+        open={promptsOpen}
+        onClose={() => setPromptsOpen(false)}
+        canUndo={Boolean(undoPrompt)}
+        onUndo={() => {
+          if (!undoPrompt) return;
+          setForm((prev) => ({ ...prev, prompt: undoPrompt.prompt, negative_prompt: undoPrompt.negative_prompt }));
+          setUndoPrompt(null);
+          addToast('已撤销上次词条插入');
+        }}
+        onInsertPositive={(tag) => {
+          setUndoPrompt({ prompt: form.prompt, negative_prompt: form.negative_prompt });
+          setForm((prev) => ({ ...prev, prompt: appendTagDedup(prev.prompt, tag) }));
+          addToast('已插入正向词条');
+        }}
+        onInsertNegative={(tag) => {
+          setUndoPrompt({ prompt: form.prompt, negative_prompt: form.negative_prompt });
+          setForm((prev) => ({ ...prev, negative_prompt: appendTagDedup(prev.negative_prompt, tag) }));
+          addToast('已插入负向词条');
+        }}
+        onApplyStyle={(entry) => {
+          setUndoPrompt({ prompt: form.prompt, negative_prompt: form.negative_prompt });
+          const next = applyStyleTemplate(form.prompt, form.negative_prompt, entry);
+          setForm((prev) => ({ ...prev, prompt: next.prompt, negative_prompt: next.negative_prompt }));
+          addToast(`已应用风格模板「${entry.name}」`, 'good');
+        }}
+      />
+
+      <ArtistLibraryModal
+        open={artistsOpen}
+        entries={artistEntries}
+        selectedId={selectedArtistId}
+        syncNote={artistSyncNote}
+        onClose={() => setArtistsOpen(false)}
+        onSelect={(id) => {
+          setSelectedArtistId(id);
+          try {
+            if (id) localStorage.setItem(ARTIST_SEL_KEY, id);
+            else localStorage.removeItem(ARTIST_SEL_KEY);
+          } catch {}
+        }}
+        onSaveEntries={handleSaveArtistEntries}
+        onToast={addToast}
+      />
+
+      <LightboxModal
+        item={lightboxItem}
+        projects={galleryProjects}
+        cloudConfig={cloudGalleryConfig}
+        onClose={() => setLightboxItem(null)}
+        onReuse={handleReuseMetadata}
+        onSendToEdit={handleSendImageToEdit}
+        onToggleFavorite={handleToggleFavorite}
+        onUpdateMetadata={handleUpdateGalleryMetadata}
+        onPushToCloud={handlePushItemToCloud}
+        onDeleteCloudCopy={handleDeleteCloudCopy}
+        onOpenCloudConfig={() => setCloudModalOpen(true)}
+        onDelete={(item, opts) => handleDeleteGalleryItems([item], opts)}
+        onToast={addToast}
+      />
+
+      <CloudGalleryModal
+        open={cloudModalOpen}
+        config={cloudGalleryConfig}
+        onClose={() => setCloudModalOpen(false)}
+        onSaved={(saved) => setCloudGalleryConfig(saved)}
+        onToast={addToast}
+      />
+
+      <MaskEditorModal
+        open={maskOpen}
+        imageSrc={initImage}
+        initialMask={maskImage}
+        growMaskBy={form.grow_mask_by ?? 6}
+        onGrowMaskChange={(val) => setForm((prev) => ({ ...prev, grow_mask_by: val }))}
+        onClose={() => setMaskOpen(false)}
+        onApply={(maskDataUrl) => {
+          setMaskImage(maskDataUrl);
+          addToast('涂鸦蒙版已保存', 'good');
+        }}
+      />
+
+      {/* Toast Stack */}
+      <div className="ms-toasts" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`ms-toast ${t.tone}`}>{t.message}</div>
+        ))}
+      </div>
+    </div>
+  );
+}

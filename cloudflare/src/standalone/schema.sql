@@ -7,3 +7,4 @@ CREATE TABLE IF NOT EXISTS workflows (name TEXT PRIMARY KEY, bundle TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS workflow_selection (provider TEXT PRIMARY KEY CHECK(provider IN ('kaggle','colab')), active TEXT REFERENCES workflows(name) ON DELETE SET NULL);
 INSERT OR IGNORE INTO workflow_selection VALUES ('kaggle',NULL),('colab',NULL);
 CREATE TABLE IF NOT EXISTS auth_attempts (client TEXT PRIMARY KEY, failures INTEGER NOT NULL, locked_until INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gallery_projects (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL);

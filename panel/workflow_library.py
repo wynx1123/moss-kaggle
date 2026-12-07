@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-from workflow_support import PLACEHOLDERS, normalize_workflow, inspect_workflow, safe_name, apply_mappings, workflow_hash
+from workflow_support import PLACEHOLDERS, is_ui_workflow, normalize_workflow, inspect_workflow, safe_name, apply_mappings, workflow_hash
 from workflow_install import credentials_clean
 
 
@@ -133,11 +133,22 @@ class WorkflowLibrary:
         with self.lock:
             return copy.deepcopy(self._get(self._load(), name)[1])
 
+    def _prepare_bundle(self, raw_workflow, sources, url):
+        converted = False
+        if is_ui_workflow(raw_workflow):
+            if not url:
+                raise LibraryError("检测到 ComfyUI 界面格式（UI JSON）；请先开机以自动转换，或使用 Export (API) 导出", 400)
+            res = self.call(url, "POST", "workflow/convert", {"workflow": raw_workflow, "sources": sources})
+            bundle = normalize_workflow(res.get("bundle") or res)
+            converted = True
+            return bundle, converted
+        return normalize_workflow(raw_workflow, sources), converted
+
     def upload(self, body, url=None):
         with self.lock:
             data = self._load()
             name = safe_name(body.get("name") or "imported")
-            bundle = normalize_workflow(body.get("workflow"), body.get("sources"))
+            bundle, converted = self._prepare_bundle(body.get("workflow"), body.get("sources"), url)
             if type(body.get("overwrite", False)) is not bool:
                 raise LibraryError("overwrite 必须是布尔值")
             if len(data["workflows"]) >= 100 and name not in data["workflows"]:
@@ -151,7 +162,8 @@ class WorkflowLibrary:
             report = self._check(bundle, url)
             installing = not report["ok"] and self._automatic_install(bundle, report, url, (url, None, data["revision"]))
             return {"ok": True, "name": name, "active": data["active"], "nodes": len(bundle["workflow"]),
-                "placeholders": report["placeholders"], "report": report, "persistent": True, "installing": installing}
+                "placeholders": report["placeholders"], "report": report, "persistent": True,
+                "installing": installing, "converted_from_ui": converted}
 
     def _check(self, bundle, url):
         if url:
@@ -167,7 +179,7 @@ class WorkflowLibrary:
     def check(self, body, url):
         with self.lock:
             if "workflow" in body:
-                bundle = normalize_workflow(body["workflow"], body.get("sources"))
+                bundle, _ = self._prepare_bundle(body["workflow"], body.get("sources"), url)
             else:
                 data = self._load()
                 _, bundle = self._get(data, body.get("name") or data["active"] or "")

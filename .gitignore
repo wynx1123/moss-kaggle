@@ -22,3 +22,5 @@ kaggle.json
 .venv/
 venv/
 server-data/
+web/node_modules/
+web/dist/

@@ -284,22 +284,17 @@ def test_comfy_boundary_failures_have_useful_errors(services, monkeypatch, mode)
 def test_browser_seed_parser_preserves_uint64_and_rejects_partial_numbers():
     import pathlib
     import subprocess
-    page = (pathlib.Path(__file__).resolve().parents[1] / "panel/index.html").read_text(encoding="utf-8")
-    start = page.split("function startTask(){", 1)[1].split("async function runTask", 1)[0]
-    code = '''
-const G={mode:'idle'}, M={phase:'ready'};
-let f, task, message;
-const getForm=()=>f, toast=(m)=>message=m, runTask=(t)=>task=t, WF={active:null};
-function startTask(){
-''' + start + '''
-f={prompt:'x',seed:'18446744073709551614',n:2,steps:8,size:'512x512'};
-startTask();
-if (task.seed !== '18446744073709551614') throw new Error('precision lost');
-if ((BigInt(task.seed)+1n).toString() !== '18446744073709551615') throw new Error('increment lost');
-for (const seed of ['12xyz','1.5','-2','18446744073709551615']) {
- task=null; message=null; f.seed=seed; startTask();
- if (task || !message) throw new Error('invalid seed accepted: '+seed);
-}
+    presets_path = (pathlib.Path(__file__).resolve().parents[1] / "web/src/mossPresets.js").as_uri()
+    code = f'''
+import {{ parseAndExpandSeeds }} from {presets_path!r};
+const expanded = parseAndExpandSeeds('18446744073709551614', 2);
+if (expanded[0] !== '18446744073709551614') throw new Error('precision lost');
+if (expanded[1] !== '18446744073709551615') throw new Error('increment lost');
+for (const seed of ['12xyz', '1.5', '-2', '18446744073709551615']) {{
+  let threw = false;
+  try {{ parseAndExpandSeeds(seed, 2); }} catch {{ threw = true; }}
+  if (!threw) throw new Error('invalid seed accepted: ' + seed);
+}}
 '''
-    result = subprocess.run(["node", "-"], input=code, encoding="utf-8", capture_output=True, timeout=15)
+    result = subprocess.run(["node", "--input-type=module", "-e", code], encoding="utf-8", capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr

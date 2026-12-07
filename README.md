@@ -48,14 +48,15 @@ Kaggle 自动开机需要可从 GPU 访问的服务器公网地址。默认九�
 
 | 功能 | 说明 |
 |---|---|
-| 生图 | 正负提示词、尺寸、步数、种子、连续生成、放大及真实采样进度；生成按钮位于提示词下方 |
+| 生图与进阶编辑 | 正负提示词、文生图 / 图生图（`img2img`） / 在线涂鸦蒙版局部重绘（`inpaint`）、尺寸、步数、种子、连续生成、放大及真实采样进度；支持 MOSS Base / SFT 参数防呆、可视化坐标排版器与 Markdown 分镜批量解析 |
+| 任务队列 | 提交即冻结完整参数快照，排队期间改提示词或切工作流不串扰；全局悬浮 SSE 实时进度条 |
 | 双平台 | 独立开关机、工作流选择、运行状态和任务；切换页面不会关闭另一台 GPU |
 | 自动开关机 | 按配置自动启动、空闲关机、启动超时和运行时限；释放经平台确认才显示关机 |
-| 工作流 | 导入、保存、检查、启用、导出和模型映射；分别显示“已保存”和 GPU 实际 hash 验证结果 |
+| 工作流 | 支持 API JSON 与 LiteGraph UI JSON 自动转换、多 LoRA 独立槽位与动态尾链串接、导入/导出、模型映射与 GPU 实际 hash 验证 |
 | 依赖下载 | 已知模型和节点自动拉取；支持自定义直链、GitHub 节点仓库及 Hugging Face / Civitai / GitHub 令牌 |
-| 画师串 | TXT / JSON / 粘贴导入，自由编辑、选择、停用和导出，保留权重，复用参数时避免重复追加 |
-| 图库 | 跨平台浏览、搜索、收藏、放大、下载、复用参数和单张 / 批量删除 |
-| API | OpenAI 图片接口和 NovelAI 兼容 JSON / ZIP / SSE；支持客户端 API key |
+| 画师串与词库 | TXT / JSON / 粘贴导入画师串（保权重、双平台共用），内置 954 条离线动漫词条与风格模板 |
+| 项目图库与云同步 | 跨平台浏览、项目文件夹管理、标签筛选、WebP 缩略图/预览/原图三级加载（支持 HTTP Range）、拖拽与 Ctrl+V 导入、批量 ZIP 打包（含 JSON 旁车）、支持接入 `0-RTT/JSimages` 等 Cloudflare R2 云端图库（自动同步、远程清理、URL/Markdown/BBCode 一键复制） |
+| API | OpenAI 图片生成与编辑接口（`/v1/images/generations`、`/v1/images/edits`）及 NovelAI 兼容 JSON / ZIP / SSE；支持客户端 API key |
 
 机器离线也可以保存工作流；依赖完整、GPU 接受实际内容并确认 SHA256 后才显示生效。缺失模型优先复用当前机器已有文件，再按保存的来源下载；授权文件可在管理页填写访问令牌。详见 [工作流指南](docs/WORKFLOWS.md)。
 
@@ -86,7 +87,10 @@ Kaggle / Colab 可能排队、额度不足、拒绝分配或提前结束运行�
 ```bash
 python -m pip install -r requirements-dev.txt
 python -m pytest -q
-node --test tests/progress.test.js tests/artists.test.js
+npm --prefix web ci
+npm --prefix web test
+npm --prefix web run build
+node --test tests/progress.test.js tests/artists.test.js tests/power_controls.test.js
 npm --prefix cloudflare ci
 npm --prefix cloudflare run check
 ```

@@ -10,7 +10,7 @@ from urllib.parse import quote, urlsplit
 
 FORMAT = "moss-workflow/v1"
 MAX_BYTES = 2 * 1024 * 1024
-PLACEHOLDERS = ("%prompt%", "%negative%", "%width%", "%height%", "%seed%", "%steps%", "%cfg%", "%lora_strength%")
+PLACEHOLDERS = ("%prompt%", "%negative%", "%width%", "%height%", "%seed%", "%steps%", "%cfg%", "%lora_strength%", "%init_image%", "%mask_image%", "%denoise%")
 MODEL_FIELDS = {
     "ckpt_name": "checkpoints", "checkpoint": "checkpoints", "checkpoint_name": "checkpoints",
     "unet_name": "diffusion_models", "diffusion_model": "diffusion_models",
@@ -146,6 +146,154 @@ def apply_mappings(bundle, mappings):
     return normalize_workflow(result)
 
 
+_UI_SKIP_TYPES = {"Note", "MarkdownNote", "Reroute", "PrimitiveNode", "GetNode", "SetNode"}
+_WIDGET_TYPES = {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO"}
+_CONTROL_AFTER_VALUES = {"fixed", "increment", "decrement", "randomize"}
+
+
+def is_ui_workflow(value):
+    return isinstance(value, dict) and isinstance(value.get("nodes"), list)
+
+
+def _is_widget_spec(spec):
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return False
+    first = spec[0]
+    if isinstance(first, list):
+        return True
+    return isinstance(first, str) and first in _WIDGET_TYPES
+
+
+def convert_ui_to_api(ui_data, object_info, sources=None):
+    """Convert ComfyUI LiteGraph UI workflow JSON to normalized API format using live /object_info."""
+    if not is_ui_workflow(ui_data):
+        raise WorkflowError("输入不是 ComfyUI 界面格式（缺少 nodes 列表）")
+    if not isinstance(object_info, dict) or not object_info:
+        raise WorkflowError("转换界面工作流需要在线读取 ComfyUI /object_info")
+
+    nodes_by_id = {}
+    for node in ui_data.get("nodes") or []:
+        if isinstance(node, dict) and node.get("id") is not None:
+            nodes_by_id[str(node["id"])] = node
+
+    links_by_id = {}
+    for link in ui_data.get("links") or []:
+        if isinstance(link, list) and len(link) >= 5:
+            links_by_id[link[0]] = (str(link[1]), int(link[2]))
+
+    def resolve_link(link_id, depth=0):
+        if depth > 24 or link_id not in links_by_id:
+            return None
+        origin_id, origin_slot = links_by_id[link_id]
+        origin_node = nodes_by_id.get(origin_id)
+        if not origin_node or origin_node.get("mode") in (2, 4):
+            return None
+        otype = origin_node.get("type")
+        if otype == "Reroute":
+            in_list = origin_node.get("inputs") or []
+            if in_list and isinstance(in_list[0], dict) and in_list[0].get("link") is not None:
+                return resolve_link(in_list[0]["link"], depth + 1)
+            return None
+        if otype == "PrimitiveNode":
+            vals = origin_node.get("widgets_values") or []
+            return ("literal", vals[0] if vals else None)
+        return ("link", [origin_id, origin_slot])
+
+    graph = {}
+    for node in ui_data.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("id") is None:
+            continue
+        if node.get("mode") in (2, 4):
+            continue
+        ct = node.get("type")
+        if not isinstance(ct, str) or not ct.strip() or ct in _UI_SKIP_TYPES:
+            continue
+        spec = object_info.get(ct)
+        if not isinstance(spec, dict):
+            raise WorkflowError(f"无法转换界面工作流：当前 ComfyUI 缺少节点 {ct}，请先安装对应插件或使用 Export (API)")
+
+        inputs_out = {}
+        wired_names = set()
+        for inp in node.get("inputs") or []:
+            if not isinstance(inp, dict) or not inp.get("name"):
+                continue
+            link_id = inp.get("link")
+            if link_id is None:
+                continue
+            resolved = resolve_link(link_id)
+            if resolved is None:
+                continue
+            kind, target_val = resolved
+            inputs_out[inp["name"]] = target_val
+            wired_names.add(inp["name"])
+
+        input_spec = spec.get("input") or {}
+        ordered_fields = []
+        for group in ("required", "optional"):
+            grp = input_spec.get(group)
+            if isinstance(grp, dict):
+                for fname, fspec in grp.items():
+                    if _is_widget_spec(fspec):
+                        ordered_fields.append((fname, fspec))
+
+        widgets = node.get("widgets_values")
+        if isinstance(widgets, dict):
+            for fname, _ in ordered_fields:
+                if fname not in wired_names and fname in widgets:
+                    inputs_out[fname] = widgets[fname]
+        elif isinstance(widgets, list):
+            wi = 0
+            for fname, fspec in ordered_fields:
+                if fname in wired_names:
+                    continue
+                if wi >= len(widgets):
+                    break
+                inputs_out[fname] = widgets[wi]
+                wi += 1
+                # ComfyUI appends a UI-only control_after_generate widget after seed/noise_seed inputs.
+                meta = fspec[1] if isinstance(fspec, (list, tuple)) and len(fspec) > 1 and isinstance(fspec[1], dict) else {}
+                has_ctrl = bool(meta.get("control_after_generate")) or fname in ("seed", "noise_seed")
+                if has_ctrl and wi < len(widgets) and isinstance(widgets[wi], str) and widgets[wi] in _CONTROL_AFTER_VALUES:
+                    wi += 1
+
+        graph[str(node["id"])] = {"class_type": ct, "inputs": inputs_out}
+
+    if not graph:
+        raise WorkflowError("界面工作流中没有可转换的有效节点")
+    return normalize_workflow(graph, sources=sources)
+
+
+def extract_lora_slots(bundle):
+    """Return independent LoRA loader slots found in a normalized API workflow."""
+    graph = bundle["workflow"] if isinstance(bundle, dict) and bundle.get("format") == FORMAT else bundle
+    if not isinstance(graph, dict):
+        return []
+    slots = []
+    for nid, node in graph.items():
+        if not isinstance(node, dict):
+            continue
+        ct = str(node.get("class_type") or "")
+        if "lora" not in ct.lower():
+            continue
+        ins = node.get("inputs")
+        if not isinstance(ins, dict):
+            continue
+        lora_name = ins.get("lora_name")
+        if not isinstance(lora_name, str) or not lora_name.strip():
+            continue
+        sm = ins.get("strength_model", 1.0)
+        sc = ins.get("strength_clip")
+        slots.append({
+            "node_id": str(nid),
+            "class_type": ct,
+            "lora_name": lora_name,
+            "strength_model": float(sm) if isinstance(sm, (int, float)) else 1.0,
+            "strength_clip": float(sc) if isinstance(sc, (int, float)) else None,
+            "enabled": True,
+        })
+    return slots
+
+
 def inspect_workflow(bundle, info=None):
     """info=None means offline/unverified, never a successful environment check."""
     graph, sources = bundle["workflow"], bundle["sources"]
@@ -205,7 +353,7 @@ def inspect_workflow(bundle, info=None):
         "verified": info is not None, "nodes": len(graph), "placeholders": used,
         "dependencies": dependencies, "missing_models": sorted({f"{d['input']}={d['filename']}" for d in dependencies if d["status"] == "missing"}),
         "missing_nodes": missing_nodes, "unverified_models": unknown, "invalid_inputs": invalid_inputs, "warnings": warnings,
-        "workflow_hash": workflow_hash(bundle),
+        "workflow_hash": workflow_hash(bundle), "lora_slots": extract_lora_slots(bundle),
         "node_dependencies": [{"class_type": ct, "source_url": sources["nodes"].get(ct) or KNOWN_NODES.get(ct),
             "source_label": "作者提供的仓库" if sources["nodes"].get(ct) else ("项目识别的节点仓库" if ct in KNOWN_NODES else None),
             "search_url": "https://github.com/search?type=repositories&q=" + quote("ComfyUI " + ct)} for ct in missing_nodes]}

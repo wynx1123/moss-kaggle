@@ -50,7 +50,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, 
 from moss_security import identity_proof
 from moss_progress import ComfyProgress
 import anyio
-from workflow_support import (MAX_BYTES, WorkflowError, normalize_workflow, inspect_workflow, safe_name, workflow_hash)
+from workflow_support import (MAX_BYTES, WorkflowError, convert_ui_to_api, is_ui_workflow, normalize_workflow, inspect_workflow, safe_name, workflow_hash)
 from workflow_install import DependencyJob
 
 COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
@@ -81,7 +81,7 @@ WF_DIR = Path(os.environ.get("MOSS_WF_DIR", "/kaggle/working/workflows"))
 WF_DIR.mkdir(parents=True, exist_ok=True)
 WF_ACTIVE = WF_DIR / "_active.txt"
 
-PLACEHOLDERS = ("%prompt%", "%negative%", "%width%", "%height%", "%seed%", "%steps%", "%cfg%", "%lora_strength%")
+PLACEHOLDERS = ("%prompt%", "%negative%", "%width%", "%height%", "%seed%", "%steps%", "%cfg%", "%lora_strength%", "%init_image%", "%mask_image%", "%denoise%")
 
 
 def list_workflows() -> list[str]:
@@ -147,6 +147,13 @@ def autopatch(wf: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
         ins["steps"] = params["%steps%"]
     if "%cfg%" in params:
         ins["cfg"] = params["%cfg%"]
+    if "%denoise%" in params and params["%denoise%"] is not None:
+        ins["denoise"] = float(params["%denoise%"])
+
+    if params.get("%init_image%"):
+        load_id = _find_node(nodes, lambda n: str(n.get("class_type", "")) == "LoadImage")
+        if load_id:
+            nodes[load_id].setdefault("inputs", {})["image"] = params["%init_image%"]
 
     for key, pkey in (("positive", "%prompt%"), ("negative", "%negative%")):
         link = ins.get(key)
@@ -221,6 +228,97 @@ def _round16(v: int) -> int:
     return max(256, int(round(int(v) / 16.0)) * 16)
 
 
+def _next_node_id(wf: dict[str, Any]) -> int:
+    highest = 0
+    for key in wf:
+        if isinstance(key, str) and key.isdigit():
+            highest = max(highest, int(key))
+    return highest + 1
+
+
+def apply_lora_overrides(wf: dict[str, Any], loras: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Update independent LoRA slots by node_id and dynamically chain extra enabled LoRAs before KSampler."""
+    if not loras:
+        return wf
+    extra: list[dict[str, Any]] = []
+    for item in loras:
+        nid = item.get("node_id")
+        enabled = item.get("enabled", True)
+        name = str(item.get("lora_name") or "").strip().replace("\\", "/")
+        sm = float(item.get("strength_model", 1.0))
+        sc = item.get("strength_clip")
+        if nid and str(nid) in wf and "lora" in str(wf[str(nid)].get("class_type", "")).lower():
+            ins = wf[str(nid)].setdefault("inputs", {})
+            if not enabled:
+                ins["strength_model"] = 0.0
+                if "strength_clip" in ins:
+                    ins["strength_clip"] = 0.0
+            else:
+                if name:
+                    ins["lora_name"] = name
+                ins["strength_model"] = sm
+                if sc is not None and "strength_clip" in ins:
+                    ins["strength_clip"] = float(sc)
+        elif enabled and name and sm != 0:
+            extra.append({"lora_name": name, "strength_model": sm, "strength_clip": float(sc) if sc is not None else 0.0})
+
+    if not extra:
+        return wf
+
+    ks = _find_node(wf, lambda n: "KSampler" in str(n.get("class_type", "")))
+    if not ks:
+        return wf
+    ks_inputs = wf[ks].setdefault("inputs", {})
+    model_src = ks_inputs.get("model")
+    if not isinstance(model_src, list) or len(model_src) != 2:
+        return wf
+
+    # Locate clip source from positive CLIPTextEncode if available for full LoraLoader chaining.
+    clip_nodes: list[str] = []
+    clip_src = None
+    for cond_key in ("positive", "negative"):
+        ref = ks_inputs.get(cond_key)
+        if isinstance(ref, list) and ref and str(ref[0]) in wf:
+            cnode = wf[str(ref[0])]
+            if "CLIPTextEncode" in str(cnode.get("class_type", "")) and isinstance(cnode.get("inputs", {}).get("clip"), list):
+                clip_nodes.append(str(ref[0]))
+                if clip_src is None:
+                    clip_src = cnode["inputs"]["clip"]
+
+    nid = _next_node_id(wf)
+    for item in extra:
+        if item["strength_clip"] != 0 and clip_src is not None:
+            wf[str(nid)] = {
+                "class_type": "LoraLoader",
+                "inputs": {
+                    "lora_name": item["lora_name"],
+                    "strength_model": item["strength_model"],
+                    "strength_clip": item["strength_clip"],
+                    "model": model_src,
+                    "clip": clip_src,
+                },
+            }
+            model_src = [str(nid), 0]
+            clip_src = [str(nid), 1]
+        else:
+            wf[str(nid)] = {
+                "class_type": "LoraLoaderModelOnly",
+                "inputs": {
+                    "lora_name": item["lora_name"],
+                    "strength_model": item["strength_model"],
+                    "model": model_src,
+                },
+            }
+            model_src = [str(nid), 0]
+        nid += 1
+
+    ks_inputs["model"] = model_src
+    if clip_src is not None:
+        for cn in clip_nodes:
+            wf[cn]["inputs"]["clip"] = clip_src
+    return wf
+
+
 def build_workflow(
     prompt: str,
     negative: str,
@@ -231,22 +329,19 @@ def build_workflow(
     seed: int,
     lora_strength: float | None = None,
     upscale: bool = False,
+    init_image_name: str | None = None,
+    mask_image_name: str | None = None,
+    denoise: float | None = None,
+    grow_mask_by: int = 6,
 ) -> dict[str, Any]:
-    """ComfyUI API-format graph.
-
-    参考用户提供的 MOSS-Image-SFT 工作流：LoraLoader 同时作用于 model/clip、
-    VAEDecode 之后接 RealESRGAN 放大，再存图。
-    """
+    """ComfyUI API-format graph supporting txt2img, img2img and mask inpaint."""
+    eff_denoise = 1.0 if not init_image_name else float(denoise if denoise is not None else (0.85 if mask_image_name else 0.72))
     wf: dict[str, Any] = {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": UNET, "weight_dtype": "default"}},
         "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": CLIP, "type": "moss_image", "device": "default"}},
         "3": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
         "5": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["2", 0]}},
-        "6": {
-            "class_type": "EmptyFlux2LatentImage",
-            "inputs": {"width": width, "height": height, "batch_size": 1},
-        },
         "7": {
             "class_type": "KSampler",
             "inputs": {
@@ -255,7 +350,7 @@ def build_workflow(
                 "cfg": cfg,
                 "sampler_name": SAMPLER,
                 "scheduler": SCHEDULER,
-                "denoise": 1.0,
+                "denoise": eff_denoise,
                 "model": ["1", 0],
                 "positive": ["4", 0],
                 "negative": ["5", 0],
@@ -265,9 +360,26 @@ def build_workflow(
         "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
     }
 
+    nid = 10
+    if init_image_name and mask_image_name:
+        wf["60"] = {"class_type": "LoadImage", "inputs": {"image": init_image_name}}
+        wf["61"] = {"class_type": "ImageScale", "inputs": {"image": ["60", 0], "upscale_method": "lanczos", "width": width, "height": height, "crop": "center"}}
+        wf["62"] = {"class_type": "LoadImage", "inputs": {"image": mask_image_name}}
+        wf["63"] = {"class_type": "ImageScale", "inputs": {"image": ["62", 0], "upscale_method": "nearest-exact", "width": width, "height": height, "crop": "center"}}
+        wf["64"] = {"class_type": "ImageToMask", "inputs": {"image": ["63", 0], "channel": "red"}}
+        wf["6"] = {"class_type": "VAEEncodeForInpaint", "inputs": {"pixels": ["61", 0], "vae": ["3", 0], "mask": ["64", 0], "grow_mask_by": int(grow_mask_by)}}
+    elif init_image_name:
+        wf["60"] = {"class_type": "LoadImage", "inputs": {"image": init_image_name}}
+        wf["61"] = {"class_type": "ImageScale", "inputs": {"image": ["60", 0], "upscale_method": "lanczos", "width": width, "height": height, "crop": "center"}}
+        wf["6"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["61", 0], "vae": ["3", 0]}}
+    else:
+        wf["6"] = {
+            "class_type": "EmptyFlux2LatentImage",
+            "inputs": {"width": width, "height": height, "batch_size": 1},
+        }
+
     model_src: list[Any] = ["1", 0]
     clip_src: list[Any] = ["2", 0]
-    nid = 10
     strength = LORA_STR if lora_strength is None else lora_strength
     if LORA and strength != 0:
         if LORA_CLIP_STR != 0:
@@ -455,11 +567,70 @@ async def _wait_comfy(c, pid, timeout, monitor, progress):
         raise RuntimeError("ComfyUI /view 未返回 PNG 图片")
     return v.content
 
+MAX_INPUT_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def _decode_input_image(value: str, label: str = "image") -> tuple[bytes, str]:
+    raw_str = value.strip()
+    if raw_str.startswith("data:"):
+        comma = raw_str.find(",")
+        if comma < 0:
+            raise InputError(f"{label} data URL 格式无效")
+        raw_str = raw_str[comma + 1:]
+    if len(raw_str) > MAX_INPUT_IMAGE_BYTES * 4 // 3 + 32:
+        raise InputError(f"{label} 不能超过 12 MB")
+    try:
+        data = base64.b64decode(raw_str, validate=True)
+    except Exception:
+        raise InputError(f"{label} 不是有效的 Base64 图像数据") from None
+    if not data or len(data) > MAX_INPUT_IMAGE_BYTES:
+        raise InputError(f"{label} 为空或超过 12 MB")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return data, "webp"
+    raise InputError(f"{label} 须为 PNG / JPEG / WebP 图片")
+
+
+async def _upload_comfy_image(raw_bytes: bytes, ext: str, prefix: str) -> str:
+    filename = f"moss_{prefix}_{uuid.uuid4().hex[:10]}.{ext}"
+    mime = "image/png" if ext == "png" else ("image/jpeg" if ext == "jpg" else "image/webp")
+    async with httpx.AsyncClient(timeout=30) as client:
+        resp = await client.post(
+            f"{COMFY}/upload/image",
+            files={"image": (filename, raw_bytes, mime)},
+            data={"overwrite": "true", "type": "input"},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+    name = payload.get("name") if isinstance(payload, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        raise RuntimeError("ComfyUI /upload/image 未返回文件名")
+    sub = payload.get("subfolder") if isinstance(payload, dict) else ""
+    return f"{sub}/{name}" if isinstance(sub, str) and sub.strip() else name
+
+
 @ACTIVITY.track
 async def generate(prompt: str, negative: str, width: int, height: int, steps: int, cfg: float, seed: int,
                    lora_strength: float | None = None, upscale: bool = False,
-                   explicit: dict[str, Any] | None = None, progress=None) -> bytes:
+                   explicit: dict[str, Any] | None = None, progress=None,
+                   init_image: str | None = None, mask_image: str | None = None,
+                   denoise: float | None = None, grow_mask_by: int = 6,
+                   loras: list[dict[str, Any]] | None = None) -> bytes:
     w, h = _round16(width), _round16(height)
+
+    init_name: str | None = None
+    mask_name: str | None = None
+    if init_image:
+        init_bytes, init_ext = _decode_input_image(init_image, "参考图")
+        init_name = await _upload_comfy_image(init_bytes, init_ext, "init")
+    if mask_image:
+        mask_bytes, mask_ext = _decode_input_image(mask_image, "蒙版图")
+        mask_name = await _upload_comfy_image(mask_bytes, mask_ext, "mask")
+
+    eff_denoise = float(denoise) if denoise is not None else (0.85 if mask_name else (0.72 if init_name else 1.0))
 
     tpl = load_active_workflow()
     selected_name = active_workflow_name()
@@ -468,7 +639,10 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
         params: dict[str, Any] = {"%prompt%": prompt, "%negative%": negative,
                                   "%width%": int(w), "%height%": int(h), "%seed%": int(seed),
                                   "%steps%": steps, "%cfg%": cfg,
-                                  "%lora_strength%": LORA_STR if lora_strength is None else float(lora_strength)}
+                                  "%lora_strength%": LORA_STR if lora_strength is None else float(lora_strength),
+                                  "%init_image%": init_name or "",
+                                  "%mask_image%": mask_name or "",
+                                  "%denoise%": eff_denoise}
         if explicit:
             params.update(explicit)
         if lora_strength is not None:
@@ -476,10 +650,16 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
         wf = _sub(tpl, params)
         if not has_placeholders(tpl):
             auto_params = {k: v for k, v in params.items() if k not in {"%steps%", "%cfg%"}}
+            if denoise is None and not init_name:
+                auto_params.pop("%denoise%", None)
             auto_params.update(explicit or {})
             wf = autopatch(wf, auto_params)
     else:
-        wf = build_workflow(prompt, negative, w, h, steps, cfg, seed, lora_strength, upscale)
+        wf = build_workflow(prompt, negative, w, h, steps, cfg, seed, lora_strength, upscale,
+                            init_image_name=init_name, mask_image_name=mask_name,
+                            denoise=eff_denoise, grow_mask_by=grow_mask_by)
+
+    wf = apply_lora_overrides(wf, loras)
 
     # Bound queue wait as well as execution so a timed-out caller cannot leave
     # an unbounded backlog of jobs starting much later.
@@ -548,6 +728,23 @@ def validate_dimensions(width: int, height: int) -> None:
         raise ValueError(f"生成尺寸不能超过 {MAX_PIXELS} 像素")
 
 
+class LoraOverride(BaseModel):
+    model_config = ConfigDict(extra="ignore", allow_inf_nan=False)
+    node_id: StrictStr | None = None
+    lora_name: Annotated[StrictStr, Field(max_length=260)] = ""
+    strength_model: Annotated[float, Field(ge=-4, le=4)] = 1.0
+    strength_clip: Annotated[float, Field(ge=-4, le=4)] | None = None
+    enabled: StrictBool = True
+
+    @model_validator(mode="after")
+    def validate_lora_path(self):
+        name = self.lora_name.replace("\\", "/").strip()
+        if name and (name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in name.split("/")):
+            raise ValueError("lora_name 必须是 loras 目录内的相对文件名")
+        self.lora_name = name
+        return self
+
+
 class GenerationParameters(BaseModel):
     model_config = ConfigDict(extra="allow", allow_inf_nan=False)
     width: Dimension = 1024
@@ -557,6 +754,12 @@ class GenerationParameters(BaseModel):
     negative_prompt: StrictStr | None = None
     lora_strength: Annotated[float, Field(strict=True, ge=-4, le=4)] | None = None
     upscale: StrictBool = UPSCALE_DEFAULT
+    mode: Literal["txt2img", "img2img", "inpaint"] = "txt2img"
+    init_image: StrictStr | None = None
+    mask_image: StrictStr | None = None
+    denoise: Annotated[float, Field(ge=0.05, le=1.0)] | None = None
+    grow_mask_by: Annotated[int, Field(ge=0, le=64)] = 6
+    loras: Annotated[list[LoraOverride], Field(max_length=16)] | None = None
 
 
 class OpenAIRequest(GenerationParameters):
@@ -581,6 +784,10 @@ class OpenAIRequest(GenerationParameters):
             raise ValueError("seeds 必须为每张图片提供一个种子，长度应等于 n")
         if self.seeds is None and self.seed is not None and self.seed + self.n - 1 > MAX_SEED:
             raise ValueError("seed + n 超出种子范围")
+        if self.mode == "img2img" and not self.init_image:
+            raise ValueError("img2img 模式需要提供 init_image")
+        if self.mode == "inpaint" and (not self.init_image or not self.mask_image):
+            raise ValueError("inpaint 模式需要提供 init_image 和 mask_image")
         return self
 
 
@@ -694,11 +901,113 @@ async def images_generations(request: Request):
             seed = int(body["seed"]) + i
         else:
             seed = random.randint(0, 2**31 - 1)
-        png = await generate(prompt, negative, width, height, steps, cfg, seed, lora_str, upscale, explicit)
+        extra_kwargs = {}
+        if body.get("init_image"):
+            extra_kwargs["init_image"] = body["init_image"]
+        if body.get("mask_image"):
+            extra_kwargs["mask_image"] = body["mask_image"]
+        if body.get("denoise") is not None:
+            extra_kwargs["denoise"] = body["denoise"]
+        if body.get("grow_mask_by") not in (None, 6):
+            extra_kwargs["grow_mask_by"] = body["grow_mask_by"]
+        if body.get("loras"):
+            extra_kwargs["loras"] = body["loras"]
+        png = await generate(
+            prompt, negative, width, height, steps, cfg, seed, lora_str, upscale, explicit, **extra_kwargs
+        )
         if resp_fmt == "url":
             name = save_png(png)
             data.append({"url": image_url(request, name), "revised_prompt": prompt,
                          "seed": str(seed)})
+        else:
+            data.append({"b64_json": base64.b64encode(png).decode(), "revised_prompt": prompt, "seed": str(seed)})
+    return {"created": int(time.time()), "data": data}
+
+
+@app.post("/v1/images/edits")
+@app.post("/images/edits")
+async def images_edits(request: Request):
+    """OpenAI-compatible image editing (img2img & mask inpaint) accepting multipart/form-data or JSON."""
+    check_auth(request)
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        image_field = form.get("image") or form.get("image[]")
+        if image_field is None or not hasattr(image_field, "read"):
+            raise InputError("multipart 请求缺少 image 文件")
+        img_bytes = await image_field.read()
+        if len(img_bytes) > MAX_INPUT_IMAGE_BYTES:
+            raise InputError("参考图不能超过 12 MB")
+        init_b64 = base64.b64encode(img_bytes).decode("ascii")
+        mask_b64 = None
+        mask_field = form.get("mask")
+        if mask_field is not None and hasattr(mask_field, "read"):
+            m_bytes = await mask_field.read()
+            if len(m_bytes) > MAX_INPUT_IMAGE_BYTES:
+                raise InputError("蒙版图不能超过 12 MB")
+            if m_bytes:
+                mask_b64 = base64.b64encode(m_bytes).decode("ascii")
+        raw_payload: dict[str, Any] = {
+            "prompt": str(form.get("prompt") or ""),
+            "mode": "inpaint" if mask_b64 else "img2img",
+            "init_image": init_b64,
+            "mask_image": mask_b64,
+            "response_format": str(form.get("response_format") or "b64_json"),
+        }
+        if form.get("size"):
+            raw_payload["size"] = str(form.get("size"))
+        if form.get("n"):
+            raw_payload["n"] = int(str(form.get("n")))
+        if form.get("steps"):
+            raw_payload["steps"] = int(str(form.get("steps")))
+        if form.get("cfg_scale"):
+            raw_payload["cfg_scale"] = float(str(form.get("cfg_scale")))
+        if form.get("denoise"):
+            raw_payload["denoise"] = float(str(form.get("denoise")))
+        if form.get("grow_mask_by"):
+            raw_payload["grow_mask_by"] = int(str(form.get("grow_mask_by")))
+        if form.get("negative_prompt"):
+            raw_payload["negative_prompt"] = str(form.get("negative_prompt"))
+        if form.get("seed"):
+            raw_payload["seed"] = str(form.get("seed"))
+        try:
+            body = OpenAIRequest.model_validate(raw_payload).model_dump()
+        except ValidationError as exc:
+            messages = [f"{'.'.join(map(str, e['loc'])) or 'body'}: {e['msg']}" for e in exc.errors()]
+            raise InputError("; ".join(messages[:5])) from exc
+    else:
+        body = await validated_body(request, OpenAIRequest)
+        if not body.get("init_image"):
+            raise InputError("edits 接口需要提供 init_image")
+
+    prompt = (body.get("prompt") or "").strip()
+    n = max(1, min(int(body.get("n") or 1), 4))
+    size = body.get("size") or f"{body.get('width', 1024)}x{body.get('height', 1024)}"
+    width, height = parse_size(size)
+    steps = body["steps"] if body["steps"] is not None else DEF_STEPS
+    cfg = next((body[k] for k in ("cfg_scale", "guidance_scale") if body[k] is not None), DEF_CFG)
+    negative = body["negative_prompt"] if body["negative_prompt"] is not None else DEFAULT_NEG
+    resp_fmt = (body.get("response_format") or "b64_json").lower()
+    explicit = {}
+    if body["steps"] is not None:
+        explicit["%steps%"] = steps
+    if body["cfg_scale"] is not None or body["guidance_scale"] is not None:
+        explicit["%cfg%"] = cfg
+    data = []
+    for i in range(n):
+        seed = int(body["seeds"][i]) if isinstance(body.get("seeds"), list) and i < len(body["seeds"]) else (
+            int(body["seed"]) + i if body.get("seed") is not None else random.randint(0, 2**31 - 1)
+        )
+        png = await generate(
+            prompt, negative, width, height, steps, cfg, seed, body.get("lora_strength"),
+            bool(body.get("upscale", UPSCALE_DEFAULT)), explicit,
+            init_image=body.get("init_image"), mask_image=body.get("mask_image"),
+            denoise=body.get("denoise"), grow_mask_by=body.get("grow_mask_by", 6),
+            loras=body.get("loras"),
+        )
+        if resp_fmt == "url":
+            name = save_png(png)
+            data.append({"url": image_url(request, name), "revised_prompt": prompt, "seed": str(seed)})
         else:
             data.append({"b64_json": base64.b64encode(png).decode(), "revised_prompt": prompt, "seed": str(seed)})
     return {"created": int(time.time()), "data": data}
@@ -745,9 +1054,20 @@ async def images_progress_stream(request: Request):
 
         async def work():
             try:
+                extra_kwargs = {"progress": emit}
+                if body.get('init_image'):
+                    extra_kwargs['init_image'] = body['init_image']
+                if body.get('mask_image'):
+                    extra_kwargs['mask_image'] = body['mask_image']
+                if body.get('denoise') is not None:
+                    extra_kwargs['denoise'] = body['denoise']
+                if body.get('grow_mask_by') not in (None, 6):
+                    extra_kwargs['grow_mask_by'] = body['grow_mask_by']
+                if body.get('loras'):
+                    extra_kwargs['loras'] = body['loras']
                 png = await generate(body['prompt'].strip(),
                     body['negative_prompt'] if body['negative_prompt'] is not None else DEFAULT_NEG,
-                    width, height, steps, cfg, seed, body['lora_strength'], body['upscale'], explicit, progress=emit)
+                    width, height, steps, cfg, seed, body['lora_strength'], body['upscale'], explicit, **extra_kwargs)
                 if connected:
                     emit({'source': 'gateway', 'phase': 'publishing', 'current': None, 'total': None, 'percent': None})
                     name = save_png(png)
@@ -1054,6 +1374,25 @@ async def wf_list(request: Request):
     return {"active": active_workflow_name(), "names": list_workflows(),
             "workflow_hash": workflow_hash(saved_bundle(name)) if name else None,
             "placeholders": list(PLACEHOLDERS)}
+
+
+@app.post("/workflow/convert")
+async def wf_convert(request: Request):
+    """Convert ComfyUI LiteGraph UI JSON to normalized API bundle using live ComfyUI /object_info."""
+    check_auth(request)
+    body = await workflow_body(request)
+    raw_wf = body.get("workflow") if "workflow" in body else body
+    if not is_ui_workflow(raw_wf):
+        raise WorkflowError("输入不是 ComfyUI 界面格式（UI JSON）")
+    try:
+        async with httpx.AsyncClient(timeout=30) as c:
+            response = await c.get(f"{COMFY}/object_info")
+            response.raise_for_status()
+            info = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        return JSONResponse({"error": f"无法读取 ComfyUI /object_info：{exc}"}, status_code=502)
+    bundle = convert_ui_to_api(raw_wf, info, sources=body.get("sources"))
+    return {"ok": True, "bundle": bundle, "report": inspect_workflow(bundle, info)}
 
 
 @app.post("/workflow")

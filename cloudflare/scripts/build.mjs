@@ -7,8 +7,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const panel = path.resolve(root, '../panel');
 const output = path.join(root, 'dist');
 // Publish UI and the public prompt catalog. Private credentials and runtime source stay outside ASSETS.
-const files = (await readdir(panel)).filter(name => /\.(html|css|js)$/.test(name)).sort();
-for (const required of ['index.html', 'admin.html', 'login.html', 'studio.css', 'studio.js', 'progress.js', 'artist_library.js', 'workflow_install.js', 'power_controls.js', 'runtime_switch.js']) {
+const files = (await readdir(panel)).filter(name => /\.(html|css|js|webmanifest)$/.test(name)).sort();
+for (const required of ['index.html', 'admin.html', 'login.html', 'studio.css', 'studio.js', 'studio-app.css', 'studio-app.js', 'progress.js', 'artist_library.js', 'workflow_install.js', 'power_controls.js', 'runtime_switch.js']) {
   if (!files.includes(required)) throw new Error(`Missing panel/${required}`);
 }
 

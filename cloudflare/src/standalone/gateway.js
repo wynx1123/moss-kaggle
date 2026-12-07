@@ -4,7 +4,8 @@ import { gatewayFetch, WorkflowError } from './workflows.js';
 const encoder = new TextEncoder();
 const PNG_NAME = /^moss_\d{1,13}_[0-9a-f]{8}\.png$/;
 const MAX_IMAGE = 32 * 1024 * 1024;
-const GENERATION_PATHS = new Set(['/api/generate', '/api/generate-stream', '/v1/images/generations', '/images/generations', '/ai/generate-image', '/ai/generate-image-stream']);
+const GENERATION_PATHS = new Set(['/api/generate', '/api/generate-stream', '/v1/images/generations', '/images/generations', '/v1/images/edits', '/images/edits', '/ai/generate-image', '/ai/generate-image-stream']);
+const MAX_GENERATION_BODY = 16 * 1024 * 1024;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const newName = () => `moss_${Math.floor(Date.now() / 1000)}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}.png`;
 const publicUrl = (context, name) => context.origin + context.base + '/files/' + name;
@@ -183,9 +184,42 @@ export async function handleGeneration(context, path) {
   try {
     if (!context.env.MOSS_RUNTIMES) throw new WorkflowError('独立 GPU 运行时未配置', 503);
     const { readBytes } = await import('./storage.js');
-    const raw = new TextDecoder().decode(await readBytes(context.request, 2 * 1024 * 1024));
-    const body = JSON.parse(raw);
+    const ctype = (context.request.headers.get('content-type') || '').toLowerCase();
+    let body;
+    if (ctype.includes('multipart/form-data') && (path === '/v1/images/edits' || path === '/images/edits')) {
+      const form = await context.request.formData();
+      const imageFile = form.get('image') || form.get('image[]');
+      if (!imageFile || typeof imageFile.arrayBuffer !== 'function') throw new WorkflowError('multipart 请求缺少 image 文件');
+      const imgBytes = new Uint8Array(await imageFile.arrayBuffer());
+      if (!imgBytes.length || imgBytes.length > 12 * 1024 * 1024) throw new WorkflowError('参考图为空或超过 12 MB', 413);
+      let maskB64 = null;
+      const maskFile = form.get('mask');
+      if (maskFile && typeof maskFile.arrayBuffer === 'function') {
+        const maskBytes = new Uint8Array(await maskFile.arrayBuffer());
+        if (maskBytes.length > 12 * 1024 * 1024) throw new WorkflowError('蒙版图不能超过 12 MB', 413);
+        if (maskBytes.length) maskB64 = toBase64(maskBytes);
+      }
+      body = {
+        prompt: String(form.get('prompt') || ''),
+        mode: maskB64 ? 'inpaint' : 'img2img',
+        init_image: toBase64(imgBytes),
+        ...(maskB64 ? { mask_image: maskB64 } : {}),
+        response_format: String(form.get('response_format') || 'b64_json'),
+      };
+      if (form.get('size')) body.size = String(form.get('size'));
+      if (form.get('n')) body.n = Number(form.get('n'));
+      if (form.get('steps')) body.steps = Number(form.get('steps'));
+      if (form.get('cfg_scale')) body.cfg_scale = Number(form.get('cfg_scale'));
+      if (form.get('denoise')) body.denoise = Number(form.get('denoise'));
+      if (form.get('grow_mask_by')) body.grow_mask_by = Number(form.get('grow_mask_by'));
+      if (form.get('negative_prompt')) body.negative_prompt = String(form.get('negative_prompt'));
+      if (form.get('seed')) body.seed = String(form.get('seed'));
+    } else {
+      const raw = new TextDecoder().decode(await readBytes(context.request, MAX_GENERATION_BODY));
+      body = JSON.parse(raw);
+    }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new WorkflowError('请求必须是 JSON 对象');
+    if ((path === '/v1/images/edits' || path === '/images/edits') && !body.init_image) throw new WorkflowError('edits 接口需要提供 init_image');
     const nai = path.startsWith('/ai/');
     const stream = path.endsWith('-stream') || nai && body.stream === 'sse';
     if (stream && (nai ? (body.parameters?.n_samples ?? 1) !== 1 : (body.n ?? 1) !== 1)) throw new WorkflowError('实时进度接口每次生成一张');

@@ -21,9 +21,12 @@ from __future__ import annotations
 import base64
 import asyncio
 import collections
+import email.parser
+import email.policy
 import hashlib
 import hmac
 import html
+import io
 import json
 import gzip
 import logging
@@ -41,6 +44,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 
 import httpx
 import anyio
@@ -52,13 +56,21 @@ from workflow_support import MAX_BYTES, WorkflowError
 if __package__:
     from .workflow_library import WorkflowLibrary, LibraryError
     from .artist_library import ArtistLibrary, ArtistLibraryConflict
-    from .image_cache import ImageCache, ImageFetchError
-    from .gallery_library import GalleryLibrary
+    from .image_cache import ImageCache, ImageFetchError, MAX_IMAGE_BYTES, _valid_png
+    from .gallery_library import (
+        GalleryLibrary, GalleryError, GalleryNotFoundError, GalleryConflictError,
+        _metadata as _gallery_metadata,
+    )
+    from .cloud_gallery import CloudGalleryStore, CloudGalleryError
 else:
     from workflow_library import WorkflowLibrary, LibraryError
     from artist_library import ArtistLibrary, ArtistLibraryConflict
-    from image_cache import ImageCache, ImageFetchError
-    from gallery_library import GalleryLibrary
+    from image_cache import ImageCache, ImageFetchError, MAX_IMAGE_BYTES, _valid_png
+    from gallery_library import (
+        GalleryLibrary, GalleryError, GalleryNotFoundError, GalleryConflictError,
+        _metadata as _gallery_metadata,
+    )
+    from cloud_gallery import CloudGalleryStore, CloudGalleryError
 
 PANEL_VERSION = "3.0.0"
 PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
@@ -169,6 +181,7 @@ if BASE_PATH and not BASE_PATH.startswith("/"):
 
 _HTML_ASSETS = {
     "studio.css": "studio.css", "studio.js": "studio.js",
+    "studio-app.css": "studio-app.css", "studio-app.js": "studio-app.js",
     "power_controls.js": "power_controls.js", "runtime_switch.js": "runtime_switch.js",
     "progress.js": "progress.js", "prompt-library.js": "prompt_library.js",
     "artist_library.js": "artist_library.js", "workflow_install.js": "workflow_install.js",
@@ -473,6 +486,7 @@ APPEARANCE_ASSETS = {
 }
 PUBLIC_PATHS = {"/login", "/favicon.ico", "/healthz", "/api/power-state", "/api/power-policy", "/api/bootstrap-key", *APPEARANCE_ASSETS}
 CLIENT_PATHS = {"/api/generate", "/api/generate-stream", "/v1/models", "/models", "/v1/images/generations", "/images/generations",
+                "/v1/images/edits", "/images/edits",
                 "/ai/generate-image", "/ai/generate-image-stream", "/ai/upscale"}
 
 
@@ -736,7 +750,10 @@ WORKFLOW_LIBRARY = WorkflowLibrary(
     os.environ.get("MOSS_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
 ARTIST_LIBRARY = ArtistLibrary(os.environ.get('ARTIST_LIBRARY_DB', str(BASE / 'workflow_data' / 'artists.sqlite3')))
 IMAGE_CACHE = ImageCache(os.environ.get('MOSS_IMAGE_CACHE', str(BASE / 'workflow_data' / 'images')))
-GALLERY_LIBRARY = GalleryLibrary(os.environ.get('MOSS_GALLERY_DB', str(BASE / 'workflow_data' / 'gallery.sqlite3')))
+_GALLERY_DB_PATH = pathlib.Path(os.environ.get('MOSS_GALLERY_DB', str(BASE / 'workflow_data' / 'gallery.sqlite3')))
+GALLERY_LIBRARY = GalleryLibrary(_GALLERY_DB_PATH)
+CLOUD_GALLERY = CloudGalleryStore(
+    os.environ.get('MOSS_CLOUD_GALLERY_CONFIG', str(_GALLERY_DB_PATH.parent / 'cloud_gallery.json')))
 
 COLAB_CONTROL = None
 if CFG.get('runtime_provider') == 'colab' and os.environ.get('MOSS_COLAB_STATE'):
@@ -1041,9 +1058,16 @@ def runtime_switch_script():
 
 @app.get('/artist_library.js')
 @app.get('/workflow_install.js')
+@app.get('/studio-app.js')
+@app.get('/studio-app.css')
+@app.get('/manifest.webmanifest')
 def extra_studio_script(request: Request):
     name = request.url.path.rsplit('/', 1)[-1]
-    return Response((BASE / name).read_bytes(), media_type='text/javascript', headers={'Cache-Control':'no-cache'})
+    path = BASE / name
+    if not path.is_file():
+        return Response('前端资源未构建，请先运行 npm --prefix web run build', status_code=503)
+    media_type = 'text/css' if name.endswith('.css') else ('application/manifest+json' if name.endswith('.webmanifest') else 'text/javascript')
+    return Response(path.read_bytes(), media_type=media_type, headers={'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
 
 
 @app.api_route('/api/artist-library', methods=['GET', 'PUT'])
@@ -1322,9 +1346,53 @@ async def api_generate_stream(req: Request):
     return await proxy_client(req, '/generate-stream', json.dumps(body).encode('utf-8'))
 
 
+_IMAGE_NAME_RE = re.compile(r'moss_\d{1,13}_[0-9a-f]{8}\.png')
+_SINGLE_RANGE_RE = re.compile(r'^\s*bytes=(\d*)-(\d*)\s*$', re.IGNORECASE)
+_DATA_URI_RE = re.compile(r'^data:([^;,]+);base64,(.+)$', re.IGNORECASE | re.DOTALL)
+_ALLOWED_IMPORT_DATA_MIMES = {'image/png', 'image/jpeg', 'image/jpg', 'image/webp'}
+_MAX_IMPORT_BODY_BYTES = 64 * 1024 * 1024
+_MAX_IMPORT_FILES = 20
+_MAX_ZIP_ITEMS = 100
+_MAX_ZIP_TOTAL_BYTES = 256 * 1024 * 1024
+
+
+def _read_file_slice(path: pathlib.Path, start: int, length: int) -> bytes:
+    with path.open('rb') as source:
+        source.seek(start)
+        return source.read(length)
+
+
+def _parse_single_byte_range(header: str, total: int):
+    """Parse single RFC 9110 byte range. Returns ('ok', start, end), ('unsatisfiable', 0, 0), or ('ignore', 0, 0)."""
+    if not header or ',' in header:
+        return 'ignore', 0, 0
+    match = _SINGLE_RANGE_RE.match(header)
+    if not match:
+        return 'ignore', 0, 0
+    start_s, end_s = match.groups()
+    if not start_s and not end_s:
+        return 'ignore', 0, 0
+    if total <= 0:
+        return 'unsatisfiable', 0, 0
+    if start_s and end_s:
+        start, end = int(start_s), int(end_s)
+        if start > end or start >= total:
+            return 'unsatisfiable', 0, 0
+        return 'ok', start, min(end, total - 1)
+    if start_s:
+        start = int(start_s)
+        if start >= total:
+            return 'unsatisfiable', 0, 0
+        return 'ok', start, total - 1
+    suffix = int(end_s)
+    if suffix <= 0:
+        return 'unsatisfiable', 0, 0
+    return 'ok', max(0, total - suffix), total - 1
+
+
 @app.get('/files/{name}')
 async def colab_image(name: str, req: Request):
-    if CFG.get('runtime_provider') not in {'colab','kaggle'} or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png', name):
+    if CFG.get('runtime_provider') not in {'colab','kaggle'} or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
     if COLAB_CONTROL or CFG.get('runtime_provider') == 'kaggle':
         try:
@@ -1333,7 +1401,31 @@ async def colab_image(name: str, req: Request):
                 await asyncio.to_thread(_remember_image,path)
             except (ValueError,OSError,sqlite3.Error):
                 log.warning('图片已保存，图库索引暂不可用')
-            return FileResponse(path, media_type='image/png', headers={'Cache-Control':'private, max-age=86400'})
+            base_headers = {
+                'Cache-Control': 'private, max-age=86400',
+                'Accept-Ranges': 'bytes',
+                'X-Content-Type-Options': 'nosniff',
+            }
+            range_header = req.headers.get('range')
+            if range_header:
+                total = path.stat().st_size
+                kind, start, end = _parse_single_byte_range(range_header, total)
+                if kind == 'unsatisfiable':
+                    return Response(status_code=416, headers={**base_headers, 'Content-Range': f'bytes */{total}'})
+                if kind == 'ok':
+                    length = end - start + 1
+                    chunk = await asyncio.to_thread(_read_file_slice, path, start, length)
+                    return Response(
+                        chunk,
+                        status_code=206,
+                        media_type='image/png',
+                        headers={
+                            **base_headers,
+                            'Content-Range': f'bytes {start}-{end}/{total}',
+                            'Content-Length': str(len(chunk)),
+                        },
+                    )
+            return FileResponse(path, media_type='image/png', headers=base_headers)
         except ImageFetchError as exc:
             return JSONResponse({'error': exc.message}, status_code=exc.status)
     return await proxy_client(req, '/files/' + name, b'')
@@ -1350,6 +1442,21 @@ def _fetch_gallery_image(name):
     return path
 
 
+def _fetch_gallery_variant(name: str, tier: str) -> tuple[bytes, str]:
+    provider = CFG['runtime_provider']
+    if GALLERY_LIBRARY.is_deleted(provider, name):
+        raise ImageFetchError(404, '作品已删除')
+    url = STATE.get('url') if (COLAB_CONTROL or provider == 'kaggle') else None
+    if tier == 'thumbnail':
+        data, media_type = IMAGE_CACHE.thumbnail(name, url=url, key=GATEWAY_KEY)
+    else:
+        data, media_type = IMAGE_CACHE.preview(name, url=url, key=GATEWAY_KEY)
+    if GALLERY_LIBRARY.is_deleted(provider, name):
+        IMAGE_CACHE.discard(name)
+        raise ImageFetchError(404, '作品已删除')
+    return data, media_type
+
+
 def _gallery_item(item):
     provider = item['provider']
     prefix = BASE_PATH
@@ -1363,7 +1470,15 @@ def _gallery_item(item):
             prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
         if not isinstance(prefix,str) or not prefix.startswith('/') or prefix.startswith('//'):
             prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
-    return {**item, 'id':provider+':'+item['name'], 'url':prefix.rstrip('/')+'/files/'+item['name']}
+    base = prefix.rstrip('/')
+    name = item['name']
+    return {
+        **item,
+        'id': provider + ':' + name,
+        'url': base + '/files/' + name,
+        'thumbnail_url': f'{base}/api/gallery/{provider}/{name}/thumbnail',
+        'preview_url': f'{base}/api/gallery/{provider}/{name}/preview',
+    }
 
 
 def _remember_image(path, metadata=None):
@@ -1380,17 +1495,209 @@ def _scan_gallery():
     for path in IMAGE_CACHE.path.glob('moss_*.png'):
         try:
             if (not path.is_symlink() and path.is_file() and path.stat().st_size <= 32*1024*1024
-                    and re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',path.name)):
+                    and _IMAGE_NAME_RE.fullmatch(path.name)):
                 _remember_image(path)
         except (ImageFetchError,ValueError,OSError):
             continue
 
 
+def _parse_bool_flag(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    return cleaned in ('1', 'true', 'yes', 'on')
+
+
+def _parse_batch_items(raw_items) -> list[tuple[str, str]]:
+    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > 200:
+        raise ValueError('items 应为 1–200 项的非空列表')
+    parsed: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    default_provider = CFG.get('runtime_provider', 'kaggle')
+    for entry in raw_items:
+        if isinstance(entry, str) and ':' in entry:
+            provider, name = entry.split(':', 1)
+        elif isinstance(entry, dict):
+            provider = entry.get('provider') or default_provider
+            name = entry.get('name')
+        elif isinstance(entry, (list, tuple)) and len(entry) == 2:
+            provider, name = entry
+        else:
+            raise ValueError('批量项目格式无效')
+        if provider not in ('colab', 'kaggle') or not isinstance(name, str) or not _IMAGE_NAME_RE.fullmatch(name):
+            raise ValueError('批量项目包含无效的图片标识')
+        key = (provider, name)
+        if key not in seen:
+            seen.add(key)
+            parsed.append(key)
+    return parsed
+
+
+def _parse_tags_text(values: list[str]) -> list[str]:
+    out: list[str] = []
+    for raw in values:
+        text = raw.strip()
+        if not text:
+            continue
+        if text.startswith('['):
+            try:
+                loaded = json.loads(text)
+            except ValueError:
+                raise ValueError('tags JSON 格式无效') from None
+            if not isinstance(loaded, list):
+                raise ValueError('tags 应为字符串列表')
+            out.extend(loaded)
+        else:
+            out.extend(part.strip() for part in text.split(',') if part.strip())
+    return out
+
+
+def _normalize_import_image_to_png(raw: bytes) -> bytes:
+    if not raw:
+        raise ImageFetchError(400, '导入图片内容为空')
+    if len(raw) > MAX_IMAGE_BYTES:
+        raise ImageFetchError(413, '图片超过 32 MB 限制')
+    if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+        if not _valid_png(raw):
+            raise ImageFetchError(400, 'PNG 图片数据无效或已损坏')
+        return raw
+    is_jpeg = raw.startswith(b'\xff\xd8\xff')
+    is_webp = len(raw) >= 12 and raw[:4] == b'RIFF' and raw[8:12] == b'WEBP'
+    if not (is_jpeg or is_webp):
+        raise ImageFetchError(400, '仅支持导入 PNG、JPEG 或 WebP 图片')
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise ImageFetchError(400, '当前环境缺少 Pillow，无法转换 JPEG/WebP，请直接上传 PNG') from None
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.format not in ('JPEG', 'WEBP'):
+                raise ImageFetchError(400, '仅支持导入 PNG、JPEG 或 WebP 图片')
+            w, h = img.size
+            if not (1 <= w <= 32768 and 1 <= h <= 32768) or w * h > 64_000_000:
+                raise ImageFetchError(400, '图片尺寸超出允许范围')
+            img = ImageOps.exif_transpose(img)
+            if img.mode not in ('RGB', 'RGBA'):
+                has_alpha = 'A' in img.getbands() or (img.mode == 'P' and 'transparency' in img.info)
+                img = img.convert('RGBA' if has_alpha else 'RGB')
+            buf = io.BytesIO()
+            img.save(buf, format='PNG')
+            converted = buf.getvalue()
+    except ImageFetchError:
+        raise
+    except Exception:
+        raise ImageFetchError(400, '图片解码失败，请确认文件为有效的 JPEG 或 WebP') from None
+    if len(converted) > MAX_IMAGE_BYTES:
+        raise ImageFetchError(413, '转换后的 PNG 图片超过 32 MB 限制')
+    if not _valid_png(converted):
+        raise ImageFetchError(400, '转换后的 PNG 图片无效')
+    return converted
+
+
+def _decode_json_import_image(value) -> bytes:
+    if not isinstance(value, str) or not value.strip():
+        raise ImageFetchError(400, 'image 应为非空 base64 字符串或 Data URI')
+    cleaned = value.strip()
+    if cleaned.lower().startswith('data:'):
+        match = _DATA_URI_RE.match(cleaned)
+        if not match:
+            raise ImageFetchError(400, '仅支持 PNG、JPEG 或 WebP Base64 Data URI')
+        mime = match.group(1).strip().lower()
+        if mime not in _ALLOWED_IMPORT_DATA_MIMES:
+            raise ImageFetchError(400, '仅支持导入 PNG、JPEG 或 WebP 图片')
+        b64_text = match.group(2)
+    else:
+        b64_text = cleaned
+    compact = re.sub(r'\s+', '', b64_text)
+    if not compact:
+        raise ImageFetchError(400, '图片 base64 内容为空')
+    try:
+        return base64.b64decode(compact, validate=True)
+    except ValueError:
+        raise ImageFetchError(400, '图片 base64 编码无效') from None
+
+
+def _parse_multipart_import(content_type: str, body: bytes) -> tuple[list[bytes], dict]:
+    if '\r' in content_type or '\n' in content_type:
+        raise ImageFetchError(400, '无效的 Content-Type 请求头')
+    header = f'Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n'.encode('latin-1', 'ignore')
+    msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header + body)
+    if not msg.is_multipart():
+        raise ImageFetchError(400, 'multipart 表单格式无效')
+    files: list[bytes] = []
+    meta: dict = {}
+    raw_tags: list[str] = []
+    for part in msg.iter_parts():
+        field_name = part.get_param('name', header='content-disposition')
+        payload = part.get_payload(decode=True) or b''
+        if field_name in ('file', 'files', 'files[]'):
+            if len(files) >= _MAX_IMPORT_FILES:
+                raise ImageFetchError(400, f'单次最多导入 {_MAX_IMPORT_FILES} 张图片')
+            files.append(payload)
+        elif field_name == 'tags':
+            raw_tags.append(payload.decode('utf-8', 'strict'))
+        elif field_name in ('project', 'prompt', 'basePrompt', 'neg', 'wf'):
+            text = payload.decode('utf-8', 'strict')
+            if text or field_name == 'project':
+                meta[field_name] = text
+    if raw_tags:
+        meta['tags'] = _parse_tags_text(raw_tags)
+    return files, meta
+
+
+def _allocate_import_name(provider: str) -> str:
+    ts = int(time.time())
+    for _ in range(16):
+        candidate = f'moss_{ts}_{secrets.token_hex(4)}.png'
+        if not (IMAGE_CACHE.path / candidate).exists() and not GALLERY_LIBRARY.is_deleted(provider, candidate):
+            return candidate
+    raise ImageFetchError(503, '无法生成唯一的图片文件名，请重试')
+
+
+def _import_images_sync(raw_images: list[bytes], metadata: dict) -> list[dict]:
+    if not raw_images:
+        raise ImageFetchError(400, '请提供至少一张图片文件')
+    if len(raw_images) > _MAX_IMPORT_FILES:
+        raise ImageFetchError(400, f'单次最多导入 {_MAX_IMPORT_FILES} 张图片')
+    _gallery_metadata(metadata)  # Validate metadata before writing any files.
+    pngs = [_normalize_import_image_to_png(raw) for raw in raw_images]
+    provider = CFG['runtime_provider']
+    imported: list[dict] = []
+    for png_bytes in pngs:
+        name = _allocate_import_name(provider)
+        path = IMAGE_CACHE.store_png(name, png_bytes)
+        item = _remember_image(path, metadata)
+        imported.append(_gallery_item(item))
+    return imported
+
+
 @app.get('/api/gallery')
-async def gallery_listing(limit: int = 200, offset: int = 0):
+async def gallery_listing(
+    limit: int = 200,
+    offset: int = 0,
+    project: str | None = None,
+    tag: str | None = None,
+    provider: str | None = None,
+    favorite: str | None = None,
+    cloud: str | None = None,
+    q: str | None = None,
+):
     try:
         await asyncio.to_thread(_scan_gallery)
-        result = await asyncio.to_thread(GALLERY_LIBRARY.listing,limit,offset)
+        result = await asyncio.to_thread(
+            GALLERY_LIBRARY.listing,
+            limit=limit,
+            offset=offset,
+            project=project,
+            tag=tag,
+            provider=provider,
+            favorite=_parse_bool_flag(favorite),
+            cloud=_parse_bool_flag(cloud),
+            q=q,
+            include_projects=True,
+        )
         return {**result,'items':[_gallery_item(item) for item in result['items']]}
     except ValueError as exc:
         return JSONResponse({'error':str(exc)},status_code=400)
@@ -1409,12 +1716,24 @@ async def gallery_save(req: Request):
         if parsed.netloc and parsed.netloc not in allowed:
             return JSONResponse({'error':'请提供当前生成结果的文件名'},status_code=400)
         name = parsed.path.rsplit('/',1)[-1]
-    if (not isinstance(name,str) or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',name)
+    if (not isinstance(name,str) or not _IMAGE_NAME_RE.fullmatch(name)
             or body.get('provider',CFG['runtime_provider']) != CFG['runtime_provider']):
         return JSONResponse({'error':'图片文件名或来源无效'},status_code=400)
     try:
         path = await asyncio.to_thread(_fetch_gallery_image,name)
         item = await asyncio.to_thread(_remember_image,path,body)
+        if not item.get('cloud_url') and await asyncio.to_thread(CLOUD_GALLERY.should_auto_sync):
+            try:
+                png_bytes = await asyncio.to_thread(path.read_bytes)
+                pushed = await asyncio.to_thread(CLOUD_GALLERY.push_image, png_bytes, name)
+                synced_at = int(time.time() * 1000)
+                item = await asyncio.to_thread(_remember_image, path, {
+                    'cloud_url': pushed['url'],
+                    'cloud_provider': pushed['provider'],
+                    'cloud_synced_at': synced_at,
+                })
+            except Exception as exc:
+                log.warning('云图床自动同步失败（已保留本地图库记录）：%s', str(exc)[:200])
         return {'ok':True,'item':_gallery_item(item)}
     except ImageFetchError as exc:
         return JSONResponse({'error':exc.message},status_code=exc.status)
@@ -1424,13 +1743,296 @@ async def gallery_save(req: Request):
         return JSONResponse({'error':'图库保存暂未完成，请重试'},status_code=503)
 
 
+@app.get('/api/gallery/projects')
+async def gallery_projects_list():
+    try:
+        await asyncio.to_thread(_scan_gallery)
+        projects = await asyncio.to_thread(GALLERY_LIBRARY.list_projects)
+        return {'projects': projects}
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '图库项目读取失败，请稍后重试'}, status_code=503)
+
+
+@app.post('/api/gallery/projects')
+async def gallery_projects_create(req: Request):
+    body = await _read_json(req)
+    try:
+        project = await asyncio.to_thread(GALLERY_LIBRARY.create_project, body.get('name'))
+        return {'ok': True, 'project': project}
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '项目创建失败，请稍后重试'}, status_code=503)
+
+
+@app.patch('/api/gallery/projects/{name}')
+async def gallery_projects_rename(name: str, req: Request):
+    body = await _read_json(req)
+    new_name = body.get('new_name') if 'new_name' in body else body.get('name')
+    try:
+        project = await asyncio.to_thread(GALLERY_LIBRARY.rename_project, name, new_name)
+        return {'ok': True, 'project': project}
+    except GalleryNotFoundError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=404)
+    except GalleryConflictError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '项目重命名失败，请稍后重试'}, status_code=503)
+
+
+@app.delete('/api/gallery/projects/{name}')
+async def gallery_projects_delete(name: str):
+    try:
+        result = await asyncio.to_thread(GALLERY_LIBRARY.delete_project, name)
+        return {'ok': True, **result}
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '项目删除失败，请稍后重试'}, status_code=503)
+
+
+def _batch_zip_sync(items: list[tuple[str, str]]) -> bytes:
+    if len(items) > _MAX_ZIP_ITEMS:
+        raise ImageFetchError(400, f'单次最多导出 {_MAX_ZIP_ITEMS} 张图片')
+    current_provider = CFG['runtime_provider']
+    buf = io.BytesIO()
+    total_bytes = 0
+    written = 0
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
+        for provider, name in items:
+            if provider != current_provider:
+                continue
+            try:
+                path = _fetch_gallery_image(name)
+                png_bytes = path.read_bytes()
+            except (ImageFetchError, OSError):
+                continue
+            total_bytes += len(png_bytes)
+            if total_bytes > _MAX_ZIP_TOTAL_BYTES:
+                raise ImageFetchError(413, '导出压缩包超过 256 MB 限制，请分批导出')
+            meta = GALLERY_LIBRARY.get_item(provider, name) or {'provider': provider, 'name': name}
+            zf.writestr(name, png_bytes)
+            stem = name[:-4] if name.endswith('.png') else name
+            zf.writestr(f'{stem}.json', json.dumps(meta, ensure_ascii=False, indent=2).encode('utf-8'))
+            written += 1
+    if not written:
+        raise ImageFetchError(404, '没有可导出的图片')
+    return buf.getvalue()
+
+
+def _batch_delete_sync(items: list[tuple[str, str]], delete_cloud: bool) -> dict:
+    current_provider = CFG['runtime_provider']
+    deleted = 0
+    skipped = 0
+    cloud_urls: list[str] = []
+    for provider, name in items:
+        if provider != current_provider:
+            skipped += 1
+            continue
+        existing = GALLERY_LIBRARY.get_item(provider, name) if delete_cloud else None
+        if existing and existing.get('cloud_url'):
+            cloud_urls.append(existing['cloud_url'])
+        deleted_db = GALLERY_LIBRARY.delete(provider, name)
+        removed_disk = IMAGE_CACHE.discard(name)
+        if deleted_db or removed_disk:
+            deleted += 1
+    cloud_deleted = 0
+    cloud_error = None
+    if delete_cloud and cloud_urls:
+        try:
+            res = CLOUD_GALLERY.delete_remote(cloud_urls)
+            cloud_deleted = res.get('deleted', 0)
+        except CloudGalleryError as exc:
+            cloud_error = exc.message
+    payload = {'ok': True, 'action': 'delete', 'deleted': deleted, 'skipped': skipped, 'cloud_deleted': cloud_deleted}
+    if cloud_error:
+        payload['cloud_error'] = cloud_error
+    return payload
+
+
+def _batch_cloud_push_sync(items: list[tuple[str, str]]) -> dict:
+    # Fail fast when cloud gallery endpoint is not configured.
+    if not CLOUD_GALLERY.public_config().get('configured'):
+        raise CloudGalleryError(400, '云图床尚未配置端点地址')
+    current_provider = CFG['runtime_provider']
+    results = []
+    errors = []
+    for provider, name in items:
+        if provider != current_provider:
+            errors.append({'provider': provider, 'name': name, 'error': '仅支持推送当前面板来源的图片'})
+            continue
+        try:
+            path = _fetch_gallery_image(name)
+            png_bytes = path.read_bytes()
+            pushed = CLOUD_GALLERY.push_image(png_bytes, name)
+            synced_at = int(time.time() * 1000)
+            updated_item = _remember_image(path, {
+                'cloud_url': pushed['url'],
+                'cloud_provider': pushed['provider'],
+                'cloud_synced_at': synced_at,
+            })
+            results.append({
+                'provider': provider,
+                'name': name,
+                'ok': True,
+                'cloud_url': pushed['url'],
+                'cloud_provider': pushed['provider'],
+                'cloud_synced_at': synced_at,
+                'item': _gallery_item(updated_item),
+            })
+        except (CloudGalleryError, ImageFetchError, ValueError, OSError, sqlite3.Error) as exc:
+            errors.append({'provider': provider, 'name': name, 'error': str(exc)})
+    return {
+        'ok': len(results) > 0,
+        'action': 'cloud_push',
+        'pushed': len(results),
+        'results': results,
+        'errors': errors,
+    }
+
+
+def _batch_tag_sync(items: list[tuple[str, str]], tags, tag_mode: str) -> int:
+    validated = _gallery_metadata({'tags': tags}).get('tags', [])
+    if tag_mode in ('replace', 'set'):
+        return GALLERY_LIBRARY.batch_update(items, tags=validated)
+    if tag_mode not in ('add', 'remove'):
+        raise ValueError('tag_mode 仅支持 replace、set、add 或 remove')
+    updated = 0
+    for provider, name in items:
+        existing = GALLERY_LIBRARY.get_item(provider, name)
+        if not existing:
+            continue
+        current_tags = list(existing.get('tags') or [])
+        if tag_mode == 'add':
+            merged = current_tags + validated
+        else:
+            drop = {t.lower() for t in validated}
+            merged = [t for t in current_tags if t.lower() not in drop]
+        GALLERY_LIBRARY.record(provider, name, {'tags': merged})
+        updated += 1
+    return updated
+
+
+@app.post('/api/gallery/batch')
+async def gallery_batch(req: Request):
+    body = await _read_json(req)
+    action = body.get('action')
+    if not isinstance(action, str):
+        return JSONResponse({'error': '缺少批量操作类型 action'}, status_code=400)
+    try:
+        items = _parse_batch_items(body.get('items'))
+        if action == 'move':
+            project = body.get('project')
+            if project is None:
+                return JSONResponse({'error': 'move 操作需要提供 project 字段'}, status_code=400)
+            if project == '__none__':
+                project = ''
+            updated = await asyncio.to_thread(GALLERY_LIBRARY.batch_update, items, project=project)
+            return {'ok': True, 'action': 'move', 'updated': updated, 'project': project}
+        if action == 'tag':
+            if 'tags' not in body or body.get('tags') is None:
+                return JSONResponse({'error': 'tag 操作需要提供 tags 列表'}, status_code=400)
+            tag_mode = body.get('mode') or body.get('tag_mode') or 'replace'
+            updated = await asyncio.to_thread(_batch_tag_sync, items, body.get('tags'), tag_mode)
+            return {'ok': True, 'action': 'tag', 'updated': updated}
+        if action == 'favorite':
+            favorite = body.get('favorite')
+            if type(favorite) is not bool:
+                return JSONResponse({'error': 'favorite 操作需要提供布尔值 favorite'}, status_code=400)
+            updated = await asyncio.to_thread(GALLERY_LIBRARY.batch_update, items, favorite=favorite)
+            return {'ok': True, 'action': 'favorite', 'updated': updated, 'favorite': favorite}
+        if action == 'delete':
+            raw_delete_cloud = body.get('delete_cloud')
+            if raw_delete_cloud is None:
+                delete_cloud = await asyncio.to_thread(CLOUD_GALLERY.should_delete_remote)
+            elif type(raw_delete_cloud) is bool:
+                delete_cloud = raw_delete_cloud
+            else:
+                return JSONResponse({'error': 'delete_cloud 应为布尔值'}, status_code=400)
+            return await asyncio.to_thread(_batch_delete_sync, items, delete_cloud)
+        if action == 'zip':
+            zip_bytes = await asyncio.to_thread(_batch_zip_sync, items)
+            filename = f'moss-gallery-{int(time.time())}.zip'
+            return Response(
+                zip_bytes,
+                media_type='application/zip',
+                headers={
+                    'Content-Disposition': f'attachment; filename="{filename}"',
+                    'Cache-Control': 'no-store',
+                    'X-Content-Type-Options': 'nosniff',
+                },
+            )
+        if action == 'cloud_push':
+            res = await asyncio.to_thread(_batch_cloud_push_sync, items)
+            status = 200 if res['pushed'] > 0 else 502
+            return JSONResponse(res, status_code=status)
+        return JSONResponse({'error': f'不支持的批量操作：{action}'}, status_code=400)
+    except CloudGalleryError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '批量操作暂未完成，请重试'}, status_code=503)
+
+
+@app.post('/api/gallery/import')
+async def gallery_import(req: Request):
+    content_type = req.headers.get('content-type', '')
+    raw_body = bytearray()
+    async for chunk in req.stream():
+        raw_body.extend(chunk)
+        if len(raw_body) > _MAX_IMPORT_BODY_BYTES:
+            return JSONResponse({'error': '导入请求体超过 64 MB 限制'}, status_code=413)
+    body_bytes = bytes(raw_body)
+    try:
+        if content_type.lower().startswith('multipart/form-data'):
+            raw_images, meta = await asyncio.to_thread(_parse_multipart_import, content_type, body_bytes)
+        else:
+            try:
+                body = json.loads(body_bytes) if body_bytes else {}
+            except (ValueError, UnicodeError):
+                return JSONResponse({'error': '请求体必须是合法 JSON 对象'}, status_code=422)
+            if not isinstance(body, dict):
+                return JSONResponse({'error': '请求体必须是 JSON 对象'}, status_code=422)
+            raw_images = []
+            if 'image' in body and body['image'] is not None:
+                raw_images.append(_decode_json_import_image(body['image']))
+            elif isinstance(body.get('images'), list):
+                if len(body['images']) > _MAX_IMPORT_FILES:
+                    return JSONResponse({'error': f'单次最多导入 {_MAX_IMPORT_FILES} 张图片'}, status_code=400)
+                raw_images = [_decode_json_import_image(entry) for entry in body['images']]
+            meta = {k: body[k] for k in ('project', 'prompt', 'basePrompt', 'neg', 'wf', 'tags', 'favorite', 'steps', 'seed', 'artist')
+                    if k in body and body[k] is not None}
+        imported = await asyncio.to_thread(_import_images_sync, raw_images, meta)
+        return {'ok': True, 'count': len(imported), 'item': imported[0], 'items': imported}
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (ValueError, UnicodeDecodeError) as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '图片导入暂未完成，请重试'}, status_code=503)
+
+
 @app.delete('/api/gallery/{provider}/{name}')
 async def gallery_delete(provider: str,name: str):
-    if provider != CFG['runtime_provider'] or not re.fullmatch(r'moss_\d{1,13}_[0-9a-f]{8}\.png',name):
+    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
     try:
+        cloud_url = None
+        if await asyncio.to_thread(CLOUD_GALLERY.should_delete_remote):
+            existing = await asyncio.to_thread(GALLERY_LIBRARY.get_item, provider, name)
+            cloud_url = existing.get('cloud_url') if existing else None
         deleted=await asyncio.to_thread(GALLERY_LIBRARY.delete,provider,name)
         removed=await asyncio.to_thread(IMAGE_CACHE.discard,name)
+        if cloud_url:
+            try:
+                await asyncio.to_thread(CLOUD_GALLERY.delete_remote, [cloud_url])
+            except CloudGalleryError as exc:
+                log.warning('云图床同步删除失败（已删除本地作品）：%s', exc.message)
         return {'ok':True,'deleted':deleted or removed}
     except ImageFetchError as exc:
         return JSONResponse({'error':exc.message},status_code=exc.status)
@@ -1438,10 +2040,142 @@ async def gallery_delete(provider: str,name: str):
         return JSONResponse({'error':'图库删除暂未完成，请重试'},status_code=503)
 
 
+@app.get('/api/gallery/{provider}/{name}/thumbnail')
+async def gallery_thumbnail(provider: str, name: str):
+    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=404)
+    try:
+        data, media_type = await asyncio.to_thread(_fetch_gallery_variant, name, 'thumbnail')
+        return Response(
+            data,
+            media_type=media_type,
+            headers={
+                'Cache-Control': 'private, max-age=31536000, immutable',
+                'X-Content-Type-Options': 'nosniff',
+            },
+        )
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '缩略图读取失败，请重试'}, status_code=503)
+
+
+@app.get('/api/gallery/{provider}/{name}/preview')
+async def gallery_preview(provider: str, name: str):
+    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
+        raise HTTPException(status_code=404)
+    try:
+        data, media_type = await asyncio.to_thread(_fetch_gallery_variant, name, 'preview')
+        return Response(
+            data,
+            media_type=media_type,
+            headers={
+                'Cache-Control': 'private, max-age=31536000, immutable',
+                'X-Content-Type-Options': 'nosniff',
+            },
+        )
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '预览图读取失败，请重试'}, status_code=503)
+
+
+@app.get('/api/cloud-gallery/config')
+async def cloud_gallery_config_get():
+    try:
+        return await asyncio.to_thread(CLOUD_GALLERY.public_config)
+    except CloudGalleryError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+
+
+@app.put('/api/cloud-gallery/config')
+async def cloud_gallery_config_put(req: Request):
+    body = await _read_json(req)
+    try:
+        cfg = await asyncio.to_thread(CLOUD_GALLERY.update_config, body)
+        return {'ok': True, **cfg}
+    except CloudGalleryError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+
+
+@app.post('/api/cloud-gallery/test')
+async def cloud_gallery_test(req: Request):
+    raw = await req.body()
+    override = None
+    if raw and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, UnicodeError):
+            return JSONResponse({'ok': False, 'error': '请求体必须是合法 JSON 对象'}, status_code=422)
+        if not isinstance(parsed, dict):
+            return JSONResponse({'ok': False, 'error': '请求体必须是 JSON 对象'}, status_code=422)
+        override = parsed or None
+    try:
+        return await asyncio.to_thread(CLOUD_GALLERY.test_connection, override)
+    except CloudGalleryError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/cloud-gallery/push')
+async def cloud_gallery_push(req: Request):
+    body = await _read_json(req)
+    provider = body.get('provider', CFG['runtime_provider'])
+    name = body.get('name')
+    if provider != CFG['runtime_provider'] or not isinstance(name, str) or not _IMAGE_NAME_RE.fullmatch(name):
+        return JSONResponse({'error': '图片文件名或来源无效'}, status_code=400)
+    try:
+        path = await asyncio.to_thread(_fetch_gallery_image, name)
+        png_bytes = await asyncio.to_thread(path.read_bytes)
+        pushed = await asyncio.to_thread(CLOUD_GALLERY.push_image, png_bytes, name)
+        synced_at = int(time.time() * 1000)
+        item = await asyncio.to_thread(_remember_image, path, {
+            'cloud_url': pushed['url'],
+            'cloud_provider': pushed['provider'],
+            'cloud_synced_at': synced_at,
+        })
+        return {
+            'ok': True,
+            'url': pushed['url'],
+            'cloud_url': pushed['url'],
+            'provider': pushed['provider'],
+            'cloud_provider': pushed['provider'],
+            'cloud_synced_at': synced_at,
+            'item': _gallery_item(item),
+        }
+    except CloudGalleryError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '云图床同步失败，请稍后重试'}, status_code=503)
+
+
+@app.post('/api/cloud-gallery/delete-remote')
+async def cloud_gallery_delete_remote(req: Request):
+    body = await _read_json(req)
+    urls = body.get('urls')
+    if urls is None and isinstance(body.get('url'), str):
+        urls = [body['url']]
+    try:
+        result = await asyncio.to_thread(CLOUD_GALLERY.delete_remote, urls)
+        cleared = await asyncio.to_thread(GALLERY_LIBRARY.clear_cloud_urls, result['urls'])
+        return {'ok': True, 'deleted': result['deleted'], 'cleared': cleared, 'urls': result['urls']}
+    except CloudGalleryError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '云图床删除后更新图库失败，请重试'}, status_code=503)
+
+
 @app.get("/v1/models")
 @app.get("/models")
 @app.post("/v1/images/generations")
 @app.post("/images/generations")
+@app.post("/v1/images/edits")
+@app.post("/images/edits")
 @app.post("/ai/generate-image")
 @app.post("/ai/generate-image-stream")
 @app.post("/ai/upscale")

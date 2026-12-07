@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )
-SEEN = {"prompt": None}
+SEEN = {"prompt": None, "uploads": []}
 
 
 class H(BaseHTTPRequestHandler):
@@ -43,6 +43,11 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length", 0))
         raw = self.rfile.read(n)
+        if self.path.startswith("/upload/image"):
+            idx = len(SEEN["uploads"]) + 1
+            name = f"mock_upload_{idx}.png"
+            SEEN["uploads"].append(name)
+            return self._json({"name": name, "subfolder": "", "type": "input"})
         if self.path.startswith("/prompt"):
             SEEN["prompt"] = json.loads(raw)
             with open("last_workflow.json", "w", encoding="utf-8") as f:
