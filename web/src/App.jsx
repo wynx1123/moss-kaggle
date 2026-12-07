@@ -15,6 +15,13 @@ import {
 import { MOSS_PROFILES, parseAndExpandSeeds } from './mossPresets.js';
 import { buildLoraOverridesPayload, mergeWorkflowLoraSlots } from './loraSlots.js';
 import { appendTagDedup, applyArtistPrompt, applyStyleTemplate } from './promptTools.js';
+import {
+  createRecentResultsController,
+  extractRecentFilename,
+  galleryRecordIdentity,
+  mergeRecentItemsIntoHistory,
+  mergeSingleResultIntoHistory,
+} from './recentResults.js';
 import DrawPage from './pages/DrawPage.jsx';
 import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
@@ -92,6 +99,12 @@ export default function App() {
   const [jobs, setJobs] = useState([]);
   const abortMapRef = useRef(new Map());
   const runningRef = useRef(false);
+  const deletedGalleryIdsRef = useRef(new Set());
+  const prevPhaseRef = useRef(null);
+  const statusPhaseRef = useRef('checking');
+  const hydrateGalleryItemRef = useRef(null);
+  const refreshGalleryRef = useRef(null);
+  const recentControllerRef = useRef(null);
 
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -209,7 +222,16 @@ export default function App() {
       } else {
         void refreshProjects();
       }
-      setLightboxItem((prev) => {
+      for (const item of targets) {
+      const id = galleryRecordIdentity({ ...item, provider: item.provider || currentProvider });
+      if (id) deletedGalleryIdsRef.current.add(id);
+      const name = extractRecentFilename(item);
+      if (name) deletedGalleryIdsRef.current.add(name);
+    }
+    setSessionHistory((prev) =>
+      prev.filter((h) => !targets.some((t) => extractRecentFilename(t) && extractRecentFilename(t) === extractRecentFilename(h))),
+    );
+    setLightboxItem((prev) => {
         if (!prev?.name) return prev;
         const found = list.find(
           (g) => g.name === prev.name && (g.provider || currentProvider) === (prev.provider || currentProvider),
@@ -224,6 +246,53 @@ export default function App() {
   }, [hydrateGalleryItem, refreshProjects, currentProvider, addToast]);
 
   useEffect(() => {
+    hydrateGalleryItemRef.current = hydrateGalleryItem;
+  }, [hydrateGalleryItem]);
+
+  useEffect(() => {
+    refreshGalleryRef.current = refreshGallery;
+  }, [refreshGallery]);
+
+  useEffect(() => {
+    statusPhaseRef.current = status?.phase || 'checking';
+  }, [status?.phase]);
+
+  if (!recentControllerRef.current) {
+    recentControllerRef.current = createRecentResultsController({
+      fetchRecent: () => StudioApi.getRecentResults(),
+      onSyncItems: (items, skipJob) => {
+        let added = 0;
+        const mapper = hydrateGalleryItemRef.current;
+        setSessionHistory((prev) => {
+          const merged = mergeRecentItemsIntoHistory(prev, items, {
+            skipJob,
+            deletedIds: deletedGalleryIdsRef.current,
+            maxItems: 30,
+            mapItem: mapper ? (record) => mapper(record) : null,
+          });
+          added = merged.addedCount;
+          return merged.addedCount > 0 ? merged.history : prev;
+        });
+        if (added > 0 && typeof refreshGalleryRef.current === 'function') {
+          void refreshGalleryRef.current();
+        }
+      },
+    });
+  }
+
+  const syncRecentResults = useCallback((skipJob = null) => {
+    return recentControllerRef.current.sync(skipJob);
+  }, []);
+
+  useEffect(() => {
+    const phase = status?.phase || 'checking';
+    if (phase === 'ready' && prevPhaseRef.current !== 'ready') {
+      void syncRecentResults();
+    }
+    prevPhaseRef.current = phase;
+  }, [status?.phase, syncRecentResults]);
+
+  useEffect(() => {
     void refreshStatus();
     void refreshWorkflows();
     void refreshArtists();
@@ -232,8 +301,20 @@ export default function App() {
     const timer = setInterval(() => {
       if (!document.hidden) void refreshStatus();
     }, 5000);
-    return () => clearInterval(timer);
-  }, [refreshStatus, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig]);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void refreshStatus();
+        if (statusPhaseRef.current === 'ready') {
+          void syncRecentResults();
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [refreshStatus, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig, syncRecentResults]);
 
   // Profile selection
   const handleSelectProfile = (id) => {
@@ -347,24 +428,18 @@ export default function App() {
       if (Array.isArray(snap.loras) && snap.loras.length) body.loras = snap.loras;
       if (snap.seed) body.seed = snap.seed;
 
-      try {
-        const res = await generateWithProgress(body, {
-          signal: controller.signal,
-          onProgress: (pkt) => {
-            setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, progress: pkt } : j)));
-          },
-        });
-        const first = res?.data?.[0];
+      const commitCompletedImage = (first, toastMessage = '图片生成完成') => {
         if (!first?.url) throw new Error('生成完成但未返回图片地址');
-        const filename = extractFilenameFromUrl(first.url);
+        const filename = first.name || extractFilenameFromUrl(first.url);
+        const provider = first.provider || currentProvider;
         const imageName = filename || `moss_${Math.floor(Date.now() / 1000)}.png`;
         const imageItem = {
-          id: `${currentProvider}:${filename || Date.now()}`,
-          provider: currentProvider,
+          id: `${provider}:${filename || Date.now()}`,
+          provider,
           name: imageName,
           url: first.url,
-          thumbUrl: filename ? resolveGalleryThumbUrl({ provider: currentProvider, name: filename }, currentProvider, edgeConfig) : first.url,
-          previewUrl: filename ? resolveGalleryPreviewUrl({ provider: currentProvider, name: filename }, currentProvider, edgeConfig) : first.url,
+          thumbUrl: filename ? resolveGalleryThumbUrl({ provider, name: filename }, currentProvider, edgeConfig) : first.url,
+          previewUrl: filename ? resolveGalleryPreviewUrl({ provider, name: filename }, currentProvider, edgeConfig) : first.url,
           prompt: snap.prompt,
           basePrompt: snap.basePrompt || snap.prompt,
           neg: snap.negative_prompt,
@@ -377,17 +452,17 @@ export default function App() {
           favorite: false,
           project: '',
           tags: [],
-          t: Date.now(),
+          t: Number(first.t) || Date.now(),
         };
 
         setLatestImage(imageItem);
-        setSessionHistory((prev) => [imageItem, ...prev].slice(0, 30));
+        setSessionHistory((prev) => mergeSingleResultIntoHistory(prev, imageItem, { maxItems: 30 }));
         setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, status: 'done', result: imageItem, progress: { phase: '已完成', percent: 100 } } : j)));
 
         // Persist metadata to shared gallery library & optional background auto-sync to JSimages/R2
         if (filename) {
           StudioApi.saveGalleryRecord({
-            provider: currentProvider,
+            provider,
             name: filename,
             prompt: imageItem.prompt,
             basePrompt: imageItem.basePrompt,
@@ -405,7 +480,7 @@ export default function App() {
               const cfg = cloudConfigRef.current;
               if (cfg?.enabled && cfg?.auto_sync) {
                 try {
-                  const pushed = await StudioApi.pushToCloudGallery({ provider: currentProvider, name: filename });
+                  const pushed = await StudioApi.pushToCloudGallery({ provider, name: filename });
                   if (pushed?.ok || pushed?.url) {
                     addToast('已自动推送到云端图库 (JSimages)', 'good');
                     await refreshGallery();
@@ -417,17 +492,78 @@ export default function App() {
             })
             .catch(() => {});
         }
-        addToast('图片生成完成', 'good');
+        addToast(toastMessage, 'good');
+      };
+
+      try {
+        const res = await generateWithProgress(body, {
+          signal: controller.signal,
+          onProgress: (pkt) => {
+            setJobs((prev) => prev.map((j) => (j.id === nextJob.id ? { ...j, progress: pkt } : j)));
+          },
+        });
+        commitCompletedImage(res?.data?.[0]);
       } catch (err) {
-        const cancelled = controller.signal.aborted;
+        let cancelled = controller.signal.aborted || err?.name === 'AbortError';
+        let failureMessage = err?.message || '生成失败';
+
+        if (!cancelled && err?.jobId) {
+          // Gateway already accepted this job before the SSE stream dropped:
+          // wait for its outcome via `/api/recent-results` instead of losing the image or resubmitting.
+          setJobs((prev) =>
+            prev.map((j) =>
+              j.id === nextJob.id
+                ? {
+                    ...j,
+                    progress: {
+                      phase: '连接中断，正在等待 GPU 返回结果…',
+                      transport: 'reconnecting',
+                      current: null,
+                      total: null,
+                      percent: null,
+                    },
+                  }
+                : j,
+            ),
+          );
+          let found = null;
+          try {
+            found = await recentControllerRef.current.waitForJob(err.jobId, controller.signal);
+          } catch (waitErr) {
+            if (controller.signal.aborted || waitErr?.name === 'AbortError') {
+              cancelled = true;
+            }
+          }
+          if (!cancelled && found && found.status === 'complete') {
+            commitCompletedImage(
+              {
+                url: found.url,
+                provider: found.provider,
+                name: found.name,
+                seed: found.seed ?? snap.seed ?? null,
+                t: Number(found.t) || Date.now(),
+              },
+              '断线重连成功，已找回生成图片',
+            );
+            return;
+          }
+          if (!cancelled && found) {
+            if (found.status === 'error') {
+              failureMessage = found.message || '生成失败';
+            } else if (found.status === 'deleted') {
+              failureMessage = '这张图已从图库删除';
+            }
+          }
+        }
+
         setJobs((prev) =>
           prev.map((j) =>
             j.id === nextJob.id
-              ? { ...j, status: cancelled ? 'cancelled' : 'failed', error: cancelled ? '已取消' : err.message || '生成失败' }
+              ? { ...j, status: cancelled ? 'cancelled' : 'failed', error: cancelled ? '已取消' : failureMessage }
               : j,
           ),
         );
-        if (!cancelled) addToast('生成失败：' + (err.message || '未知错误'), 'bad');
+        if (!cancelled) addToast('生成失败：' + failureMessage, 'bad');
       } finally {
         abortMapRef.current.delete(nextJob.id);
         runningRef.current = false;
@@ -561,6 +697,15 @@ export default function App() {
         }
       }
     }
+    for (const item of targets) {
+      const id = galleryRecordIdentity({ ...item, provider: item.provider || currentProvider });
+      if (id) deletedGalleryIdsRef.current.add(id);
+      const name = extractRecentFilename(item);
+      if (name) deletedGalleryIdsRef.current.add(name);
+    }
+    setSessionHistory((prev) =>
+      prev.filter((h) => !targets.some((t) => extractRecentFilename(t) && extractRecentFilename(t) === extractRecentFilename(h))),
+    );
     setLightboxItem((prev) => {
       if (!prev?.name) return prev;
       const deleted = targets.some(

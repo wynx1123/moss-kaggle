@@ -144,6 +144,30 @@ export async function generateWithProgress(payload, { signal, onProgress, onHear
 
 export const StudioApi = {
   getStatus: () => apiRequest('api/status', { timeoutMs: 12000 }),
+  getRecentResults: async () => {
+    const response = await fetch('api/recent-results', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+    });
+    if (response.status === 401) {
+      if (typeof window !== 'undefined') window.location.assign('login');
+      throw new Error('登录已失效，请重新登录');
+    }
+    if (!response.ok) {
+      return { ok: false, status: response.status, available: false, items: null };
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      return { ok: false, status: response.status, available: false, items: null };
+    }
+    if (data?.available === false || !Array.isArray(data?.items)) {
+      return { ok: false, status: response.status, available: false, items: null };
+    }
+    return { ok: true, status: response.status, available: true, items: data.items };
+  },
   setPower: (action) => apiRequest('api/power', { method: 'POST', json: { action }, timeoutMs: 25000 }),
   getPowerSettings: () => apiRequest('api/power-settings', { timeoutMs: 12000 }),
   savePowerSettings: (settings) => apiRequest('api/power-settings', { method: 'POST', json: settings, timeoutMs: 15000 }),

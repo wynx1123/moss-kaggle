@@ -251,6 +251,7 @@ STATE = {
     "push_at": POWER.snapshot().get('push_at', 0.0),
     "last_error": "",
     "steps": 8,
+    "kaggle_failures": 0,    # 连续 UNKNOWN / ERR:* 次数
 }
 
 _HEALTH_LOCK = threading.Lock()
@@ -535,10 +536,15 @@ def kaggle_status() -> str:
     try:
         r = subprocess.run(["kaggle", "kernels", "status", CFG["kernel"]],
                            capture_output=True, text=True, timeout=20, env=_env())
-        m = re.search(r'status "([A-Za-z._]+)"', (r.stdout or "") + (r.stderr or ""))
+        output = (r.stdout or "") + (r.stderr or "")
+        m = re.search(r'status "([A-Za-z._]+)"', output)
         if m:
             return m.group(1).split(".")[-1].upper()
-        return "UNKNOWN"
+        if r.returncode and not re.search(r'\b404\b|not found', output, re.IGNORECASE):
+            # 认证失败、限流、网络错误等：不能当作「没有运行记录」。
+            lines = [line.strip() for line in output.splitlines() if line.strip()]
+            return "ERR:" + (lines[-1] if lines else f"kaggle CLI 退出码 {r.returncode}")[:60]
+        return "UNKNOWN"   # 例如从未推送过的 kernel（404）
     except Exception as e:
         return "ERR:" + str(e)[:60]
 
@@ -798,12 +804,49 @@ def poll_colab():
             WORKFLOW_LIBRARY.sync(url, data.get('instance'))
         else:
             WORKFLOW_LIBRARY.observe(url, data.get('instance'))
-    if COLAB_CONTROL: lifecycle_tick()
+    if COLAB_CONTROL:
+        lifecycle_tick()
+        _maybe_import_recent()
 
 
 # 过渡阶段每次 poller 循环（约 5 秒）都查 Kaggle，稳定阶段 20 秒一次。
 KAGGLE_FAST_PHASES = {'checking', 'booting', 'deploying', 'stopping'}
 KAGGLE_FAST_STATUSES = {'QUEUED', 'CANCEL_REQUESTED', 'CANCEL_ACKNOWLEDGED', 'UNKNOWN'}
+
+
+# 连续这么多次拿不到 Kaggle 状态（UNKNOWN / ERR:*）才判定为出错，避免一次抖动就改状态。
+KAGGLE_FAILURE_LIMIT = 3
+
+
+def _handle_kaggle_unavailable(k: str) -> None:
+    """Kaggle 没给出有效状态时，让「检查状态中」有出口，否则开机永远被拒绝。
+
+    只处理 checking：其他阶段已有确定的依据（就绪实例、开机 / 关机流程和超时保护），
+    一次 UNKNOWN 不足以推翻。停止请求永远优先（检查与写入在同一把锁内）。
+    """
+    with LOCK:
+        # 与 _handle_power 相同的加锁顺序（LOCK → POWER），开机 / 关机请求不会和这里交错。
+        policy = POWER.snapshot()
+        if PUSH_RUNNING or PUSH_CANCEL.is_set() or STATE['phase'] != 'checking':
+            return
+        failures = STATE.get('kaggle_failures', 0)
+        awaiting = policy.get('awaiting_run')
+        if k == 'UNKNOWN' and policy['desired'] != 'on' and not awaiting:
+            # 例如从未推送过的 kernel：`kaggle kernels status` 返回 404，没有运行记录。
+            STATE.update(phase='off', url=None, detail='Kaggle 尚无运行记录，可以开机')
+        elif failures >= KAGGLE_FAILURE_LIMIT and awaiting and policy['desired'] == 'on':
+            # 面板重启前刚推送过：交给 booting 的启动 / 排队超时保护，不重复推送。
+            STATE.update(phase='booting', detail='已提交开机，等待 Kaggle 返回运行状态')
+        elif failures >= KAGGLE_FAILURE_LIMIT:
+            reason = k[4:].strip() if k.startswith('ERR:') else 'Kaggle 没有返回可识别的运行状态'
+            reason = reason or 'Kaggle CLI 出错'
+            STATE.update(phase='error', detail=f'连续 {failures} 次无法获取 Kaggle 状态：{reason}',
+                         last_error=f'Kaggle 状态查询失败：{reason}'[:200])
+        else:
+            return
+        STATE['since'] = time.time()
+        new_phase, detail = STATE['phase'], STATE['detail']
+    log.info("状态 checking → %s：%s", new_phase, detail)
 
 
 def _kaggle_poll_interval() -> int:
@@ -837,6 +880,9 @@ def poller():
                     # describe the old run; _do_push bumps the epoch to drop it.
                     if STATE.get('kaggle_epoch', 0) == epoch:
                         STATE['kaggle'] = st
+                        # 连续拿不到有效状态（UNKNOWN / ERR:*）的次数；任何有效状态都清零。
+                        failed = st == 'UNKNOWN' or str(st).startswith('ERR:')
+                        STATE['kaggle_failures'] = STATE.get('kaggle_failures', 0) + 1 if failed else 0
 
             # 隧道地址随时可能变（重启就是新域名）：从最新往旧找，选第一个还活着的
             if now - last_ntfy > 60 and not CFG.get("force_url") and not PUSH_RUNNING:
@@ -941,7 +987,10 @@ def poller():
                     POWER.update(desired='off', confirmed_at=now)
                 elif STATE['phase'] == 'off' and not POWER.snapshot().get('confirmed_at'):
                     POWER.update(confirmed_at=now)
+            elif k == 'UNKNOWN' or str(k).startswith('ERR:'):
+                _handle_kaggle_unavailable(k)
             lifecycle_tick(now)
+            _maybe_import_recent(now)
             if STATE["phase"] == "ready" and STATE.get("url"):
                 try:
                     WORKFLOW_LIBRARY.sync(STATE["url"], ready_instance)
@@ -1431,11 +1480,11 @@ async def colab_image(name: str, req: Request):
     return await proxy_client(req, '/files/' + name, b'')
 
 
-def _fetch_gallery_image(name):
+def _fetch_gallery_image(name, url=None):
     provider=CFG['runtime_provider']
     if GALLERY_LIBRARY.is_deleted(provider,name):
         raise ImageFetchError(404,'作品已删除')
-    path=IMAGE_CACHE.fetch(STATE.get('url'),name,GATEWAY_KEY)
+    path=IMAGE_CACHE.fetch(url or STATE.get('url'),name,GATEWAY_KEY)
     if GALLERY_LIBRARY.is_deleted(provider,name):
         IMAGE_CACHE.discard(name)
         raise ImageFetchError(404,'作品已删除')
@@ -1671,6 +1720,129 @@ def _import_images_sync(raw_images: list[bytes], metadata: dict) -> list[dict]:
         item = _remember_image(path, metadata)
         imported.append(_gallery_item(item))
     return imported
+
+
+# ---------------------------------------------------------------- recent results
+# 浏览器断线后网关仍会跑完并保存图片，记在「最近完成」列表里（有上限）。面板定期
+# 及前端重连时拉取，把图片存入缓存和图库；按 job_id 和文件名去重，重复拉取不会重复入库。
+RECENT_RESULT_FIELDS = ('prompt', 'neg', 'seed', 'steps', 'size', 'upscale')
+RECENT_IMPORT_LOCK = threading.Lock()
+RECENT_IMPORTED: collections.OrderedDict = collections.OrderedDict()   # job_id -> 已处理的条目
+RECENT_IMPORTED_LIMIT = 200
+RECENT_SYNC = {'at': 0.0, 'running': False}
+RECENT_SYNC_SECONDS = 30
+_JOB_ID = re.compile(r'[0-9a-f]{32}')
+_IMAGE_NAME = re.compile(r'moss_\d{1,13}_[0-9a-f]{8}\.png')
+
+
+def _recent_gallery_enabled() -> bool:
+    return bool(COLAB_CONTROL) or CFG.get('runtime_provider') == 'kaggle'
+
+
+def _fetch_recent(url):
+    try:
+        response = httpx.get(url.rstrip('/') + '/recent-results', headers=gateway_headers(), timeout=8)
+        if response.status_code == 404:
+            return []       # 旧版网关没有这个接口
+        response.raise_for_status()
+        items = response.json().get('items')
+        return items if isinstance(items, list) else []
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return []
+
+
+def _import_recent_item(raw, url):
+    """处理一个网关条目；返回给前端的条目，或 None 表示暂时无法处理、下次重试。"""
+    job_id = raw.get('job_id')
+    if raw.get('status') == 'error':
+        message = raw.get('message') if isinstance(raw.get('message'), str) else ''
+        return {'job_id': job_id, 'status': 'error', 'message': message[:300] or '生成失败'}
+    name = raw.get('name')
+    if raw.get('status') != 'complete' or not isinstance(name, str) or not _IMAGE_NAME.fullmatch(name):
+        return {'job_id': job_id, 'status': 'error', 'message': '网关返回的结果无效'}
+    metadata = {key: raw[key] for key in RECENT_RESULT_FIELDS if raw.get(key) is not None}
+    finished = raw.get('finished_at')
+    if type(finished) in (int, float) and 0 < finished < 32503680000:
+        metadata['t'] = int(finished * 1000)
+    try:
+        path = _fetch_gallery_image(name, url)
+        try:
+            item = _remember_image(path, metadata)
+        except ValueError:
+            item = _remember_image(path)          # 参数不合规时至少保住图片
+    except ImageFetchError as exc:
+        if exc.status == 404 and GALLERY_LIBRARY.is_deleted(CFG['runtime_provider'], name):
+            return {'job_id': job_id, 'status': 'deleted', 'name': name}
+        return None
+    except ValueError:      # GalleryError：期间被用户删除
+        return {'job_id': job_id, 'status': 'deleted', 'name': name}
+    except (OSError, sqlite3.Error):
+        return None
+    return {**_gallery_item(item), 'job_id': job_id, 'status': 'complete'}
+
+
+def import_recent_results(url=None) -> list[dict]:
+    """拉取网关最近完成的任务并入库，返回面板可用的条目（最新在前）。"""
+    url = url or STATE.get('url')
+    if not url or not _recent_gallery_enabled():
+        return []
+    raw_items = _fetch_recent(url)
+    results = []
+    with RECENT_IMPORT_LOCK:
+        for raw in raw_items[:100]:
+            if not isinstance(raw, dict) or not isinstance(raw.get('job_id'), str) or not _JOB_ID.fullmatch(raw['job_id']):
+                continue
+            known = RECENT_IMPORTED.get(raw['job_id'])
+            if known is not None and known['status'] == 'complete' and GALLERY_LIBRARY.is_deleted(known['provider'], known['name']):
+                # 入库后又被用户删除：不能再交给前端补回历史。
+                known = RECENT_IMPORTED[raw['job_id']] = {'job_id': raw['job_id'], 'status': 'deleted', 'name': known['name']}
+            if known is None:
+                known = _import_recent_item(raw, url)
+                if known is None:
+                    continue
+                RECENT_IMPORTED[raw['job_id']] = known
+                while len(RECENT_IMPORTED) > RECENT_IMPORTED_LIMIT:
+                    RECENT_IMPORTED.popitem(last=False)
+            results.append(known)
+    return results
+
+
+def _maybe_import_recent(now=None):
+    """poller 调用：就绪时定期在后台线程入库，不阻塞状态轮询。"""
+    now = time.time() if now is None else now
+    with LOCK:
+        url, phase = STATE.get('url'), STATE['phase']
+        if (phase != 'ready' or not url or not _recent_gallery_enabled() or RECENT_SYNC['running']
+                or now - RECENT_SYNC['at'] < RECENT_SYNC_SECONDS):
+            return False
+        RECENT_SYNC.update(at=now, running=True)
+
+    def run():
+        try:
+            import_recent_results(url)
+        except Exception as exc:
+            log.warning('最近结果入库失败：%s', str(exc)[:200])
+        finally:
+            with LOCK:
+                RECENT_SYNC['running'] = False
+    try:
+        threading.Thread(target=run, name='moss-recent-results', daemon=True).start()
+    except Exception:
+        with LOCK:
+            RECENT_SYNC['running'] = False
+        raise
+    return True
+
+
+@app.get('/api/recent-results')
+async def api_recent_results():
+    if not _recent_gallery_enabled():
+        return {'items': [], 'available': False}
+    try:
+        items = await asyncio.to_thread(import_recent_results)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '图库暂不可用，请稍后重试'}, status_code=503)
+    return {'items': items, 'available': True}
 
 
 @app.get('/api/gallery')

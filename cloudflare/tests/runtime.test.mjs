@@ -296,3 +296,42 @@ test('Colab WebSocket fetch is called without the provider receiver', async () =
   await assert.rejects(client.execute({ runtimeProxyInfo: { url: 'https://proxy.example', token: 'test-token' } }, 'kernel', '', 'marker'), /colab channels.*403/);
   assert.equal(calls, 1);
 });
+
+async function readyGateway(gateway) {
+  const calls = [];
+  const f = fixture('colab', { fetch: async (url, init = {}) => {
+    const path = new URL(url).pathname; calls.push({ path, method: init.method || 'GET' });
+    return gateway(path);
+  } });
+  await f.controller.initialize('colab');
+  await f.controller.update({ desired: 'on', phase: 'ready', url: 'https://gpu.example', endpoint: 'owned-gpu', instance: 'test-instance',
+    start_config: configuration, boot_at: f.now() / 1000, ready_at: f.now() / 1000, provider_checked_at: f.now() / 1000,
+    policy: { idle_minutes: 30, auto_start: true, startup_minutes: 30, max_runtime_minutes: 120 } });
+  return { ...f, calls };
+}
+const idleActivity = { ready: true, pending: 0, accepting: true, idle_seconds: 31 * 60 };
+
+test('gateway that stopped accepting jobs moves the runtime into the stop flow instead of staying ready', async () => {
+  const f = await readyGateway(path => path === '/activity' ? Response.json({ ...idleActivity, accepting: false, idle_seconds: 5 }) : Response.json({}, { status: 404 }));
+  await f.controller.advance();
+  const state = await f.controller.read();
+  assert.equal(state.phase, 'stopping'); assert.equal(state.desired, 'off');
+  assert.equal(f.calls.some(call => call.path === '/shutdown-if-idle'), false);
+});
+
+test('failed idle shutdown request (HTTP 500) stops instead of looping in ready', async () => {
+  const f = await readyGateway(path => path === '/activity' ? Response.json(idleActivity)
+    : path === '/shutdown-if-idle' ? new Response('Internal Server Error', { status: 500 }) : Response.json({}, { status: 404 }));
+  await f.controller.advance();
+  const state = await f.controller.read();
+  assert.equal(state.phase, 'stopping'); assert.equal(state.desired, 'off');
+  assert.deepEqual(state.last_error, { type: 'RuntimeApiError', status: 500 });
+});
+
+test('idle shutdown refused with 409 (job arrived) keeps the runtime ready', async () => {
+  const f = await readyGateway(path => path === '/activity' ? Response.json(idleActivity)
+    : path === '/shutdown-if-idle' ? Response.json({ stopping: false }, { status: 409 }) : Response.json({}, { status: 404 }));
+  await f.controller.advance();
+  const state = await f.controller.read();
+  assert.equal(state.phase, 'ready'); assert.equal(state.desired, 'on');
+});

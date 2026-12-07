@@ -19,7 +19,7 @@ function call(mf,cookie,url,method='GET',body,headers={}){return mf.dispatchFetc
 test('real D1/R2/KV persist shared revisions, workflow choices, encrypted credentials and PNGs across restart',async()=>{
   const dir=await mkdtemp(path.join(tmpdir(),'moss-storage-'));let mf;
   try{
-    assert.equal((await readFile(new URL('../src/standalone/schema.sql',import.meta.url),'utf8')).trim(),SCHEMA_SQL.trim());
+    assert.equal((await readFile(new URL('../src/standalone/schema.sql',import.meta.url),'utf8')).replace(/\r\n/g,'\n').trim(),SCHEMA_SQL.replace(/\r\n/g,'\n').trim());
     mf=await instance(dir);await (await mf.getD1Database('MOSS_DB')).exec(SCHEMA_SQL);const cookie=await login(mf);
     assert.equal((await call(mf,'','/moss/api/gallery')).status,401);
     assert.equal((await call(mf,'','/moss/api/artist-library','GET',undefined,{authorization:'Bearer fixture-api-key'})).status,401);
