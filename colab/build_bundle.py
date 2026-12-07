@@ -45,7 +45,8 @@ def source_path(root, relative):
     name = PurePosixPath(relative)
     excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output", ".kaggle",
                 "node_modules", "dist", ".wrangler", "test-results", "_klog", ".wfout",
-                ".playwright-mcp", "workflow_data", "server-data", "colab-private", "kaggle-private"}
+                ".playwright-mcp", "workflow_data", "server-data", "colab-private", "kaggle-private",
+                "credentials", "docker-data"}
     if excluded.intersection(part.lower() for part in name.parts) or relative.lower().startswith("dataset/moss-models/"):
         return None
     filename = name.name.lower()

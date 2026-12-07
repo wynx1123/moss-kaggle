@@ -17,6 +17,8 @@ output/
 
 # Local credentials and Python environments
 kaggle.json
+credentials/
+docker-data/
 *.pem
 *.key
 .venv/

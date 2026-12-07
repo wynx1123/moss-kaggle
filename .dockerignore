@@ -1,0 +1,45 @@
+.git
+.gitignore
+.pytest_cache
+.playwright-mcp
+.wrangler
+__pycache__
+*.pyc
+*.pyo
+*.log
+*.sqlite3
+*.sqlite
+*.pem
+*.key
+*.tar.gz
+
+# Secrets & local runtime data
+.env
+.env.*
+!.env.example
+.panel.env
+.colab-panel.env
+.secret
+kaggle.json
+credentials/
+docker-data/
+server-data/
+output/
+panel/workflow_data/
+workflow_data/
+dataset/moss-models/
+_klog/
+
+# Local virtualenvs & JS dependencies
+.venv/
+venv/
+web/node_modules/
+web/dist/
+cloudflare/
+
+# Tests, docs & non-runtime assets
+tests/
+docs/
+examples/
+third_party/
+scripts/legacy/

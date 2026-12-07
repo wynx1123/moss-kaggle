@@ -1,6 +1,6 @@
 # 服务器安装与独立部署
 
-Koma Studio 有两个可任选的部署方式：**自己的服务器**，或 **独立 Cloudflare Worker**。服务器方式不要求 Cloudflare 账号，不依赖 Worker、D1、R2 或 KV。服务器保存工作流、画师库和图库，并管理 Kaggle / Colab 的 GPU；Cloudflare 独立方式见 [Cloudflare 指南](../cloudflare/README.md)。
+Koma Studio 提供三种可任选的部署方式：**Docker 容器**（见 [Docker 部署指南](DOCKER.md)）、**自己的服务器**（本页），或 **独立 Cloudflare Worker**（见 [Cloudflare 指南](../cloudflare/README.md)）。服务器与 Docker 方式均不要求 Cloudflare 账号，不依赖 Worker、D1、R2 或 KV，直接保存工作流、画师库和图库并管理 Kaggle / Colab GPU。
 
 ## 用安装向导部署服务器
 

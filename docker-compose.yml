@@ -1,0 +1,58 @@
+services:
+  koma:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_KAGGLE: ${INSTALL_KAGGLE:-1}
+        INSTALL_COLAB: ${INSTALL_COLAB:-1}
+    image: koma-studio:latest
+    container_name: koma-studio
+    restart: unless-stopped
+    ports:
+      - "${KOMA_BIND_IP:-0.0.0.0}:${KOMA_PORT:-8765}:8765"
+    environment:
+      # 必填：控制台登录密码（请勿留空或使用弱密码）
+      KOMA_PANEL_PASSWORD: ${KOMA_PANEL_PASSWORD:?请在 .env 中设置 KOMA_PANEL_PASSWORD}
+      # 启动模式：auto（自动检测凭据切换 managed/panel）| managed（双引擎托管）| panel（单面板/观察模式）
+      KOMA_DOCKER_MODE: ${KOMA_DOCKER_MODE:-auto}
+      # 托管引擎：auto | kaggle | colab | both
+      KOMA_PROVIDERS: ${KOMA_PROVIDERS:-auto}
+      # Kaggle 自动开机必填：GPU 可回连的服务器公网地址（不带 /koma 路径，如 https://studio.example.com）
+      KOMA_PUBLIC_URL: ${KOMA_PUBLIC_URL:-}
+      # 可选：自定义 Kaggle Kernel（账户/名称）与模型数据集
+      KOMA_KERNEL: ${KOMA_KERNEL:-}
+      KOMA_MODEL_DATASET: ${KOMA_MODEL_DATASET:-}
+      # 可选：外部客户端调用 OpenAI / NovelAI API 所需的 Bearer 密钥
+      KOMA_API_KEY: ${KOMA_API_KEY:-}
+      # 可选：网关鉴权密钥（留空时由容器自动生成并持久化在 /data）
+      KOMA_GATEWAY_KEY: ${KOMA_GATEWAY_KEY:-}
+      # 可选：Session 签名密钥（留空时由容器自动生成并持久化在 /data/shared）
+      KOMA_SECRET: ${KOMA_SECRET:-}
+      # 可选：直连已有 GPU 网关 URL（观察/单面板模式）
+      KOMA_FORCE_URL: ${KOMA_FORCE_URL:-}
+      # 可选：单面板模式下的路由前缀（如 /koma）与平台标识（kaggle/colab）
+      KOMA_BASE_PATH: ${KOMA_BASE_PATH:-}
+      KOMA_RUNTIME_PROVIDER: ${KOMA_RUNTIME_PROVIDER:-kaggle}
+      # 可选：上游代理超时（秒，默认 3700）与 Colab 加速器类型
+      KOMA_PROXY_TIMEOUT: ${KOMA_PROXY_TIMEOUT:-3700}
+      KOMA_COLAB_ACCELERATOR: ${KOMA_COLAB_ACCELERATOR:-}
+      KOMA_PORT: "8765"
+      KOMA_HOST: "0.0.0.0"
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      # 持久化图库 SQLite、画师串库、工作流库、缓存图片、云图库配置与运行状态
+      - koma_data:/data
+      # 按需挂载 GPU 平台凭据目录（放入 kaggle.json 和/或 colab-credentials.json）
+      # - ./credentials:/credentials:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "/app/docker/healthcheck.py"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  koma_data:

@@ -7,6 +7,7 @@
 | 方式 | 需要准备 | 配置与图片保存在哪里 |
 |---|---|---|
 | **独立 Cloudflare** | Cloudflare 账号、Node.js 22+、自己的 GPU 平台凭据 | 图片在 R2，图库与工作流在 D1，小配置与加密凭据在 KV；Durable Objects 管理 GPU 和任务 |
+| **Docker 容器** | Docker + Docker Compose、自己的 GPU 平台凭据（可选先体验） | 持久化 `/data` 卷（SQLite、图片缓存、工作流、云图库配置与私有凭据）；零宿主机 Python/Node 依赖 |
 | **自己的服务器** | Linux / macOS / Windows、Python、自己的 GPU 平台凭据 | 服务器私有目录、SQLite 和图片缓存；不需要 Cloudflare 账号 |
 
 两种方式都直接管理 Kaggle / Colab。选择 Cloudflare 时不需要另租 VPS 或运行 Python 控制台；选择服务器时不需要安装 Worker、D1、KV 或 R2。ComfyUI 和模型运行在 GPU 平台上，网页与图库保存在所选部署环境。
@@ -30,6 +31,16 @@ npm run deploy
 ```
 
 更新复用已有部署配置、密钥和存储，不需要重新导入凭据。完整步骤、凭据导出、数据保存、开发与限制见 [Cloudflare 部署指南](cloudflare/README.md)。
+
+## 使用 Docker 部署
+
+```bash
+cp .env.example .env
+# 在 .env 中设置 KOMA_PANEL_PASSWORD（如需托管 Kaggle/Colab，再按需挂载 ./credentials）
+docker compose up -d --build
+```
+
+容器基于多阶段 `node:22-alpine` + `python:3.12-slim` 构建，内置 `tini`、WebP 缩略图依赖与非 root 运行；未挂载凭据时自动以单面板模式启动（`http://127.0.0.1:8765/`），挂载 `./credentials/kaggle.json` / `colab-credentials.json` 后自动切换为双引擎托管模式（`/koma/` 与 `/koma-colab/`）。详见 [Docker 部署指南](docs/DOCKER.md)。
 
 ## 部署到自己的服务器
 
@@ -97,6 +108,7 @@ npm --prefix cloudflare run check
 
 自动测试使用本地 HTTP 服务、workerd / Miniflare 持久存储及模拟 GPU 边界，不需要申请 GPU。真实生图与平台开关机单独验证。
 
+- [Docker 部署指南](docs/DOCKER.md)
 - [服务器部署](docs/DEPLOYMENT.md)
 - [独立 Cloudflare 部署](cloudflare/README.md)
 - [Colab CLI 与已有运行时](colab/README.md)
