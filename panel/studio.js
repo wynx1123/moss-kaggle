@@ -1,7 +1,7 @@
 /* No image leaves this browser. Only built-in artwork is served by the panel. */
 (() => {
   'use strict';
-  const KEY = 'moss.appearance.v1';
+  const KEY = 'koma.appearance.v1';
   const assetBase = new URL('.', document.currentScript.src);
   const defaults = {theme:'light',wallpaper:'anime',opacity:76,overlay:18,blur:0,glass:18,position:50};
   const builtins = [
@@ -55,7 +55,7 @@
   function database() {
     return new Promise((resolve,reject) => {
       if (!window.indexedDB) return reject(new Error('浏览器不支持本地图片存储，请使用内置壁纸。'));
-      const request = indexedDB.open('moss-wallpapers',1);
+      const request = indexedDB.open('koma-wallpapers',1);
       request.onupgradeneeded = () => request.result.createObjectStore('images',{keyPath:'id'});
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(new Error('无法打开本地图片库，请检查浏览器存储权限。'));
@@ -143,7 +143,7 @@
     catch(e) { message(e instanceof TypeError ? '无法直接读取原图，请先保存图片，再从这里上传。' : e.message,true); }
     finally { busy = false; }
   }
-  window.MossAppearance = {open:() => ready.then(open),useGenerated};
+  window.KomaAppearance = {open:() => ready.then(open),useGenerated};
   function init() {
     dialog = document.createElement('dialog'); dialog.className = 'appearance-dialog'; dialog.id = 'appearanceDialog'; dialog.setAttribute('aria-labelledby','appearanceTitle');
     dialog.innerHTML = `

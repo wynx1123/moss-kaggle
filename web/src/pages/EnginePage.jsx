@@ -20,8 +20,8 @@ export default function EnginePage({
   onSavePolicy,
   onToast,
 }) {
-  const view = typeof window !== 'undefined' && window.MossRuntimeStatus
-    ? window.MossRuntimeStatus.presentation(status || {}, edgeConfig || {})
+  const view = typeof window !== 'undefined' && window.KomaRuntimeStatus
+    ? window.KomaRuntimeStatus.presentation(status || {}, edgeConfig || {})
     : {
         provider: status?.runtime_provider || edgeConfig?.currentProvider || 'kaggle',
         label: (status?.runtime_provider || edgeConfig?.currentProvider) === 'colab' ? 'Colab' : 'Kaggle',
@@ -60,8 +60,8 @@ export default function EnginePage({
   const activity = powerData?.activity;
   const startup = powerData?.startup || {};
 
-  const idleLabel = (typeof window !== 'undefined' && window.MossRuntimeStatus?.powerBadge && powerData)
-    ? window.MossRuntimeStatus.powerBadge(powerData, edgeConfig)
+  const idleLabel = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.powerBadge && powerData)
+    ? window.KomaRuntimeStatus.powerBadge(powerData, edgeConfig)
     : (activity?.pending > 0
       ? `${activity.pending} 项任务运行中 · 暂停空闲计时`
       : activity?.ready

@@ -1,5 +1,5 @@
 /**
- * Pure utility helpers for MOSS Studio v2.2 Gallery, Project Folders,
+ * Pure utility helpers for Koma Studio v2.2 Gallery, Project Folders,
  * Tagging, Cloud Share Links, and Client-Side Filtering.
  */
 

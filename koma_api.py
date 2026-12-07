@@ -14,16 +14,16 @@ Extras: /health, /stats, /warmup, /files/{name}
 
 Environment:
   COMFY_URL          default http://127.0.0.1:8188
-  MOSS_UNET          default moss_image_sft_int8_convrot.safetensors
-  MOSS_CLIP          default qwen3.5_9b_w4a8_gptq.safetensors
-  MOSS_VAE           default flux2-vae_small.safetensors
-  MOSS_LORA          default MOSS-Image-Anime-LoRA-ComfyUI.safetensors  ("" disables)
-  MOSS_LORA_STRENGTH default 1.0
-  MOSS_TURBO_LORA    optional second lora (e.g. 4/8-step dmd), "" disables
-  MOSS_API_KEY       required bearer token for compute and management requests
-  MOSS_DEFAULT_STEPS default 25
-  MOSS_DEFAULT_CFG   default 2.5
-  MOSS_TIMEOUT       seconds to wait for one image, default 900
+  KOMA_UNET          default moss_image_sft_int8_convrot.safetensors
+  KOMA_CLIP          default qwen3.5_9b_w4a8_gptq.safetensors
+  KOMA_VAE           default flux2-vae_small.safetensors
+  KOMA_LORA          default MOSS-Image-Anime-LoRA-ComfyUI.safetensors  ("" disables)
+  KOMA_LORA_STRENGTH default 1.0
+  KOMA_TURBO_LORA    optional second lora (e.g. 4/8-step dmd), "" disables
+  KOMA_API_KEY       required bearer token for compute and management requests
+  KOMA_DEFAULT_STEPS default 25
+  KOMA_DEFAULT_CFG   default 2.5
+  KOMA_TIMEOUT       seconds to wait for one image, default 900
 """
 
 from __future__ import annotations
@@ -48,37 +48,37 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, ValidationError, model_validator
-from moss_security import identity_proof
-from moss_progress import ComfyProgress
+from koma_security import identity_proof
+from koma_progress import ComfyProgress
 import anyio
 from workflow_support import (MAX_BYTES, WorkflowError, convert_ui_to_api, is_ui_workflow, normalize_workflow, inspect_workflow, safe_name, workflow_hash)
 from workflow_install import DependencyJob
 
 COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
-UNET = os.environ.get("MOSS_UNET", "moss_image_sft_int8_convrot.safetensors")
-CLIP = os.environ.get("MOSS_CLIP", "qwen3.5_9b_w4a8_gptq.safetensors")
-VAE = os.environ.get("MOSS_VAE", "flux2-vae_small.safetensors")
-LORA = os.environ.get("MOSS_LORA", "MOSS-Image-Anime-LoRA-ComfyUI.safetensors")
-LORA_STR = float(os.environ.get("MOSS_LORA_STRENGTH", "1.0"))
-LORA_CLIP_STR = float(os.environ.get("MOSS_LORA_CLIP", "0.0"))
-TURBO = os.environ.get("MOSS_TURBO_LORA", "")
-TURBO_STR = float(os.environ.get("MOSS_TURBO_STRENGTH", "1.0"))
-UPSCALE_MODEL = os.environ.get("MOSS_UPSCALE_MODEL", "RealESRGAN_x2plus.pth")
-UPSCALE_DEFAULT = os.environ.get("MOSS_UPSCALE", "0") == "1"
-API_KEY = os.environ.get("MOSS_API_KEY", "").strip()
+UNET = os.environ.get("KOMA_UNET", "moss_image_sft_int8_convrot.safetensors")
+CLIP = os.environ.get("KOMA_CLIP", "qwen3.5_9b_w4a8_gptq.safetensors")
+VAE = os.environ.get("KOMA_VAE", "flux2-vae_small.safetensors")
+LORA = os.environ.get("KOMA_LORA", "MOSS-Image-Anime-LoRA-ComfyUI.safetensors")
+LORA_STR = float(os.environ.get("KOMA_LORA_STRENGTH", "1.0"))
+LORA_CLIP_STR = float(os.environ.get("KOMA_LORA_CLIP", "0.0"))
+TURBO = os.environ.get("KOMA_TURBO_LORA", "")
+TURBO_STR = float(os.environ.get("KOMA_TURBO_STRENGTH", "1.0"))
+UPSCALE_MODEL = os.environ.get("KOMA_UPSCALE_MODEL", "RealESRGAN_x2plus.pth")
+UPSCALE_DEFAULT = os.environ.get("KOMA_UPSCALE", "0") == "1"
+API_KEY = os.environ.get("KOMA_API_KEY", "").strip()
 if not API_KEY:
-    raise SystemExit("MOSS_API_KEY is required; refusing to start an unprotected gateway")
-INSTANCE_ID = os.environ.get("MOSS_INSTANCE_ID") or uuid.uuid4().hex
-KERNEL_ID = os.environ.get("MOSS_KERNEL", "parklijie/moss-anime-api2")
-DEF_STEPS = int(os.environ.get("MOSS_DEFAULT_STEPS", "25"))
-DEF_CFG = float(os.environ.get("MOSS_DEFAULT_CFG", "2.5"))
-TIMEOUT = float(os.environ.get("MOSS_TIMEOUT", "900"))
-SAMPLER = os.environ.get("MOSS_SAMPLER", "er_sde")
-SCHEDULER = os.environ.get("MOSS_SCHEDULER", "simple")
-OUT_DIR = Path(os.environ.get("MOSS_OUT_DIR", "/kaggle/working/api_out"))
+    raise SystemExit("KOMA_API_KEY is required; refusing to start an unprotected gateway")
+INSTANCE_ID = os.environ.get("KOMA_INSTANCE_ID") or uuid.uuid4().hex
+KERNEL_ID = os.environ.get("KOMA_KERNEL", "parklijie/moss-anime-api2")
+DEF_STEPS = int(os.environ.get("KOMA_DEFAULT_STEPS", "25"))
+DEF_CFG = float(os.environ.get("KOMA_DEFAULT_CFG", "2.5"))
+TIMEOUT = float(os.environ.get("KOMA_TIMEOUT", "900"))
+SAMPLER = os.environ.get("KOMA_SAMPLER", "er_sde")
+SCHEDULER = os.environ.get("KOMA_SCHEDULER", "simple")
+OUT_DIR = Path(os.environ.get("KOMA_OUT_DIR", "/kaggle/working/api_out"))
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-WF_DIR = Path(os.environ.get("MOSS_WF_DIR", "/kaggle/working/workflows"))
+WF_DIR = Path(os.environ.get("KOMA_WF_DIR", "/kaggle/working/workflows"))
 WF_DIR.mkdir(parents=True, exist_ok=True)
 WF_ACTIVE = WF_DIR / "_active.txt"
 
@@ -174,7 +174,7 @@ def autopatch(wf: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
 
 CLIENT_ID = uuid.uuid4().hex
 GPU_LOCK = asyncio.Semaphore(1)
-from moss_power import ActivityTracker, ActivityStopping
+from koma_power import ActivityTracker, ActivityStopping
 ACTIVITY = ActivityTracker()
 STATS = {"requests": 0, "images": 0, "errors": 0, "last_error": None, "last_seconds": None}
 ENGINE_JOB = {}
@@ -423,7 +423,7 @@ def build_workflow(
 
     wf[str(nid)] = {
         "class_type": "SaveImage",
-        "inputs": {"filename_prefix": "moss_api", "images": image_src},
+        "inputs": {"filename_prefix": "koma_api", "images": image_src},
     }
     return wf
 
@@ -511,9 +511,9 @@ async def _cancel_comfy_prompt(pid):
 
 
 def write_stop_file() -> Path:
-    """写停止文件，让运行时守护进程退出。路径由启动方通过 MOSS_STOP_FILE 指定
+    """写停止文件，让运行时守护进程退出。路径由启动方通过 KOMA_STOP_FILE 指定
     （Cloudflare 版 Kaggle/Colab 是 <work>/STOP），未设置时沿用 Kaggle 批处理的默认值。"""
-    stop = Path(os.environ.get('MOSS_STOP_FILE', '/kaggle/working/STOP'))
+    stop = Path(os.environ.get('KOMA_STOP_FILE', '/kaggle/working/STOP'))
     stop.parent.mkdir(parents=True, exist_ok=True)
     stop.write_text(str(time.time()), encoding='utf-8')
     return stop
@@ -603,7 +603,7 @@ def _decode_input_image(value: str, label: str = "image") -> tuple[bytes, str]:
 
 
 async def _upload_comfy_image(raw_bytes: bytes, ext: str, prefix: str) -> str:
-    filename = f"moss_{prefix}_{uuid.uuid4().hex[:10]}.{ext}"
+    filename = f"koma_{prefix}_{uuid.uuid4().hex[:10]}.{ext}"
     mime = "image/png" if ext == "png" else ("image/jpeg" if ext == "jpg" else "image/webp")
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
@@ -850,14 +850,14 @@ async def validated_body(request: Request, schema: type[BaseModel]) -> dict:
 
 
 def save_png(png: bytes) -> str:
-    name = f"moss_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
+    name = f"koma_{int(time.time())}_{uuid.uuid4().hex[:8]}.png"
     (OUT_DIR / name).write_bytes(png)
     return name
 
 
 def image_url(request: Request, name: str) -> str:
     # An authenticated panel may serve the gateway beneath a URL prefix.
-    base = request.headers.get('x-moss-public-base', '').rstrip('/')
+    base = request.headers.get('x-koma-public-base', '').rstrip('/')
     if not base.startswith(('https://', 'http://')):
         base = str(request.base_url).rstrip('/')
     return base + '/files/' + name
@@ -1136,7 +1136,7 @@ async def images_progress_stream(request: Request):
                 remember_result(job_id, status='error', message='连接断开时任务尚未提交给引擎，已取消；可以重新生成')
 
     return StreamingResponse(stream(), media_type='text/event-stream',
-        headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', 'X-Moss-Progress': '1'})
+        headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no', 'X-Koma-Progress': '1'})
 
 
 @app.get("/files/{name}")
@@ -1262,7 +1262,7 @@ async def health():
     ok = await comfy_ready()
     metrics = {}
     try:
-        metrics = json.loads(Path(os.environ.get('MOSS_STARTUP_METRICS', '/kaggle/working/startup_metrics.json')).read_text())
+        metrics = json.loads(Path(os.environ.get('KOMA_STARTUP_METRICS', '/kaggle/working/startup_metrics.json')).read_text())
     except (OSError, ValueError):
         pass
     return {"status": "ok" if ok else "degraded", "comfy": COMFY, "comfy_ready": ok,
@@ -1300,7 +1300,7 @@ async def engine_diagnostics(request: Request):
     jobs = {k: [{'prompt_id': item[1], 'nodes': {nid: n.get('class_type') for nid, n in item[2].items()}}
                 for item in queue.get(k, [])] for k in ('queue_running', 'queue_pending')}
     def read_engine():
-        p = Path(os.environ.get('MOSS_COMFY_LOG', '/kaggle/working/comfy.log'))
+        p = Path(os.environ.get('KOMA_COMFY_LOG', '/kaggle/working/comfy.log'))
         if p.is_file():
             with p.open('rb') as f:
                 f.seek(max(0, p.stat().st_size - 16000))
@@ -1523,9 +1523,9 @@ async def wf_export(name: str, request: Request):
     return saved_bundle(name)
 
 
-INSTALLER = DependencyJob(os.environ.get("MOSS_COMFY_ROOT", "/kaggle/working/ComfyUI"),
+INSTALLER = DependencyJob(os.environ.get("KOMA_COMFY_ROOT", "/kaggle/working/ComfyUI"),
                           workflow_report, comfy_queue_size, GPU_LOCK, ACTIVITY,
-                          os.environ.get("MOSS_COMFY_PID_FILE"), os.environ.get("MOSS_COMFY_LOG"))
+                          os.environ.get("KOMA_COMFY_PID_FILE"), os.environ.get("KOMA_COMFY_LOG"))
 
 
 @app.post("/workflow/install")
@@ -1546,9 +1546,9 @@ async def wf_install_status(request: Request):
 async def reload_engine(request: Request):
     """Reload a managed Colab engine only after accepted generation has drained."""
     check_auth(request)
-    if os.environ.get("MOSS_CLEANUP_RAM_GUARD") != "1":
+    if os.environ.get("KOMA_CLEANUP_RAM_GUARD") != "1":
         return JSONResponse({"error": "当前运行时未配置内存保护维护"}, status_code=409)
-    from moss_cleanup_guard import apply_easy_cleanup_guard
+    from koma_cleanup_guard import apply_easy_cleanup_guard
     from workflow_install import restart_comfy
     with ACTIVITY.job():
         async with GPU_LOCK:

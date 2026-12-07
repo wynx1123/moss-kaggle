@@ -34,10 +34,10 @@ export async function jsonFetch(fetcher, url, init = {}, timeout = 20000) {
 
 export function kaggleCredentials(env) {
   let value;
-  try { value = JSON.parse(env.MOSS_KAGGLE_CREDENTIALS || '{}'); }
+  try { value = JSON.parse(env.KOMA_KAGGLE_CREDENTIALS || '{}'); }
   catch { throw new RuntimeApiError('kaggle credentials', 401); }
-  return { username: value.username || env.MOSS_KAGGLE_USERNAME, key: value.key || env.MOSS_KAGGLE_KEY,
-    token: value.token || value.api_token || env.MOSS_KAGGLE_API_TOKEN };
+  return { username: value.username || env.KOMA_KAGGLE_USERNAME, key: value.key || env.KOMA_KAGGLE_KEY,
+    token: value.token || value.api_token || env.KOMA_KAGGLE_API_TOKEN };
 }
 
 export class KaggleClient {
@@ -53,7 +53,7 @@ export class KaggleClient {
     }, method === 'SaveKernel' ? 120000 : 20000);
   }
   ref() {
-    const value = this.env.MOSS_KAGGLE_KERNEL || 'parklijie/moss-cloudflare-api';
+    const value = this.env.KOMA_KAGGLE_KERNEL || 'parklijie/koma-cloudflare-api';
     if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(value)) throw new RuntimeApiError('kaggle kernel configuration', 400);
     return value;
   }
@@ -77,7 +77,7 @@ export class KaggleClient {
     return { ...output, available_seconds: output.total_time_allowed - output.time_used - output.time_reserved };
   }
   async submit(notebook, seconds) {
-    const dataset = this.env.MOSS_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models';
+    const dataset = this.env.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models';
     const result = await this.call('SaveKernel', {
       slug: this.ref(), newTitle: this.ref().split('/')[1], text: JSON.stringify(notebook),
       language: 'python', kernelType: 'notebook', isPrivate: true, enableGpu: true,
@@ -109,7 +109,7 @@ export class ColabClient {
     const existing = await this.storage.get('oauth_access');
     if (existing?.expires_at > Date.now() + 60000) return existing.token;
     let credentials;
-    try { credentials = JSON.parse(this.env.MOSS_COLAB_OAUTH || '{}'); }
+    try { credentials = JSON.parse(this.env.KOMA_COLAB_OAUTH || '{}'); }
     catch { throw new RuntimeApiError('colab OAuth credentials', 401); }
     if (!credentials.client_id || !credentials.client_secret || !credentials.refresh_token)
       throw new RuntimeApiError('colab OAuth credentials', 401);
@@ -130,7 +130,7 @@ export class ColabClient {
       'X-Colab-Client-Agent': 'colab-cli', ...(token ? { 'X-Goog-Colab-Token': token } : {}),
     } }, timeout);
   }
-  assignmentParams(uuid) { return { nbh: colabNotebookHash(uuid), variant: 'GPU', accelerator: this.env.MOSS_COLAB_ACCELERATOR || 'T4' }; }
+  assignmentParams(uuid) { return { nbh: colabNotebookHash(uuid), variant: 'GPU', accelerator: this.env.KOMA_COLAB_ACCELERATOR || 'T4' }; }
   async reconcile(uuid) { return this.call('assign', { params: this.assignmentParams(uuid) }); }
   async allocate(uuid, token) { return this.call('assign', { method: 'POST', token, params: this.assignmentParams(uuid), timeout: 15 * 60 * 1000 }); }
   async list() {
@@ -165,7 +165,7 @@ export class ColabClient {
   async execute(assignment, kernelId, code, marker) {
     const atStage = async (stage, operation) => {
       try { return await operation(); }
-      catch (error) { error.moss_stage ||= stage; throw error; }
+      catch (error) { error.koma_stage ||= stage; throw error; }
     };
     const info = assignment.runtimeProxyInfo;
     const url = new URL(info.url.replace(/\/$/, '') + `/api/kernels/${encodeURIComponent(kernelId)}/channels`);
@@ -210,10 +210,10 @@ export class ColabClient {
       socket.addEventListener('error', () => finish(new RuntimeApiError('colab channels', 502)));
       socket.addEventListener('close', () => { if (!completed) finish(new RuntimeApiError('colab channels closed before acknowledgement', 502)); });
       try {
-        socket.send(JSON.stringify({ header: { msg_id: messageId, username: 'moss-cloudflare', session: crypto.randomUUID(),
+        socket.send(JSON.stringify({ header: { msg_id: messageId, username: 'koma-cloudflare', session: crypto.randomUUID(),
           date: new Date().toISOString(), msg_type: 'execute_request', version: '5.3' }, parent_header: {}, metadata: {},
           channel: 'shell', buffers: [], content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true } }));
-      } catch (error) { error.moss_stage = 'colab-websocket-send'; finish(error); }
+      } catch (error) { error.koma_stage = 'colab-websocket-send'; finish(error); }
     }));
   }
 }

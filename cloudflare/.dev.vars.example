@@ -1,4 +1,4 @@
 # Local development only. No Python server is needed.
-MOSS_PANEL_PASSWORD="local-development-password"
-MOSS_SECRET="local-development-session-secret-replace-for-production"
-MOSS_API_KEY="local-development-api-key"
+KOMA_PANEL_PASSWORD="local-development-password"
+KOMA_SECRET="local-development-session-secret-replace-for-production"
+KOMA_API_KEY="local-development-api-key"

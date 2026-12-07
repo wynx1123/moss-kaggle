@@ -20,9 +20,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from download_utils import download
-from moss_security import identity_proof, sign_discovery, verify_discovery, verify_identity
+from koma_security import identity_proof, sign_discovery, verify_discovery, verify_identity
 from panel.deploy_config import prepare, read_environment
-from panel.fix_moss_buffering import apply_config, configure_buffering
+from panel.fix_koma_buffering import apply_config, configure_buffering
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KEY = "regression-gateway-key"
@@ -39,19 +39,19 @@ class Reply(io.BytesIO):
 
 @pytest.fixture
 def services(tmp_path, monkeypatch):
-    monkeypatch.setenv("MOSS_API_KEY", KEY)
-    monkeypatch.setenv("MOSS_GATEWAY_KEY", KEY)
-    monkeypatch.setenv("MOSS_PANEL_PASSWORD", "regression-password")
-    monkeypatch.setenv("MOSS_SECRET", "regression-secret")
-    monkeypatch.setenv("MOSS_OUT_DIR", str(tmp_path / "out"))
-    monkeypatch.setenv("MOSS_WF_DIR", str(tmp_path / "wf"))
-    monkeypatch.setenv("MOSS_GALLERY_DB", str(tmp_path / "gallery.sqlite3"))
-    monkeypatch.setenv("MOSS_IMAGE_CACHE", str(tmp_path / "images"))
-    monkeypatch.setenv("MOSS_KERNEL", KERNEL)
-    monkeypatch.setenv("MOSS_INSTANCE_ID", INSTANCE)
+    monkeypatch.setenv("KOMA_API_KEY", KEY)
+    monkeypatch.setenv("KOMA_GATEWAY_KEY", KEY)
+    monkeypatch.setenv("KOMA_PANEL_PASSWORD", "regression-password")
+    monkeypatch.setenv("KOMA_SECRET", "regression-secret")
+    monkeypatch.setenv("KOMA_OUT_DIR", str(tmp_path / "out"))
+    monkeypatch.setenv("KOMA_WF_DIR", str(tmp_path / "wf"))
+    monkeypatch.setenv("KOMA_GALLERY_DB", str(tmp_path / "gallery.sqlite3"))
+    monkeypatch.setenv("KOMA_IMAGE_CACHE", str(tmp_path / "images"))
+    monkeypatch.setenv("KOMA_KERNEL", KERNEL)
+    monkeypatch.setenv("KOMA_INSTANCE_ID", INSTANCE)
     # Never touch the real /kaggle/working/STOP; the parent is created on demand.
-    monkeypatch.setenv("MOSS_STOP_FILE", str(tmp_path / "runtime" / "STOP"))
-    gateway = importlib.import_module("moss_api")
+    monkeypatch.setenv("KOMA_STOP_FILE", str(tmp_path / "runtime" / "STOP"))
+    gateway = importlib.import_module("koma_api")
     with patch("threading.Thread.start"):
         panel = importlib.import_module("panel.panel")
     for field, name in (("OUT_DIR", "out"), ("WF_DIR", "wf")):
@@ -66,11 +66,11 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setattr(panel, 'fetch_activity', lambda url: None)
     monkeypatch.setattr(gateway, "API_KEY", KEY)
     monkeypatch.setattr(panel, "GATEWAY_KEY", KEY)
-    monkeypatch.setattr(panel, "MOSS_API_KEY", "client-key")
+    monkeypatch.setattr(panel, "KOMA_API_KEY", "client-key")
     monkeypatch.setattr(panel, "PUSH_RUNNING", False)
     monkeypatch.setattr(panel, "PUSH_OLD_URL", None)
     monkeypatch.setattr(panel, "PUSH_CANCEL", threading.Event())
-    from moss_power import PowerStore
+    from koma_power import PowerStore
     monkeypatch.setattr(panel, 'POWER', PowerStore(tmp_path / 'power.json', KERNEL))
     from panel.workflow_library import WorkflowLibrary
     monkeypatch.setattr(panel, "WORKFLOW_LIBRARY", WorkflowLibrary(tmp_path / "library.json", lambda *a: {"names": []}))
@@ -93,12 +93,12 @@ def services(tmp_path, monkeypatch):
 def test_gateway_requires_key_at_startup(tmp_path, monkeypatch):
     import os
     env = dict(os.environ)
-    env.pop("MOSS_API_KEY", None)
-    env.update(MOSS_OUT_DIR=str(tmp_path / "out"), MOSS_WF_DIR=str(tmp_path / "wf"))
-    result = subprocess.run([sys.executable, "-c", "import moss_api"], cwd=ROOT, env=env,
+    env.pop("KOMA_API_KEY", None)
+    env.update(KOMA_OUT_DIR=str(tmp_path / "out"), KOMA_WF_DIR=str(tmp_path / "wf"))
+    result = subprocess.run([sys.executable, "-c", "import koma_api"], cwd=ROOT, env=env,
                             capture_output=True, text=True, timeout=20)
     assert result.returncode != 0
-    assert "MOSS_API_KEY is required" in result.stderr
+    assert "KOMA_API_KEY is required" in result.stderr
 
 
 @pytest.mark.parametrize("method,path,body", [
@@ -209,7 +209,7 @@ def test_panel_forwards_server_credential_with_separate_client_key(services, mon
     assert image_url.startswith('http://testserver/files/')
     image = client.get(image_url, headers={'Authorization': 'Bearer client-key'})
     assert image.status_code == 200 and image.content == PNG
-    response = client.get("/api/up/workflow", headers={"Cookie": "moss_session=" + panel.make_session_token()})
+    response = client.get("/api/up/workflow", headers={"Cookie": "koma_session=" + panel.make_session_token()})
     assert response.status_code == 200
     response = client.post("/api/generate", json={"prompt": "x", "n": "bad"},
                            headers={"Authorization": "Bearer client-key"})
@@ -408,7 +408,7 @@ def test_checksum_failure_does_not_publish_corrupt_file(tmp_path, monkeypatch):
     assert not dest.exists() and not dest.with_suffix(".bin.part").exists()
 
 
-NGINX = "server {\n    location ^~ /moss/ {\n        proxy_buffering off;\n        proxy_read_timeout 300s;\n    }\n}\n"
+NGINX = "server {\n    location ^~ /koma/ {\n        proxy_buffering off;\n        proxy_read_timeout 300s;\n    }\n}\n"
 
 
 def test_buffer_configuration_is_idempotent():
@@ -426,7 +426,7 @@ def test_nginx_validation_failure_restores_original(tmp_path, monkeypatch):
     def run(args, **kwargs):
         calls.append(args)
         return SimpleNamespace(returncode=1, stderr="invalid config")
-    monkeypatch.setattr("panel.fix_moss_buffering.subprocess.run", run)
+    monkeypatch.setattr("panel.fix_koma_buffering.subprocess.run", run)
     with pytest.raises(RuntimeError, match="校验失败"):
         apply_config(conf)
     assert conf.read_text() == NGINX
@@ -437,8 +437,8 @@ def config_fixture(tmp_path):
     root = tmp_path / "app"
     (root / "batch").mkdir(parents=True)
     (root / "batch/kernel-metadata.json").write_text('{"id":"test/current-kernel"}')
-    (root / "moss_security.py").write_text("")
-    (root / 'moss_power.py').write_text('')
+    (root / "koma_security.py").write_text("")
+    (root / 'koma_power.py').write_text('')
     (root / "workflow_support.py").write_text("")
     (root / "workflow_library.py").write_text("")
     (root / "panel.py").write_text("")
@@ -448,39 +448,39 @@ def config_fixture(tmp_path):
 def test_missing_deploy_settings_leave_service_untouched(tmp_path):
     root, env, unit, stage = config_fixture(tmp_path)
     unit.write_text("existing service")
-    with pytest.raises(ValueError, match="MOSS_PANEL_PASSWORD"):
+    with pytest.raises(ValueError, match="KOMA_PANEL_PASSWORD"):
         prepare(root, env, unit, stage, {})
     assert unit.read_text() == "existing service" and not stage.exists()
 
 
 def test_deploy_preserves_settings_reads_metadata_and_rotates_sessions(tmp_path):
     root, env, unit, stage = config_fixture(tmp_path)
-    original = 'MOSS_PANEL_PASSWORD="old password"\nMOSS_GATEWAY_KEY="gateway"\nMOSS_SECRET="existing-secret"\n'
+    original = 'KOMA_PANEL_PASSWORD="old password"\nKOMA_GATEWAY_KEY="gateway"\nKOMA_SECRET="existing-secret"\n'
     env.write_text(original)
     prepare(root, env, unit, stage, {})
     settings = read_environment(stage / "panel.env")
-    assert settings["MOSS_PANEL_PASSWORD"] == "old password"
-    assert settings["MOSS_GATEWAY_KEY"] == "gateway"
-    assert settings["MOSS_SECRET"] == "existing-secret"
-    assert settings["MOSS_KERNEL"] == "test/current-kernel"
-    rendered = (stage / "moss-panel.service").read_text()
+    assert settings["KOMA_PANEL_PASSWORD"] == "old password"
+    assert settings["KOMA_GATEWAY_KEY"] == "gateway"
+    assert settings["KOMA_SECRET"] == "existing-secret"
+    assert settings["KOMA_KERNEL"] == "test/current-kernel"
+    rendered = (stage / "koma-panel.service").read_text()
     assert "--host 127.0.0.1" in rendered and "EnvironmentFile=" in rendered
     assert "old password" not in rendered
-    prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": "new password"})
-    assert read_environment(stage / "panel.env")["MOSS_SECRET"] != "existing-secret"
+    prepare(root, env, unit, stage, {"KOMA_PANEL_PASSWORD": "new password"})
+    assert read_environment(stage / "panel.env")["KOMA_SECRET"] != "existing-secret"
     assert env.read_text() == original
 
 
 def test_deploy_persists_shared_libraries_and_provider_cache_across_updates(tmp_path):
     root, env, unit, stage = config_fixture(tmp_path)
     storage = {
-        "ARTIST_LIBRARY_DB": "/srv/moss/shared data/artists.sqlite3",
-        "MOSS_GALLERY_DB": "/srv/moss/shared data/gallery.sqlite3",
-        "MOSS_IMAGE_CACHE": "/srv/moss/kaggle/images",
-        "MOSS_WORKFLOW_LIBRARY": "/srv/moss/kaggle/workflows.json",
-        "MOSS_POWER_STATE_FILE": "/srv/moss/kaggle/power.json",
+        "ARTIST_LIBRARY_DB": "/srv/koma/shared data/artists.sqlite3",
+        "KOMA_GALLERY_DB": "/srv/koma/shared data/gallery.sqlite3",
+        "KOMA_IMAGE_CACHE": "/srv/koma/kaggle/images",
+        "KOMA_WORKFLOW_LIBRARY": "/srv/koma/kaggle/workflows.json",
+        "KOMA_POWER_STATE_FILE": "/srv/koma/kaggle/power.json",
     }
-    initial = 'MOSS_PANEL_PASSWORD="password"\nMOSS_GATEWAY_KEY="gateway"\nMOSS_SECRET="secret"\n'
+    initial = 'KOMA_PANEL_PASSWORD="password"\nKOMA_GATEWAY_KEY="gateway"\nKOMA_SECRET="secret"\n'
     initial += "".join(f'{key}="{value}"\n' for key, value in storage.items())
     env.write_text(initial, encoding="utf-8")
 
@@ -491,9 +491,9 @@ def test_deploy_persists_shared_libraries_and_provider_cache_across_updates(tmp_
 
     # The deploy script installs this staged file as the next live environment.
     env.write_bytes((stage / "panel.env").read_bytes())
-    unit.write_bytes((stage / "moss-panel.service").read_bytes())
-    updated = {**storage, "MOSS_IMAGE_CACHE": "/srv/moss/kaggle/new images"}
-    prepare(root, env, unit, tmp_path / "second-stage", {"MOSS_IMAGE_CACHE": updated["MOSS_IMAGE_CACHE"]})
+    unit.write_bytes((stage / "koma-panel.service").read_bytes())
+    updated = {**storage, "KOMA_IMAGE_CACHE": "/srv/koma/kaggle/new images"}
+    prepare(root, env, unit, tmp_path / "second-stage", {"KOMA_IMAGE_CACHE": updated["KOMA_IMAGE_CACHE"]})
     settings = read_environment(tmp_path / "second-stage/panel.env")
     assert {key: settings[key] for key in updated} == updated
 
@@ -501,10 +501,10 @@ def test_deploy_persists_shared_libraries_and_provider_cache_across_updates(tmp_
 def test_env_values_round_trip_and_reject_newlines(tmp_path):
     root, env, unit, stage = config_fixture(tmp_path)
     password = 'spaces " quotes \\ slash $dollar #hash'
-    prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": password, "MOSS_GATEWAY_KEY": KEY})
-    assert read_environment(stage / "panel.env")["MOSS_PANEL_PASSWORD"] == password
+    prepare(root, env, unit, stage, {"KOMA_PANEL_PASSWORD": password, "KOMA_GATEWAY_KEY": KEY})
+    assert read_environment(stage / "panel.env")["KOMA_PANEL_PASSWORD"] == password
     with pytest.raises(ValueError, match="换行"):
-        prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": "bad\nvalue", "MOSS_GATEWAY_KEY": KEY})
+        prepare(root, env, unit, stage, {"KOMA_PANEL_PASSWORD": "bad\nvalue", "KOMA_GATEWAY_KEY": KEY})
 
 
 def test_deploy_accepts_full_project_layout(tmp_path):
@@ -513,13 +513,13 @@ def test_deploy_accepts_full_project_layout(tmp_path):
     (root / "panel").mkdir()
     (root / "panel/panel.py").write_text("")
     (root / "panel/workflow_library.py").write_text("")
-    prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": "password", "MOSS_GATEWAY_KEY": KEY})
-    assert "uvicorn panel.panel:app" in (stage / "moss-panel.service").read_text()
+    prepare(root, env, unit, stage, {"KOMA_PANEL_PASSWORD": "password", "KOMA_GATEWAY_KEY": KEY})
+    assert "uvicorn panel.panel:app" in (stage / "koma-panel.service").read_text()
 
 
 def test_deploy_missing_entrypoint_does_not_write_settings(tmp_path):
     root, env, unit, stage = config_fixture(tmp_path)
     (root / "panel.py").unlink()
     with pytest.raises(ValueError, match="控制台入口"):
-        prepare(root, env, unit, stage, {"MOSS_PANEL_PASSWORD": "password", "MOSS_GATEWAY_KEY": KEY})
+        prepare(root, env, unit, stage, {"KOMA_PANEL_PASSWORD": "password", "KOMA_GATEWAY_KEY": KEY})
     assert not stage.exists()

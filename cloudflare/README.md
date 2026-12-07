@@ -1,4 +1,4 @@
-# MOSS Studio · 独立 Cloudflare 部署
+# Koma Studio · 独立 Cloudflare 部署
 
 Cloudflare 独立运行完整工作台、登录、GPU 管理、任务、工作流、画师库和图库。**不需要 VPS、Python 常驻控制台或浏览器保持打开。** Kaggle / Colab 的 ComfyUI 执行图片生成，Cloudflare 保存配置与作品，并直接调用平台 API 管理 GPU。
 
@@ -28,9 +28,9 @@ npm run setup
 
 ## 选择 GPU 平台
 
-工作台 Kaggle 入口为 `/moss/`，Colab 入口为 `/moss-colab/`。两个入口共享登录、画师库、工作流内容与图库，各自独立保存 GPU 所属信息、电源意图、任务和启用的工作流。只配置一个平台也可以使用；另一个入口会显示未配置。
+工作台 Kaggle 入口为 `/koma/`，Colab 入口为 `/koma-colab/`。两个入口共享登录、画师库、工作流内容与图库，各自独立保存 GPU 所属信息、电源意图、任务和启用的工作流。只配置一个平台也可以使用；另一个入口会显示未配置。
 
-“配置引擎”位于任意平台入口的 `setup`，例如 `https://你的地址/moss-colab/setup`。可以只导入 Colab、只导入 Kaggle，或同时导入。保存配置不会申请 GPU，点击开机或按自动启动策略生成时才开始申请。
+“配置引擎”位于任意平台入口的 `setup`，例如 `https://你的地址/koma-colab/setup`。可以只导入 Colab、只导入 Kaggle，或同时导入。保存配置不会申请 GPU，点击开机或按自动启动策略生成时才开始申请。
 
 **Colab：**导入 Google `authorized_user` 凭据 JSON，必须有 `client_id`、`client_secret`、`refresh_token`。临时 access token、服务账号 JSON 和 OAuth 客户端下载文件不能替代它。
 
@@ -43,7 +43,7 @@ python scripts/authorize_colab.py --output output/colab-credentials.json
 
 以上从项目根目录运行。导出工具会复用已有登录，未登录时打开 Google 授权页；只导出可刷新凭据，不申请 GPU。然后在配置页导入导出的文件。只有导出时需要本地 Python / CLI，Worker 的日常运行无需它们。
 
-**Kaggle：**在 [Kaggle 设置](https://www.kaggle.com/settings) 创建 Legacy API Key，导入含 `username`、`key` 的 `kaggle.json`。账号先完成 Kaggle 要求的验证并具备 GPU 额度。项目名使用自己的 `用户名/moss-cloudflare`，为本部署单独取名，避免覆盖另一部署或其他正在使用的 notebook。
+**Kaggle：**在 [Kaggle 设置](https://www.kaggle.com/settings) 创建 Legacy API Key，导入含 `username`、`key` 的 `kaggle.json`。账号先完成 Kaggle 要求的验证并具备 GPU 额度。项目名使用自己的 `用户名/koma-cloudflare`，为本部署单独取名，避免覆盖另一部署或其他正在使用的 notebook。
 
 **模型来源有两种选择：**
 
@@ -58,10 +58,10 @@ python scripts/authorize_colab.py --output output/colab-credentials.json
 
 | Cloudflare 资源 | 保存内容 |
 |---|---|
-| **R2 `MOSS_IMAGES`** | PNG 图片和 GPU 启动源码归档；图片按平台分目录 |
-| **D1 `MOSS_DB`** | 图库索引、提示词和参数、画师库、工作流内容与各平台选择、删除标记、登录失败限流 |
-| **KV `MOSS_CONFIG`** | 小设置与分别加密保存的平台 / 下载凭据 |
-| **Durable Objects `MOSS_RUNTIMES`** | 两个平台各自的 GPU 所属记录、开关机状态、队列和生成任务 |
+| **R2 `KOMA_IMAGES`** | PNG 图片和 GPU 启动源码归档；图片按平台分目录 |
+| **D1 `KOMA_DB`** | 图库索引、提示词和参数、画师库、工作流内容与各平台选择、删除标记、登录失败限流 |
+| **KV `KOMA_CONFIG`** | 小设置与分别加密保存的平台 / 下载凭据 |
+| **Durable Objects `KOMA_RUNTIMES`** | 两个平台各自的 GPU 所属记录、开关机状态、队列和生成任务 |
 
 已经缓存到 R2 的作品在 GPU 关机后继续可访问。GPU 平台上的模型、插件和临时文件随运行时释放清空，下次开机按保存的工作流和来源恢复。删除作品会记录持久删除标记并删除图片，迟到上传不会复活作品。
 
@@ -77,32 +77,32 @@ npm run deploy
 
 该命令复用本机 `wrangler.deploy.jsonc` 和 `.deploy.secrets.json`，重新构建网页与 GPU 源码，并更新同一个 Worker 和源码归档。D1、KV、R2 和 Durable Object 数据保留，现有 GPU 不会因为网页更新自动关闭或重新部署；下一次开机拉取更新的运行时源码。
 
-保留并安全备份这两个本机部署文件。`.deploy.secrets.json` 包含登录密码、会话 / 加密密钥和客户端 API key，权限设置为 `600` 且已从 Git 排除。**不要为同一个部署随意替换 `MOSS_SECRET`**，它还用于解密既有 KV 凭据和会话签名。
+保留并安全备份这两个本机部署文件。`.deploy.secrets.json` 包含登录密码、会话 / 加密密钥和客户端 API key，权限设置为 `600` 且已从 Git 排除。**不要为同一个部署随意替换 `KOMA_SECRET`**，它还用于解密既有 KV 凭据和会话签名。
 
 需要更换平台凭据时，在“配置引擎”重新导入；部署更新不要求再次导入。使用自定义域名的实际部署配置保存在 `wrangler.deploy.jsonc`，模板 `wrangler.jsonc` 不含用户域名或绑定 ID。
 
 ## 客户端接口
 
-网页使用登录密码；第三方图片客户端使用 `.deploy.secrets.json` 中的 `MOSS_API_KEY`：
+网页使用登录密码；第三方图片客户端使用 `.deploy.secrets.json` 中的 `KOMA_API_KEY`：
 
 | 平台 | OpenAI Base URL | NovelAI Base URL |
 |---|---|---|
-| Kaggle | `https://你的地址/moss/v1` | `https://你的地址/moss` |
-| Colab | `https://你的地址/moss-colab/v1` | `https://你的地址/moss-colab` |
+| Kaggle | `https://你的地址/koma/v1` | `https://你的地址/koma` |
+| Colab | `https://你的地址/koma-colab/v1` | `https://你的地址/koma-colab` |
 
-请求携带 `Authorization: Bearer <MOSS_API_KEY>`。图片 URL 也是鉴权地址，下载时携带同一 API key；API key 不能管理工作流、画师或图库，管理接口使用登录会话。
+请求携带 `Authorization: Bearer <KOMA_API_KEY>`。图片 URL 也是鉴权地址，下载时携带同一 API key；API key 不能管理工作流、画师或图库，管理接口使用登录会话。
 
 支持 OpenAI `POST /v1/images/generations` 和 NovelAI `POST /ai/generate-image` 的 JSON / ZIP / SSE。独立部署的 `/ai/upscale` 暂未实现，工作流中的放大节点可正常使用。流式接口每次生成一张；批量生成使用非流式接口。更多字段见 [API 说明](../docs/API_COMPATIBILITY.md)。
 
 ## 无交互部署
 
-先准备私有 secrets JSON，包含 `MOSS_PANEL_PASSWORD`、`MOSS_SECRET`、`MOSS_API_KEY`。把其路径交给向导，密钥不放在命令参数里：
+先准备私有 secrets JSON，包含 `KOMA_PANEL_PASSWORD`、`KOMA_SECRET`、`KOMA_API_KEY`。把其路径交给向导，密钥不放在命令参数里：
 
 ```bash
-MOSS_WORKER_NAME=my-moss MOSS_SECRETS_FILE=/安全目录/moss-secrets.json npm run setup
+KOMA_WORKER_NAME=my-koma KOMA_SECRETS_FILE=/安全目录/koma-secrets.json npm run setup
 ```
 
-上面是 Linux / macOS 语法；Windows 使用 PowerShell 的环境变量语法。可另设 `MOSS_CUSTOM_DOMAIN`。账户要先通过 Wrangler 登录，无交互环境无法交互打开授权页。第一次保存部署配置后，继续用 `npm run deploy`。
+上面是 Linux / macOS 语法；Windows 使用 PowerShell 的环境变量语法。可另设 `KOMA_CUSTOM_DOMAIN`。账户要先通过 Wrangler 登录，无交互环境无法交互打开授权页。第一次保存部署配置后，继续用 `npm run deploy`。
 
 ## 本地开发与验证
 
@@ -113,7 +113,7 @@ npm ci
 npm run dev
 ```
 
-打开 `http://127.0.0.1:8787/moss/`。Wrangler 本地 D1 / KV / R2 用于开发；不要把真实 GPU 凭据导入离线测试环境。
+打开 `http://127.0.0.1:8787/koma/`。Wrangler 本地 D1 / KV / R2 用于开发；不要把真实 GPU 凭据导入离线测试环境。
 
 ```bash
 npm run check

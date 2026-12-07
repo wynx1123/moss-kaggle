@@ -13,7 +13,7 @@ test("TXT imports preserve artist weights and accept named tab-separated rows",(
 });
 test("JSON supports exported libraries, string arrays and named maps",()=>{
   const original=tools.normalize([{name:"自定义",prompt:"a, b"}]);
-  assert.deepEqual(tools.parse(JSON.stringify({format:"moss-artists/v1",entries:original})),original);
+  assert.deepEqual(tools.parse(JSON.stringify({format:"koma-artists/v1",entries:original})),original);
   assert.equal(tools.normalize(["artist:a"])[0].prompt,"artist:a");
   assert.equal(tools.normalize({柔和:"artist:b"})[0].name,"柔和");
 });

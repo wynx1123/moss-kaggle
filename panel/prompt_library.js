@@ -21,7 +21,7 @@ const PromptLibraryTools = (() => {
   }
   function normalize(value, filename="自定义词库"){
     const rows = Array.isArray(value) ? value : value && value.entries;
-    if (!Array.isArray(rows) || !rows.length || rows.length > 5000) throw new Error("词库应包含 1–5000 个词条，支持 SDXL 风格数组或 moss-prompts/v1 词库包");
+    if (!Array.isArray(rows) || !rows.length || rows.length > 5000) throw new Error("词库应包含 1–5000 个词条，支持 SDXL 风格数组或 koma-prompts/v1 词库包");
     const inputPacks = !Array.isArray(value) && Array.isArray(value.packs) ? value.packs : [!Array.isArray(value) ? value : {}];
     const packs = [], lookup = new Map();
     for (const raw of inputPacks){
@@ -44,7 +44,7 @@ const PromptLibraryTools = (() => {
         category:string(raw.category,kind === "style" ? "自定义风格" : "自定义词条"),
         keywords:Array.isArray(raw.keywords) ? raw.keywords.map(x => string(x)) : [],source_url:string(raw.source_url,pack.url)};
     });
-    return {format:"moss-prompts/v1",packs,entries};
+    return {format:"koma-prompts/v1",packs,entries};
   }
   function filter(entries, packs, query, packId="", category="", favorites=null){
     const terms=query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
@@ -56,7 +56,7 @@ const PromptLibraryTools = (() => {
 if (typeof module !== "undefined") module.exports = PromptLibraryTools;
 
 if (typeof document !== "undefined") (() => {
-  const IMPORT_KEY="moss.prompt-library.custom.v1",FAV_KEY="moss.prompt-library.favorites.v1",PAGE_SIZE=40;
+  const IMPORT_KEY="koma.prompt-library.custom.v1",FAV_KEY="koma.prompt-library.favorites.v1",PAGE_SIZE=40;
   let bundled={packs:[],entries:[]},custom={packs:[],entries:[]},loaded=false,loading=false,pageIndex=0,undo=null;
   const savedFavorites=lsGet(FAV_KEY,[]);
   let favorites=new Set(Array.isArray(savedFavorites) ? savedFavorites : []);
@@ -143,14 +143,14 @@ if (typeof document !== "undefined") (() => {
       const packs=new Map([...custom.packs,...incoming.packs].map(p => [p.id,p]));
       const entries=new Map([...custom.entries,...incoming.entries].map(p => [p.id,p]));
       if(entries.size>5000) throw new Error("自定义词库最多保存 5000 个词条");
-      const next={format:"moss-prompts/v1",packs:[...packs.values()],entries:[...entries.values()]};
+      const next={format:"koma-prompts/v1",packs:[...packs.values()],entries:[...entries.values()]};
       localStorage.setItem(IMPORT_KEY,JSON.stringify(next));custom=next;filters();changed();toast("已导入 "+incoming.entries.length+" 个词条");
     } catch(err){toast("导入失败："+errText(err),{bad:true});}
     finally {e.target.value="";}
   };
   $("#plExport").onclick=() => {
     const url=URL.createObjectURL(new Blob([JSON.stringify(custom,null,2)],{type:"application/json"}));
-    const a=document.createElement("a");a.href=url;a.download="moss-custom-prompts.json";a.click();setTimeout(() => URL.revokeObjectURL(url),1000);
+    const a=document.createElement("a");a.href=url;a.download="koma-custom-prompts.json";a.click();setTimeout(() => URL.revokeObjectURL(url),1000);
   };
   $("#plClear").onclick=async () => {
     if(!(await confirmDlg({title:"清除自定义词库？",text:"只清除当前浏览器导入的词条；需要保留时先导出。",ok:"清除",danger:true}))) return;

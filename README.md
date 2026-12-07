@@ -1,6 +1,6 @@
-# MOSS Studio
+# Koma Studio（画格工坊）
 
-支持 **Kaggle 和 Colab** 的 MOSS-Image 生图工作台：输入提示词、自由更换画师串、导入工作流、管理 GPU，并把图片与参数保存在图库。两个平台可以只用一个，也可以同时使用；各自的 GPU、开关机状态和工作流选择互不影响。
+支持 **Kaggle 和 Colab** 双算力的个人影像暗房与 AI 创作工作台（原生支持 MOSS-Image 与自定义 ComfyUI 工作流）：输入提示词、自由更换画师串、导入工作流、管理 GPU，并把图片与参数保存在项目图库或同步至 Cloudflare R2 云端图库。两个平台可以只用一个，也可以同时使用；各自的 GPU、开关机状态和工作流选择互不影响。
 
 ## 选择部署方式
 
@@ -40,7 +40,7 @@ python scripts/setup_server.py
 python scripts/run_server.py
 ```
 
-向导让你选择 Kaggle / Colab / 两者，输入凭据文件路径和隐藏的登录密码，再安装独立虚拟环境。前台入口使用一个端口，默认 `http://127.0.0.1:8765`：Kaggle 为 `/moss/`，Colab 为 `/moss-colab/`。Linux 可选当前用户的 systemd 后台服务。
+向导让你选择 Kaggle / Colab / 两者，输入凭据文件路径和隐藏的登录密码，再安装独立虚拟环境。前台入口使用一个端口，默认 `http://127.0.0.1:8765`：Kaggle 为 `/koma/`，Colab 为 `/koma-colab/`。Linux 可选当前用户的 systemd 后台服务。
 
 Kaggle 自动开机需要可从 GPU 访问的服务器公网地址。默认九模型由 Kaggle 数据集提供，因此服务器 Colab 模式也需可读取该数据集的 `kaggle.json`。重跑向导会更新依赖和启动 notebook，同时保留已有密码、密钥、电源意图、工作流和图库。详细参数、公网转发与备份见 [服务器部署指南](docs/DEPLOYMENT.md)。
 
@@ -72,7 +72,7 @@ python scripts/authorize_colab.py --output output/colab-credentials.json
 
 需要先安装 `google-colab-cli==0.8.0`；工具可复用本地登录或打开 Google 授权页，不申请 GPU。Kaggle 使用设置页创建的 Legacy API Key 文件 `kaggle.json`，账号需要满足平台 GPU 验证和数据集权限要求。
 
-网页使用控制台密码登录；第三方客户端使用 `Authorization: Bearer <MOSS_API_KEY>`。Kaggle 的 OpenAI Base URL 为 `https://你的地址/moss/v1`，Colab 为 `https://你的地址/moss-colab/v1`；NovelAI Base URL 使用对应平台路径。返回的鉴权图片地址下载时也携带 API key，管理接口使用登录会话。完整字段见 [API 兼容说明](docs/API_COMPATIBILITY.md)。
+网页使用控制台密码登录；第三方客户端使用 `Authorization: Bearer <KOMA_API_KEY>`。Kaggle 的 OpenAI Base URL 为 `https://你的地址/koma/v1`，Colab 为 `https://你的地址/koma-colab/v1`；NovelAI Base URL 使用对应平台路径。返回的鉴权图片地址下载时也携带 API key，管理接口使用登录会话。完整字段见 [API 兼容说明](docs/API_COMPATIBILITY.md)。
 
 ## 运行边界
 

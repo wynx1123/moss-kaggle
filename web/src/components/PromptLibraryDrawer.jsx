@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Search, Star, Undo2, X } from 'lucide-react';
 import { StudioApi } from '../api.js';
 
-const FAV_KEY = 'moss.prompt.favs.v2';
+const FAV_KEY = 'koma.prompt.favs.v2';
 
 export default function PromptLibraryDrawer({ open, onClose, onInsertPositive, onInsertNegative, onApplyStyle, onUndo, canUndo }) {
   const [catalog, setCatalog] = useState(null);

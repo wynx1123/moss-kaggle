@@ -95,5 +95,5 @@
   }
   const api = {createParser,generate};
   if(typeof module !== 'undefined' && module.exports) module.exports = api;
-  if(root) root.MossProgress = api;
+  if(root) root.KomaProgress = api;
 })(typeof window !== 'undefined' ? window : globalThis);

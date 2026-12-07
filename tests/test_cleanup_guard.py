@@ -7,7 +7,7 @@ from starlette.requests import Request
 
 from test_regressions import services, KEY
 
-import moss_cleanup_guard as guard
+import koma_cleanup_guard as guard
 
 
 class Manager:
@@ -72,7 +72,7 @@ def test_guard_only_changes_cleanup_helper_and_keeps_backup(tmp_path):
     patched = source.read_text()
     assert patched.count('mm.unload_all_models()') == 2
     assert 'remove_cache("*")' in patched and 'mm.soft_empty_cache()' in patched
-    assert source.with_name('utils.py.moss-original').read_text() == original
+    assert source.with_name('utils.py.koma-original').read_text() == original
     assert guard.apply_easy_cleanup_guard(tmp_path) == []
     assert source.read_text() == patched
 
@@ -81,13 +81,13 @@ def test_engine_reload_requires_auth_and_colab_configuration(services, monkeypat
     gateway, _ = services
     with TestClient(gateway.app) as client:
         assert client.post('/engine/reload').status_code == 401
-        monkeypatch.delenv('MOSS_CLEANUP_RAM_GUARD', raising=False)
+        monkeypatch.delenv('KOMA_CLEANUP_RAM_GUARD', raising=False)
         assert client.post('/engine/reload', headers={'Authorization': 'Bearer ' + KEY}).status_code == 409
 
 
 def test_engine_reload_waits_generation_lock_and_refuses_external_queue(services, monkeypatch):
     gateway, _ = services
-    monkeypatch.setenv('MOSS_CLEANUP_RAM_GUARD', '1')
+    monkeypatch.setenv('KOMA_CLEANUP_RAM_GUARD', '1')
     called = []
     monkeypatch.setattr(guard, 'apply_easy_cleanup_guard', lambda root: called.append('patched'))
 

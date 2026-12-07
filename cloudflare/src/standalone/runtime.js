@@ -3,7 +3,7 @@ import { RuntimeController } from './runtime-core.js';
 import { RuntimeApiError } from './runtime-providers.js';
 
 // Lifecycle and generation receipts share one durable actor per platform.
-export class MossRuntime extends DurableObject {
+export class KomaRuntime extends DurableObject {
   constructor(ctx, env) { super(ctx, env); this.controller = new RuntimeController(ctx, env); }
   async snapshot(provider) { return this.controller.snapshot(provider); }
   async publicSnapshot(provider) { return this.controller.publicSnapshot(provider); }
@@ -20,8 +20,8 @@ export class MossRuntime extends DurableObject {
 }
 
 export async function getRuntime(env, provider) {
-  if (!['kaggle', 'colab'].includes(provider) || !env.MOSS_RUNTIMES) throw new RuntimeApiError('runtime binding', 503);
-  const stub = env.MOSS_RUNTIMES.getByName(provider);
+  if (!['kaggle', 'colab'].includes(provider) || !env.KOMA_RUNTIMES) throw new RuntimeApiError('runtime binding', 503);
+  const stub = env.KOMA_RUNTIMES.getByName(provider);
   await stub.snapshot(provider);
   return stub;
 }
@@ -46,7 +46,7 @@ export async function handleRuntimeApi(context, path) {
       const stub = await getRuntime(env, provider);
       if (!await stub.checkSourceTicket(url.searchParams.get('source_token'), url.searchParams.get('request_id')))
         return json({ error: '源码访问票据无效或已过期' }, 403);
-      const source = await env.MOSS_IMAGES.get('runtime/source.tar.gz');
+      const source = await env.KOMA_IMAGES.get('runtime/source.tar.gz');
       if (!source) return json({ error: 'GPU 源码包尚未发布' }, 503);
       return new Response(request.method === 'HEAD' ? null : source.body, { headers: { 'content-type': 'application/gzip',
         'content-length': String(source.size), etag: source.httpEtag, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
@@ -79,7 +79,7 @@ export async function handleRuntimeApi(context, path) {
       }
     }
     if (['/api/power', '/api/admin/force-power'].includes(path) && request.method === 'POST') {
-      const base = context.base || context.routes?.find(route => route.provider === provider)?.base || (provider === 'colab' ? '/moss-colab' : '/moss');
+      const base = context.base || context.routes?.find(route => route.provider === provider)?.base || (provider === 'colab' ? '/koma-colab' : '/koma');
       return json(await stub.power(provider, body.action, context.origin || url.origin, base));
     }
     return json({ error: 'Method not allowed' }, 405);

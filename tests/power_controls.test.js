@@ -42,7 +42,7 @@ test('Both pages load runtime helper before inline status code and all inline Ja
   for(const name of ['index','admin']) {
     const html = fs.readFileSync(require.resolve('../panel/'+name+'.html'),'utf8');
     assert.equal((html.match(/src="power_controls\.js\?v=3\.0\.0"/g)||[]).length,1);
-    assert.ok(html.indexOf('src="power_controls.js?v=3.0.0"') < html.indexOf('window.MossRuntimeStatus.presentation(s)'));
+    assert.ok(html.indexOf('src="power_controls.js?v=3.0.0"') < html.indexOf('window.KomaRuntimeStatus.presentation(s)'));
     let count=0;
     for(const match of html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) {
       new vm.Script(match[1], {filename:name+'.html:inline'+count++});

@@ -22,7 +22,7 @@ def test_appearance_does_not_expose_private_files(services):
     client = TestClient(panel.app)
     assert client.get('/api/prompt-library').status_code == 401
     assert client.get('/api/admin/info').status_code == 401
-    cookie = {'Cookie':'moss_session=' + panel.make_session_token()}
+    cookie = {'Cookie':'koma_session=' + panel.make_session_token()}
     assert client.get('/wallpapers/panel.py',headers=cookie).status_code == 404
     assert client.get('/wallpapers/%2e%2e%2fpanel.py',headers=cookie).status_code == 404
 

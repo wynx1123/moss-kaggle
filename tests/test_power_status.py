@@ -35,7 +35,7 @@ def test_queued_new_instance_keeps_live_old_instance_and_reports_queue(services,
     assert panel.STATE['kaggle'] == 'QUEUED'
     assert '排队' in panel.STATE['detail']
     client = TestClient(panel.app)
-    client.cookies.set('moss_session', panel.make_session_token())
+    client.cookies.set('koma_session', panel.make_session_token())
     assert client.get('/api/status').json()['kaggle'] == 'QUEUED'
     assert client.get('/api/power-settings').json()['kaggle'] == 'QUEUED'
 

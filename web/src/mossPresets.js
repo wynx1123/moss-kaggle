@@ -2,7 +2,7 @@
  * MOSS Generation Profiles, Aspect Ratios & Parameter Guardrails.
  */
 
-export const MAX_PIXELS = 1536 * 1536; // Matches moss_api.py area bound (2,359,296)
+export const MAX_PIXELS = 1536 * 1536; // Matches koma_api.py area bound (2,359,296)
 export const MAX_UINT64 = 18446744073709551615n;
 
 /**

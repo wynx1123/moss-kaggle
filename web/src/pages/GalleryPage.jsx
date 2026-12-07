@@ -289,7 +289,7 @@ export default function GalleryPage({
     e.stopPropagation();
     if (!item.cloud_url) return;
     const fmt = cloudConfig?.link_format || 'url';
-    const text = formatShareLink(item.cloud_url, fmt, item.basePrompt || item.prompt || item.name || 'MOSS image');
+    const text = formatShareLink(item.cloud_url, fmt, item.basePrompt || item.prompt || item.name || 'Koma Studio');
     try {
       await navigator.clipboard?.writeText(text);
       const k = keyOf(item);

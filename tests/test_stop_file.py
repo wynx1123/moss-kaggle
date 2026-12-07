@@ -1,4 +1,4 @@
-"""B2: 网关的停止文件必须写到 MOSS_STOP_FILE（运行时守护进程监视的路径），子服务随守护进程退出。"""
+"""B2: 网关的停止文件必须写到 KOMA_STOP_FILE（运行时守护进程监视的路径），子服务随守护进程退出。"""
 import importlib.util
 import os
 import re
@@ -28,8 +28,8 @@ def _idle_gateway(gateway, monkeypatch):
 
 def test_idle_shutdown_writes_configured_stop_file(services, monkeypatch, tmp_path):
     gateway, _ = services
-    stop = tmp_path / 'colab' / 'moss-runtime' / 'STOP'      # 父目录不存在，和 Colab 上一样
-    monkeypatch.setenv('MOSS_STOP_FILE', str(stop))
+    stop = tmp_path / 'colab' / 'koma-runtime' / 'STOP'      # 父目录不存在，和 Colab 上一样
+    monkeypatch.setenv('KOMA_STOP_FILE', str(stop))
     response = _idle_gateway(gateway, monkeypatch).post('/shutdown-if-idle', json={'idle_seconds': 60}, headers=AUTH)
     assert response.status_code == 200, response.text
     assert response.json()['stopping'] is True and stop.is_file()
@@ -42,8 +42,8 @@ def test_idle_shutdown_writes_configured_stop_file(services, monkeypatch, tmp_pa
 
 def test_manual_shutdown_writes_configured_stop_file(services, monkeypatch, tmp_path):
     gateway, _ = services
-    stop = tmp_path / 'kaggle' / 'moss-runtime' / 'STOP'
-    monkeypatch.setenv('MOSS_STOP_FILE', str(stop))
+    stop = tmp_path / 'kaggle' / 'koma-runtime' / 'STOP'
+    monkeypatch.setenv('KOMA_STOP_FILE', str(stop))
     response = TestClient(gateway.app, raise_server_exceptions=False).post('/shutdown', headers=AUTH)
     assert response.status_code == 200, response.text
     assert stop.is_file() and gateway.ACTIVITY.accepting is False
@@ -51,14 +51,14 @@ def test_manual_shutdown_writes_configured_stop_file(services, monkeypatch, tmp_
 
 def test_cloudflare_runtime_watches_the_stop_file_it_gives_the_gateway():
     source = (ROOT / 'cloudflare/runtime-bootstrap/main.py').read_text(encoding='utf-8')
-    assert "MOSS_STOP_FILE=str(work / 'STOP')" in source
+    assert "KOMA_STOP_FILE=str(work / 'STOP')" in source
     assert "(work / 'STOP').exists()" in source
-    gateway = (ROOT / 'moss_api.py').read_text(encoding='utf-8')
+    gateway = (ROOT / 'koma_api.py').read_text(encoding='utf-8')
     assert not re.search(r"Path\(['\"]/kaggle/working/STOP['\"]\)", gateway), '停止文件路径不能写死'
 
 
 def _runtime_main():
-    specification = importlib.util.spec_from_file_location('moss_runtime_main_test', ROOT / 'cloudflare/runtime-bootstrap/main.py')
+    specification = importlib.util.spec_from_file_location('koma_runtime_main_test', ROOT / 'cloudflare/runtime-bootstrap/main.py')
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     return module

@@ -1,11 +1,11 @@
 {
-  "name": "MOSS Studio",
-  "short_name": "MOSS",
-  "description": "支持 Kaggle 与 Google Colab 双算力、Python 服务器与 Cloudflare Workers 双部署的个人 MOSS 影像创作工作台。",
+  "name": "Koma Studio · 画格工坊",
+  "short_name": "Koma Studio",
+  "description": "支持 Kaggle 与 Google Colab 双算力、Python 服务器与 Cloudflare Workers 双部署的个人影像暗房与 AI 创作工坊。",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#0e1312",
-  "theme_color": "#111917",
+  "background_color": "#111110",
+  "theme_color": "#111110",
   "icons": [
     {
       "src": "wallpapers/mist.svg",

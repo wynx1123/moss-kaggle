@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""MOSS 控制台鉴权 + 管理面板自测。
+"""Koma 控制台鉴权 + 管理面板自测。
 
 用法（在仓库根目录执行）：
     python panel/test_auth.py
 
 脚本会在 127.0.0.1:8098（端口被占用时自动顺延）启动一个真实的 uvicorn 实例：
     uvicorn panel.panel:app --host 127.0.0.1 --port 8098
-其中 MOSS_FORCE_URL 指向一个不可达的假网关（http://127.0.0.1:9），
+其中 KOMA_FORCE_URL 指向一个不可达的假网关（http://127.0.0.1:9），
 所以本地不需要装好 Kaggle 凭据、也不需要真实上游。
 
 覆盖：无密码拒绝启动、未登录跳转/401、错误密码、正确登录、cookie 属性、
@@ -73,20 +73,20 @@ def ok(cond, label: str) -> None:
 
 
 def _server_env() -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MOSS_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KOMA_")}
     env.update({
         "PYTHONUNBUFFERED": "1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
-        "MOSS_PANEL_PASSWORD": PASSWORD,
-        "MOSS_SECRET": SECRET,
-        "MOSS_API_KEY": API_KEY,
-        "MOSS_FORCE_URL": FAKE_UPSTREAM,
-        "MOSS_KERNEL": TEST_KERNEL,
-        "MOSS_NTFY": "moss-test-topic",
-        "MOSS_BATCH_DIR": str(ROOT / "batch"),
+        "KOMA_PANEL_PASSWORD": PASSWORD,
+        "KOMA_SECRET": SECRET,
+        "KOMA_API_KEY": API_KEY,
+        "KOMA_FORCE_URL": FAKE_UPSTREAM,
+        "KOMA_KERNEL": TEST_KERNEL,
+        "KOMA_NTFY": "koma-test-topic",
+        "KOMA_BATCH_DIR": str(ROOT / "batch"),
         "KAGGLE_CONFIG_DIR": str(TMPDIR / "kaggle-empty") if TMPDIR else "",
-        "MOSS_POWER_STATE_FILE": str(TMPDIR / 'power.json'),
+        "KOMA_POWER_STATE_FILE": str(TMPDIR / 'power.json'),
     })
     return env
 
@@ -105,7 +105,7 @@ def _free_port(preferred: int = 8098) -> int:
 
 def start_server() -> None:
     global PORT, BASE, SERVER, SERVER_LOG, SERVER_LOG_PATH, TMPDIR
-    TMPDIR = pathlib.Path(tempfile.mkdtemp(prefix="moss-auth-test-"))
+    TMPDIR = pathlib.Path(tempfile.mkdtemp(prefix="koma-auth-test-"))
     PORT = _free_port(8098)
     BASE = f"http://127.0.0.1:{PORT}"
     SERVER_LOG_PATH = TMPDIR / "server.log"
@@ -163,16 +163,16 @@ def server_log_tail(lines: int = 40) -> str:
 # ---------------------------------------------------------------- tests
 
 def test_01_missing_password_exits() -> None:
-    """1. 未设置 MOSS_PANEL_PASSWORD 时导入模块必须立即退出（非 0）。"""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MOSS_")}
+    """1. 未设置 KOMA_PANEL_PASSWORD 时导入模块必须立即退出（非 0）。"""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KOMA_")}
     env.update({"PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
     proc = subprocess.run([sys.executable, "-c", "import panel.panel"],
                           cwd=str(ROOT), env=env, capture_output=True, timeout=120)
     out = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", "replace")
     ok(proc.returncode != 0,
        f"未设置密码时应拒绝启动，实际 returncode={proc.returncode}；输出：{out[-600:]}")
-    ok("MOSS_PANEL_PASSWORD" in out,
-       f"退出前应提示 MOSS_PANEL_PASSWORD，实际输出：{out[-600:]}")
+    ok("KOMA_PANEL_PASSWORD" in out,
+       f"退出前应提示 KOMA_PANEL_PASSWORD，实际输出：{out[-600:]}")
 
 
 def test_02_healthz_public() -> None:
@@ -218,7 +218,7 @@ def test_05_wrong_password_shows_error() -> None:
     body = r.text
     ok('name="password"' in body, "错误密码返回的页面应仍是登录表单")
     ok("密码" in body and ("错误" in body or "不正确" in body), "登录页应显示密码错误提示")
-    ok("moss_session" not in r.headers.get("set-cookie", ""), "错误密码不应下发 cookie")
+    ok("koma_session" not in r.headers.get("set-cookie", ""), "错误密码不应下发 cookie")
 
 
 def test_06_login_sets_cookie() -> None:
@@ -229,14 +229,14 @@ def test_06_login_sets_cookie() -> None:
     eq(r.headers.get("location"), "/", "登录成功后的跳转地址")
     set_cookie = r.headers.get("set-cookie", "")
     low = set_cookie.lower()
-    ok("moss_session=" in set_cookie, f"应下发 moss_session，实际 Set-Cookie={set_cookie!r}")
+    ok("koma_session=" in set_cookie, f"应下发 koma_session，实际 Set-Cookie={set_cookie!r}")
     ok("httponly" in low, "cookie 应带 HttpOnly")
     ok("path=/" in low, "cookie 应带 Path=/")
     ok("max-age=2592000" in low, f"cookie 应带 Max-Age=2592000，实际 {set_cookie!r}")
     ok("samesite=lax" in low, "cookie 应带 SameSite=Lax")
 
-    token = r.cookies.get("moss_session")
-    ok(bool(token), "响应里应能取到 moss_session 值")
+    token = r.cookies.get("koma_session")
+    ok(bool(token), "响应里应能取到 koma_session 值")
     assert token is not None
     SESSION.cookies.update(r.cookies)
 
@@ -250,7 +250,7 @@ def test_06_login_sets_cookie() -> None:
                             hashlib.sha256).digest()
     actual_sig = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
     ok(hmac.compare_digest(expected_sig, actual_sig),
-       "token 签名应能用 MOSS_SECRET 按 hmac_sha256(secret, expiry_ts) 复算")
+       "token 签名应能用 KOMA_SECRET 按 hmac_sha256(secret, expiry_ts) 复算")
 
 
 def test_07_cookie_status_ok() -> None:
@@ -262,7 +262,7 @@ def test_07_cookie_status_ok() -> None:
     ok(not missing, f"/api/status 返回结构缺字段：{sorted(missing)}")
     ok(j["phase"] in {"checking", "off", "booting", "deploying", "ready", "stopping", "error"},
        f"phase 应为支持的枚举，实际 {j['phase']!r}")
-    ok(j["kernel"] == TEST_KERNEL, "kernel 应来自 MOSS_KERNEL")
+    ok(j["kernel"] == TEST_KERNEL, "kernel 应来自 KOMA_KERNEL")
     ok(isinstance(j["elapsed"], int), "elapsed 应为整数")
     ok(j["phase"] in {"checking", "off", "error"},
        f"未获取到平台状态时不可误报运行，实际 {j['phase']!r}")
@@ -273,7 +273,7 @@ def test_08_admin_page_and_info() -> None:
     r = SESSION.get(BASE + "/admin", timeout=10)
     eq(r.status_code, 200, "带 cookie GET /admin")
     body = r.text
-    for token in ("MOSS 管理", "工作流管理", "运行信息", "危险操作",
+    for token in ("Koma Studio · 管理", "工作流管理", "运行信息", "危险操作",
                   "API 用法", "api/admin/force-power", "api/admin/info", "curl"):
         ok(token in body, f"/admin 页面缺少内容：{token!r}")
 
@@ -283,12 +283,12 @@ def test_08_admin_page_and_info() -> None:
     for key in ("version", "started_at", "started_at_text", "python", "kernel",
                 "upstream_health", "logs"):
         ok(key in j, f"/api/admin/info 缺少字段：{key}")
-    eq(j["kernel"], TEST_KERNEL, "/api/admin/info 的 kernel 应来自 MOSS_KERNEL")
+    eq(j["kernel"], TEST_KERNEL, "/api/admin/info 的 kernel 应来自 KOMA_KERNEL")
     ok(isinstance(j["python"], str) and j["python"], "/api/admin/info 应返回 Python 版本")
     ok(isinstance(j["upstream_health"], dict), "upstream_health 应为对象")
     ok(isinstance(j["logs"], list), "logs 应为列表")
     ok(len(j["logs"]) <= 100, f"logs 最多 100 行，实际 {len(j['logs'])}")
-    ok(any("MOSS 控制台 v" in line for line in j["logs"]),
+    ok(any("Koma 控制台 v" in line for line in j["logs"]),
        f"启动日志应被环形缓冲收集，实际 logs={j['logs'][:3]}")
 
     # 首页仍可访问，并且新增了管理入口 / 退出按钮
@@ -331,12 +331,12 @@ def test_09_forged_and_expired_tokens() -> None:
         "空串": "",
     }
     for label, token in cases.items():
-        r = requests.get(BASE + "/api/status", cookies={"moss_session": token}, timeout=10)
+        r = requests.get(BASE + "/api/status", cookies={"koma_session": token}, timeout=10)
         eq(r.status_code, 401, f"{label} token 访问 /api/status")
         eq(r.json().get("error"), "unauthorized", f"{label} token 的 401 JSON")
 
     # 按规范自行构造的有效 token（直接证明 HMAC 方案与实现一致）
-    r = requests.get(BASE + "/api/status", cookies={"moss_session": valid}, timeout=10)
+    r = requests.get(BASE + "/api/status", cookies={"koma_session": valid}, timeout=10)
     eq(r.status_code, 200, "按规范自签的有效 token 应能通过鉴权")
 
 
@@ -359,7 +359,7 @@ def test_10_bearer_channel_only_for_generate() -> None:
 
     # 无效 cookie + 正确 Bearer：/api/generate 仍可用
     r = requests.post(BASE + "/api/generate", json={"prompt": "x"}, headers=headers,
-                      cookies={"moss_session": "garbage"}, timeout=30)
+                      cookies={"koma_session": "garbage"}, timeout=30)
     ok(r.status_code in (502, 503),
        f"Bearer 应能替代 cookie 调 /api/generate，实际 {r.status_code}")
 
@@ -377,7 +377,7 @@ def test_12_logout_clears_cookie() -> None:
     eq(r.status_code, 302, "GET /logout")
     eq(r.headers.get("location"), "/login", "GET /logout 的 Location")
     low = r.headers.get("set-cookie", "").lower()
-    ok("moss_session" in low, "登出应下发 moss_session 清理 cookie")
+    ok("koma_session" in low, "登出应下发 koma_session 清理 cookie")
     ok("max-age=0" in low or "expires=thu, 01 jan 1970" in low,
        f"登出 cookie 应过期，实际 Set-Cookie={r.headers.get('set-cookie')!r}")
     SESSION.cookies.clear()
@@ -444,7 +444,7 @@ def run_one(fn, results: list) -> None:
 
 def main() -> int:
     print("=" * 66)
-    print("MOSS 控制台鉴权 + 管理面板自测")
+    print("Koma 控制台鉴权 + 管理面板自测")
     print(f"Python {sys.version.split()[0]} · requests {requests.__version__}")
     print("=" * 66)
 
@@ -458,7 +458,7 @@ def main() -> int:
     except Exception as e:
         print(f"[FAIL] 无法启动测试服务：{e}")
         return 1
-    print(f"测试服务：{BASE}  （假上游 MOSS_FORCE_URL={FAKE_UPSTREAM}）")
+    print(f"测试服务：{BASE}  （假上游 KOMA_FORCE_URL={FAKE_UPSTREAM}）")
     print("-" * 66)
     try:
         for fn in TESTS[1:]:

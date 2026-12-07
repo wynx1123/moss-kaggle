@@ -23,7 +23,7 @@ def read(path):
 
 
 class Supervisor:
-    def __init__(self, client, store, state_path, power_path, session='moss-colab',
+    def __init__(self, client, store, state_path, power_path, session='koma-colab',
                  allocate=None, register=None, deploy=None, sleep=time.sleep, reconcile=None):
         self.client, self.store = client, store
         self.state_path, self.power_path = Path(state_path), Path(power_path)
@@ -87,8 +87,8 @@ class Supervisor:
 
     def deployment(self):
         command = [sys.executable, str(ROOT/'colab/deploy.py'), '--session', self.session,
-                   '--kaggle-config', os.environ['MOSS_COLAB_KAGGLE_CONFIG'],
-                   '--access-file', os.environ['MOSS_COLAB_ACCESS_FILE'],
+                   '--kaggle-config', os.environ['KOMA_COLAB_KAGGLE_CONFIG'],
+                   '--access-file', os.environ['KOMA_COLAB_ACCESS_FILE'],
                    '--tunnel', '--refresh-gateway']
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
@@ -110,7 +110,7 @@ class Supervisor:
             self.sleep(1)
         log_worker.join(timeout=5)
         if process.returncode: raise RuntimeError('deployment failed')
-        tunnel = read(Path(os.environ.get('MOSS_COLAB_OUTPUT_DIR', str(ROOT/'output/colab')))/'tunnel.json')
+        tunnel = read(Path(os.environ.get('KOMA_COLAB_OUTPUT_DIR', str(ROOT/'output/colab')))/'tunnel.json')
         if not str(tunnel.get('url', '')).startswith('https://'):
             raise RuntimeError('missing HTTPS gateway')
         self.save(url=tunnel['url'], phase='ready',
@@ -219,7 +219,7 @@ def sdk_dependencies(session):
     from colab_cli.client import Accelerator, Assignment, Client, Prod, Variant
     from colab_cli.state import SessionState, StateStore
     client = Client(Prod(), get_credentials(provider=AuthProvider.ADC))
-    store = StateStore(os.environ.get('MOSS_COLAB_CLI_CONFIG'))
+    store = StateStore(os.environ.get('KOMA_COLAB_CLI_CONFIG'))
     def register(assignment, kernel_id):
         info = assignment.runtime_proxy_info
         store.add(SessionState(name=session, endpoint=assignment.endpoint, token=info.token,
@@ -233,9 +233,9 @@ def sdk_dependencies(session):
 
 
 def supervise():
-    state_path = Path(os.environ['MOSS_COLAB_STATE'])
-    power_path = Path(os.environ['MOSS_POWER_STATE_FILE'])
-    session = os.environ.get('MOSS_COLAB_SESSION', 'moss-colab')
+    state_path = Path(os.environ['KOMA_COLAB_STATE'])
+    power_path = Path(os.environ['KOMA_POWER_STATE_FILE'])
+    session = os.environ.get('KOMA_COLAB_SESSION', 'koma-colab')
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_lock(state_path.with_suffix('.lock')) as acquired:
         if not acquired: return

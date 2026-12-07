@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import time
 
-CURRENT_JOB = contextvars.ContextVar('moss_edge_job', default=None)
+CURRENT_JOB = contextvars.ContextVar('koma_edge_job', default=None)
 
 
 def attach_jobs(gateway):
@@ -22,7 +22,7 @@ def attach_jobs(gateway):
     import httpx
     # Request must also be available to FastAPI's postponed annotation resolver.
     globals()['Request'] = Request
-    directory = Path(os.environ['MOSS_EDGE_JOBS_DIR'])
+    directory = Path(os.environ['KOMA_EDGE_JOBS_DIR'])
     directory.mkdir(parents=True, exist_ok=True)
     locks, tasks = {}, {}
 
@@ -81,7 +81,7 @@ def attach_jobs(gateway):
             CURRENT_JOB.reset(token)
             tasks.pop(job_id, None)
 
-    @gateway.app.post('/moss-jobs')
+    @gateway.app.post('/koma-jobs')
     async def submit(request: Request):
         gateway.check_auth(request)
         body = await request.json()
@@ -101,7 +101,7 @@ def attach_jobs(gateway):
             tasks[job_id] = asyncio.create_task(execute(job_id, body['body'], body['protocol']))
             return read(job_id)
 
-    @gateway.app.get('/moss-jobs/{job_id}')
+    @gateway.app.get('/koma-jobs/{job_id}')
     async def status(job_id: str, request: Request):
         gateway.check_auth(request)
         if not re.fullmatch('[a-f0-9]{32}', job_id):

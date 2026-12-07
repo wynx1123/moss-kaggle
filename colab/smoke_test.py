@@ -10,7 +10,7 @@ import zipfile
 from PIL import Image
 import requests
 
-WORK = Path('/content/moss-runtime')
+WORK = Path('/content/koma-runtime')
 access = json.loads((WORK / 'access.json').read_text())
 session = requests.Session()
 result = session.post('http://127.0.0.1:8081/login', data={'password': access['password']}, timeout=20)

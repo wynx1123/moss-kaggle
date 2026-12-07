@@ -8,11 +8,11 @@ import pathlib
 import secrets
 import shlex
 
-REQUIRED = ("MOSS_PANEL_PASSWORD", "MOSS_GATEWAY_KEY")
-KEYS = (*REQUIRED, "MOSS_API_KEY", "MOSS_SECRET", "MOSS_NTFY", "MOSS_BASE_PATH",
-        "KAGGLE_CONFIG_DIR", "MOSS_BATCH_DIR", "MOSS_FORCE_URL", "MOSS_SECRET_FILE", "MOSS_WORKFLOW_LIBRARY", "MOSS_POWER_STATE_FILE", "MOSS_PROXY_TIMEOUT",
-        "MOSS_RUNTIME_PROVIDER", "MOSS_RUNTIME_URL", "MOSS_PROVIDER_LINKS",
-        "ARTIST_LIBRARY_DB", "MOSS_GALLERY_DB", "MOSS_IMAGE_CACHE")
+REQUIRED = ("KOMA_PANEL_PASSWORD", "KOMA_GATEWAY_KEY")
+KEYS = (*REQUIRED, "KOMA_API_KEY", "KOMA_SECRET", "KOMA_NTFY", "KOMA_BASE_PATH",
+        "KAGGLE_CONFIG_DIR", "KOMA_BATCH_DIR", "KOMA_FORCE_URL", "KOMA_SECRET_FILE", "KOMA_WORKFLOW_LIBRARY", "KOMA_POWER_STATE_FILE", "KOMA_PROXY_TIMEOUT",
+        "KOMA_RUNTIME_PROVIDER", "KOMA_RUNTIME_URL", "KOMA_PROVIDER_LINKS",
+        "ARTIST_LIBRARY_DB", "KOMA_GALLERY_DB", "KOMA_IMAGE_CACHE")
 
 
 def read_environment(path: pathlib.Path, unit: bool = False) -> dict[str, str]:
@@ -62,19 +62,19 @@ def prepare(root: pathlib.Path, env_file: pathlib.Path, unit_file: pathlib.Path,
     for key in REQUIRED:
         if not values.get(key, "").strip():
             raise ValueError(f"缺少必填配置 {key}；现有服务未修改")
-    if (not values.get("MOSS_SECRET") or
-            (old.get("MOSS_PANEL_PASSWORD") != values["MOSS_PANEL_PASSWORD"] and "MOSS_SECRET" not in overrides)):
-        values["MOSS_SECRET"] = secrets.token_urlsafe(32)
-    values.setdefault("MOSS_API_KEY", secrets.token_urlsafe(32))
-    values.setdefault("MOSS_NTFY", "moss-img-7f3a91")
-    values.setdefault("MOSS_BASE_PATH", "/moss")
+    if (not values.get("KOMA_SECRET") or
+            (old.get("KOMA_PANEL_PASSWORD") != values["KOMA_PANEL_PASSWORD"] and "KOMA_SECRET" not in overrides)):
+        values["KOMA_SECRET"] = secrets.token_urlsafe(32)
+    values.setdefault("KOMA_API_KEY", secrets.token_urlsafe(32))
+    values.setdefault("KOMA_NTFY", "koma-img-7f3a91")
+    values.setdefault("KOMA_BASE_PATH", "/koma")
     values.setdefault("KAGGLE_CONFIG_DIR", "/home/ubuntu/.kaggle")
-    values["MOSS_BATCH_DIR"] = str(root / "batch")
+    values["KOMA_BATCH_DIR"] = str(root / "batch")
     metadata = json.loads((root / "batch" / "kernel-metadata.json").read_text(encoding="utf-8"))
-    values["MOSS_KERNEL"] = metadata["id"]
+    values["KOMA_KERNEL"] = metadata["id"]
     lines = "".join(f"{key}={quote(value)}\n" for key, value in sorted(values.items()))
     unit = f"""[Unit]
-Description=MOSS control panel (authenticated, behind nginx /moss/)
+Description=MOSS control panel (authenticated, behind nginx /koma/)
 After=network-online.target
 Wants=network-online.target
 
@@ -90,10 +90,10 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 """
-    if not (root / "moss_security.py").is_file():
-        raise ValueError("缺少 moss_security.py；请同时部署共享鉴权模块")
-    if not (root / 'moss_power.py').is_file():
-        raise ValueError('缺少 moss_power.py；请同时部署持久化电源与启动保护模块')
+    if not (root / "koma_security.py").is_file():
+        raise ValueError("缺少 koma_security.py；请同时部署共享鉴权模块")
+    if not (root / 'koma_power.py').is_file():
+        raise ValueError('缺少 koma_power.py；请同时部署持久化电源与启动保护模块')
     library_module = root / ("workflow_library.py" if module == "panel:app" else "panel/workflow_library.py")
     if not (root / "workflow_support.py").is_file() or not library_module.is_file():
         raise ValueError("缺少 workflow_support.py / workflow_library.py；请同时部署工作流模块")
@@ -101,14 +101,14 @@ WantedBy=multi-user.target
     staged_env = output / "panel.env"
     staged_env.write_text(lines, encoding="utf-8")
     staged_env.chmod(0o600)
-    (output / "moss-panel.service").write_text(unit, encoding="utf-8")
+    (output / "koma-panel.service").write_text(unit, encoding="utf-8")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path("/home/ubuntu/moss"))
-    parser.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/home/ubuntu/moss/.panel.env"))
-    parser.add_argument("--unit-file", type=pathlib.Path, default=pathlib.Path("/etc/systemd/system/moss-panel.service"))
+    parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path("/home/ubuntu/koma"))
+    parser.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/home/ubuntu/koma/.panel.env"))
+    parser.add_argument("--unit-file", type=pathlib.Path, default=pathlib.Path("/etc/systemd/system/koma-panel.service"))
     parser.add_argument("--output-dir", type=pathlib.Path, required=True)
     args = parser.parse_args()
     try:

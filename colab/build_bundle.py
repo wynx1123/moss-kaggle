@@ -99,7 +99,7 @@ def build_archive(root=ROOT):
     manifest = json.dumps(paths, ensure_ascii=False, indent=2).encode("utf-8")
     # Keep fallback available in GitHub downloads as well as nested Colab archives.
     (root / "colab/source-files.json").write_bytes(manifest)
-    output = root / "output/colab/moss-project.tar.gz"
+    output = root / "output/colab/koma-project.tar.gz"
     output.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(output, "w:gz") as archive:
         for relative in paths:

@@ -6,7 +6,7 @@ import signal
 import time
 import requests
 
-work=Path('/content/moss-runtime')
+work=Path('/content/koma-runtime')
 pid_path=work/'gateway.pid'
 if pid_path.exists():
     access=json.loads((work/'access.json').read_text())
@@ -19,7 +19,7 @@ if pid_path.exists():
     else: raise RuntimeError('Accepted generation did not finish before gateway reload')
     pid=int(pid_path.read_text())
     try:
-        if b'moss_api:app' in Path(f'/proc/{pid}/cmdline').read_bytes():
+        if b'koma_api:app' in Path(f'/proc/{pid}/cmdline').read_bytes():
             os.kill(pid,signal.SIGTERM)
             for _ in range(30):
                 if not Path(f'/proc/{pid}').exists():break

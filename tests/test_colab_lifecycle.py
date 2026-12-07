@@ -37,7 +37,7 @@ class Store:
         self.removed = []
 
     def get(self, session):
-        assert session == 'moss-colab'
+        assert session == 'koma-colab'
         return self.current
 
     def remove(self, session):
@@ -71,8 +71,8 @@ def test_long_model_deployment_keeps_panel_state_fresh(supervisor, monkeypatch, 
     monkeypatch.setattr(manager.time, 'monotonic', lambda: clock['seconds'])
     monkeypatch.setattr(manager.time, 'time', lambda: clock['seconds'])
     monkeypatch.setattr(manager, 'ROOT', tmp_path)
-    monkeypatch.setenv('MOSS_COLAB_KAGGLE_CONFIG', str(tmp_path/'kaggle.json'))
-    monkeypatch.setenv('MOSS_COLAB_ACCESS_FILE', str(tmp_path/'access.json'))
+    monkeypatch.setenv('KOMA_COLAB_KAGGLE_CONFIG', str(tmp_path/'kaggle.json'))
+    monkeypatch.setenv('KOMA_COLAB_ACCESS_FILE', str(tmp_path/'access.json'))
     tunnel = tmp_path/'output/colab/tunnel.json'
     tunnel.parent.mkdir(parents=True)
     tunnel.write_text(json.dumps({'url':'https://owned-runtime.example'}))
@@ -167,7 +167,7 @@ def test_off_releases_only_owned_assignment_and_requires_api_proof(supervisor):
     assert state['phase'] == 'off' and state['confirmed_at'] > 0
     assert state['endpoint'] == ''
     assert s.client.endpoints == ['someone-else']
-    assert s.store.removed == ['moss-colab']
+    assert s.store.removed == ['koma-colab']
 
 
 def test_off_api_failure_preserves_ownership_and_never_confirms(supervisor):
@@ -311,8 +311,8 @@ def test_supervisor_duplicate_lock_exits_without_sdk_or_gpu_calls(tmp_path, monk
     def already_locked(*_):
         raise BlockingIOError()
     monkeypatch.setitem(sys.modules, 'fcntl', SimpleNamespace(flock=already_locked, LOCK_EX=1, LOCK_NB=2))
-    monkeypatch.setenv('MOSS_COLAB_STATE', str(tmp_path/'state.json'))
-    monkeypatch.setenv('MOSS_POWER_STATE_FILE', str(tmp_path/'power.json'))
+    monkeypatch.setenv('KOMA_COLAB_STATE', str(tmp_path/'state.json'))
+    monkeypatch.setenv('KOMA_POWER_STATE_FILE', str(tmp_path/'power.json'))
     sdk = Mock()
     monkeypatch.setattr(manager, 'sdk_dependencies', sdk)
     manager.supervise()

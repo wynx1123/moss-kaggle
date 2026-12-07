@@ -125,13 +125,13 @@ def prepare_batch(root, directory, kernel, dataset, control_url, topic):
     validate_text(kernel, 'Kernel')
     if not SLUG.fullmatch(kernel) or not SLUG.fullmatch(dataset):
         raise SetupError('Kernel 和模型数据集必须采用 账户/名称 格式')
-    with tempfile.TemporaryDirectory(prefix='moss-server-build-') as stage:
+    with tempfile.TemporaryDirectory(prefix='koma-server-build-') as stage:
         stage = Path(stage)
-        for name in ('build_batch.py', 'moss_api.py', 'moss_security.py', 'workflow_support.py',
-                     'workflow_install.py', 'moss_cleanup_guard.py', 'moss_progress.py', 'moss_power.py'):
+        for name in ('build_batch.py', 'koma_api.py', 'koma_security.py', 'workflow_support.py',
+                     'workflow_install.py', 'koma_cleanup_guard.py', 'koma_progress.py', 'koma_power.py'):
             shutil.copy2(root / name, stage / name)
         checked([sys.executable, stage / 'build_batch.py'], stage)
-        notebook = read_json(stage / 'batch/moss_batch.ipynb')
+        notebook = read_json(stage / 'batch/koma_batch.ipynb')
         found = 0
         for cell in notebook['cells']:
             source = ''.join(cell.get('source', []))
@@ -153,7 +153,7 @@ def prepare_batch(root, directory, kernel, dataset, control_url, topic):
             raise SetupError('Notebook 缺少唯一的配置代码格')
         metadata = read_json(stage / 'batch/kernel-metadata.json')
         metadata.update(id=kernel, title=kernel.split('/')[1], dataset_sources=[dataset], is_private=True)
-        write_json(directory / 'moss_batch.ipynb', notebook)
+        write_json(directory / 'koma_batch.ipynb', notebook)
         write_json(directory / 'kernel-metadata.json', metadata)
 
 
@@ -176,18 +176,18 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
     if password is not None:
         if not validate_text(password, '登录密码').strip():
             raise SetupError('登录密码不能为空')
-        shared['MOSS_PANEL_PASSWORD'] = password
-    if not shared.get('MOSS_PANEL_PASSWORD'):
+        shared['KOMA_PANEL_PASSWORD'] = password
+    if not shared.get('KOMA_PANEL_PASSWORD'):
         raise SetupError('请设置控制台登录密码')
     # Repeated setup preserves keys, sessions and every existing state file.
-    for key in ('MOSS_SECRET', 'MOSS_API_KEY'):
+    for key in ('KOMA_SECRET', 'KOMA_API_KEY'):
         shared.setdefault(key, secrets.token_urlsafe(32))
     shared.update(ARTIST_LIBRARY_DB=str(data_dir / 'shared/artist-library.sqlite3'),
-                  MOSS_GALLERY_DB=str(data_dir / 'shared/gallery.sqlite3'))
-    shared['MOSS_PROVIDER_LINKS'] = json.dumps({p: '/moss/' if p == 'kaggle' else '/moss-colab/'
+                  KOMA_GALLERY_DB=str(data_dir / 'shared/gallery.sqlite3'))
+    shared['KOMA_PROVIDER_LINKS'] = json.dumps({p: '/koma/' if p == 'kaggle' else '/koma-colab/'
                                              for p in providers}, separators=(',', ':'))
     url = public_url(old.get('public_url', '') if url is None else url, 'kaggle' in providers)
-    kernel = kernel or previous.get('kaggle', {}).get('env', {}).get('MOSS_KERNEL') or kaggle['username'] + '/moss-studio'
+    kernel = kernel or previous.get('kaggle', {}).get('env', {}).get('KOMA_KERNEL') or kaggle['username'] + '/koma-studio'
     dataset = dataset or old.get('model_dataset') or 'parklijie/moss-image-6lora-8step-dmd-models'
     if not SLUG.fullmatch(kernel) or not SLUG.fullmatch(dataset):
         raise SetupError('Kernel 和模型数据集必须采用 账户/名称 格式')
@@ -201,15 +201,15 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
     for provider in providers:
         private = data_dir / provider
         env = dict(entries.get(provider, {}).get('env', {}))
-        env.setdefault('MOSS_GATEWAY_KEY', secrets.token_urlsafe(32))
-        env.update(MOSS_RUNTIME_PROVIDER=provider, MOSS_BASE_PATH='/moss' if provider == 'kaggle' else '/moss-colab',
-                   MOSS_POWER_STATE_FILE=str(private / 'power.json'), MOSS_WORKFLOW_LIBRARY=str(private / 'library.json'),
-                   MOSS_IMAGE_CACHE=str(private / 'images'), KAGGLE_CONFIG_DIR=str(kaggle_target.parent))
+        env.setdefault('KOMA_GATEWAY_KEY', secrets.token_urlsafe(32))
+        env.update(KOMA_RUNTIME_PROVIDER=provider, KOMA_BASE_PATH='/koma' if provider == 'kaggle' else '/koma-colab',
+                   KOMA_POWER_STATE_FILE=str(private / 'power.json'), KOMA_WORKFLOW_LIBRARY=str(private / 'library.json'),
+                   KOMA_IMAGE_CACHE=str(private / 'images'), KAGGLE_CONFIG_DIR=str(kaggle_target.parent))
         if provider == 'kaggle':
-            env.setdefault('MOSS_NTFY', 'moss-' + secrets.token_hex(16))
-            env.update(MOSS_KERNEL=kernel, MOSS_BATCH_DIR=str(private / 'batch'))
+            env.setdefault('KOMA_NTFY', 'koma-' + secrets.token_hex(16))
+            env.update(KOMA_KERNEL=kernel, KOMA_BATCH_DIR=str(private / 'batch'))
         else:
-            session = env.get('MOSS_COLAB_SESSION', 'moss-colab')
+            session = env.get('KOMA_COLAB_SESSION', 'koma-colab')
             access_path = private / 'access.json'
             access = read_json(access_path) if access_path.exists() else {}
             if access and any(not isinstance(access.get(key), str) or not access[key].strip()
@@ -217,19 +217,19 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
                 raise SetupError('已有 Colab access.json 无效；原配置未覆盖')
             if access:
                 # Runtime gateway auth is access.api_key, NOT the public client key.
-                if env.get('MOSS_GATEWAY_KEY') != access['api_key'] and entries.get(provider):
+                if env.get('KOMA_GATEWAY_KEY') != access['api_key'] and entries.get(provider):
                     raise SetupError('Colab 网关密钥与 access.json 不一致；请先核对已有配置')
-                env['MOSS_GATEWAY_KEY'] = access['api_key']
+                env['KOMA_GATEWAY_KEY'] = access['api_key']
             else:
-                access_to_save = (access_path, {'password': shared['MOSS_PANEL_PASSWORD'],
-                                  'api_key': env['MOSS_GATEWAY_KEY'], 'session_secret': shared['MOSS_SECRET']})
-            env.update(MOSS_KERNEL='colab:' + session, MOSS_COLAB_SESSION=session,
-                       MOSS_COLAB_STATE=str(private / 'state.json'), MOSS_COLAB_PYTHON=str(python),
-                       MOSS_COLAB_CLI=str(colab), MOSS_COLAB_AUTH='adc',
+                access_to_save = (access_path, {'password': shared['KOMA_PANEL_PASSWORD'],
+                                  'api_key': env['KOMA_GATEWAY_KEY'], 'session_secret': shared['KOMA_SECRET']})
+            env.update(KOMA_KERNEL='colab:' + session, KOMA_COLAB_SESSION=session,
+                       KOMA_COLAB_STATE=str(private / 'state.json'), KOMA_COLAB_PYTHON=str(python),
+                       KOMA_COLAB_CLI=str(colab), KOMA_COLAB_AUTH='adc',
                        GOOGLE_APPLICATION_CREDENTIALS=str(google_target),
-                       MOSS_COLAB_KAGGLE_CONFIG=str(kaggle_target), MOSS_COLAB_ACCESS_FILE=str(access_path),
-                       MOSS_COLAB_CLI_CONFIG=str(private / 'sessions.json'),
-                       MOSS_COLAB_MODEL_DATASET=dataset, MOSS_COLAB_OUTPUT_DIR=str(private / 'deployment'))
+                       KOMA_COLAB_KAGGLE_CONFIG=str(kaggle_target), KOMA_COLAB_ACCESS_FILE=str(access_path),
+                       KOMA_COLAB_CLI_CONFIG=str(private / 'sessions.json'),
+                       KOMA_COLAB_MODEL_DATASET=dataset, KOMA_COLAB_OUTPUT_DIR=str(private / 'deployment'))
         entries[provider] = {**entries.get(provider, {}), 'env': env}
     config = {**old, 'version': 1, 'root': str(root), 'data_dir': str(data_dir), 'python': str(python),
               'enabled': list(providers), 'providers': entries, 'shared': shared, 'public_url': url,
@@ -242,7 +242,7 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
         private_directory(data_dir / provider / 'images')
     if build and 'kaggle' in providers:
         env = entries['kaggle']['env']
-        prepare_batch(root, data_dir / 'kaggle/batch', kernel, dataset, url + '/moss', env['MOSS_NTFY'])
+        prepare_batch(root, data_dir / 'kaggle/batch', kernel, dataset, url + '/koma', env['KOMA_NTFY'])
     write_json(kaggle_target, kaggle)
     if google is not None:
         write_json(google_target, google)
@@ -262,7 +262,7 @@ def systemd_unit(config_path, config):
     command = ' '.join(systemd_argument(v) for v in (config['python'], Path(config['root']) / 'scripts/run_server.py',
                                                    '--config', Path(config_path).resolve(), '--in-venv'))
     return f'''[Unit]
-Description=MOSS Studio server
+Description=Koma Studio server
 After=network-online.target
 Wants=network-online.target
 
@@ -286,7 +286,7 @@ def install_systemd(config_path, config):
         raise SetupError('systemd 仅适用于 Linux；其他系统使用前台启动命令')
     directory = Path.home() / '.config/systemd/user'
     directory.mkdir(parents=True, exist_ok=True)
-    name = 'moss-studio-' + hashlib.sha256(str(Path(config_path).resolve()).encode()).hexdigest()[:8] + '.service'
+    name = 'koma-studio-' + hashlib.sha256(str(Path(config_path).resolve()).encode()).hexdigest()[:8] + '.service'
     unit = directory / name
     unit.write_text(systemd_unit(config_path, config), encoding='utf-8')
     checked(['systemctl', '--user', 'daemon-reload'])
@@ -338,11 +338,11 @@ def main(argv=None):
                 raise SetupError('两次密码不一致')
         url = args.public_url
         if interactive and 'kaggle' in providers and url is None:
-            url = ask('服务器公网地址，不带 /moss 路径', old.get('public_url', ''))
+            url = ask('服务器公网地址，不带 /koma 路径', old.get('public_url', ''))
         kernel = args.kernel
         if interactive and 'kaggle' in providers and not kernel:
             values = credential_values(kaggle_file or args.data_dir / 'credentials/kaggle.json', 'kaggle')
-            kernel = ask('自己的 Kaggle Kernel', old.get('providers', {}).get('kaggle', {}).get('env', {}).get('MOSS_KERNEL', values['username'] + '/moss-studio'))
+            kernel = ask('自己的 Kaggle Kernel', old.get('providers', {}).get('kaggle', {}).get('env', {}).get('KOMA_KERNEL', values['username'] + '/koma-studio'))
         # Validate and generate entirely without network or GPU allocation first.
         path, config = prepare_config(args.data_dir, providers, password=password, kaggle_file=kaggle_file,
                                       google_file=google_file, kernel=kernel, dataset=args.model_dataset,
@@ -357,7 +357,7 @@ def main(argv=None):
             import shlex
             print(subprocess.list2cmdline(['python', 'scripts/run_server.py', '--config', str(path)]) if os.name == 'nt'
                   else shlex.join(['python', 'scripts/run_server.py', '--config', str(path)]))
-        print(f'本机入口：http://127.0.0.1:{config["port"]}' + ('/moss/' if providers[0] == 'kaggle' else '/moss-colab/'))
+        print(f'本机入口：http://127.0.0.1:{config["port"]}' + ('/koma/' if providers[0] == 'kaggle' else '/koma-colab/'))
         systemd = args.systemd or (interactive and sys.platform.startswith('linux') and ask('安装当前用户 systemd 后台服务？y/n', 'n') == 'y')
         if systemd:
             print('已启用当前用户服务：' + install_systemd(path, config))

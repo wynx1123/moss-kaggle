@@ -16,19 +16,19 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def test_real_websocket_progress_reaches_panel_before_result(tmp_path):
     ports = [free_port() for _ in range(3)]
     comfy, gateway, panel = [f'http://127.0.0.1:{p}' for p in ports]
-    common = {k: v for k, v in os.environ.items() if not k.startswith('MOSS_')}
+    common = {k: v for k, v in os.environ.items() if not k.startswith('KOMA_')}
     common.update(PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / 'tests')]), PYTHONUTF8='1',
-                  MOSS_KERNEL='test/progress', KAGGLE_CONFIG_DIR=str(tmp_path / 'empty'),
-                  MOSS_POWER_STATE_FILE=str(tmp_path / 'power.json'))
+                  KOMA_KERNEL='test/progress', KAGGLE_CONFIG_DIR=str(tmp_path / 'empty'),
+                  KOMA_POWER_STATE_FILE=str(tmp_path / 'power.json'))
     configs = [
         ('comfy_progress_fixture:app', common, '/system_stats'),
-        ('moss_api:app', {**common, 'MOSS_API_KEY': 'stream-gateway', 'COMFY_URL': comfy,
-         'MOSS_OUT_DIR': str(tmp_path / 'out'), 'MOSS_WF_DIR': str(tmp_path / 'wf')}, '/health'),
-        ('panel.panel:app', {**common, 'MOSS_API_KEY': 'stream-client', 'MOSS_GATEWAY_KEY': 'stream-gateway',
-         'MOSS_PANEL_PASSWORD': 'stream-password', 'MOSS_SECRET': 'stream-secret', 'MOSS_FORCE_URL': gateway,
-         'MOSS_WORKFLOW_LIBRARY': str(tmp_path / 'library.json'),
-         'MOSS_IMAGE_CACHE': str(tmp_path / 'images'),
-         'MOSS_GALLERY_DB': str(tmp_path / 'gallery.sqlite3')}, '/healthz')]
+        ('koma_api:app', {**common, 'KOMA_API_KEY': 'stream-gateway', 'COMFY_URL': comfy,
+         'KOMA_OUT_DIR': str(tmp_path / 'out'), 'KOMA_WF_DIR': str(tmp_path / 'wf')}, '/health'),
+        ('panel.panel:app', {**common, 'KOMA_API_KEY': 'stream-client', 'KOMA_GATEWAY_KEY': 'stream-gateway',
+         'KOMA_PANEL_PASSWORD': 'stream-password', 'KOMA_SECRET': 'stream-secret', 'KOMA_FORCE_URL': gateway,
+         'KOMA_WORKFLOW_LIBRARY': str(tmp_path / 'library.json'),
+         'KOMA_IMAGE_CACHE': str(tmp_path / 'images'),
+         'KOMA_GALLERY_DB': str(tmp_path / 'gallery.sqlite3')}, '/healthz')]
     processes, logs = [], []
     try:
         for i, (module, env, health) in enumerate(configs):

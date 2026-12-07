@@ -11,9 +11,9 @@ CREATE TABLE IF NOT EXISTS auth_attempts (client TEXT PRIMARY KEY, failures INTE
 CREATE TABLE IF NOT EXISTS gallery_projects (name TEXT PRIMARY KEY, created_at INTEGER NOT NULL);`;
 const initialized = new WeakMap();
 export async function ensureSchema(env){
-  if(!env.MOSS_DB)throw new Error('MOSS_DB binding is required');
-  let promise=initialized.get(env.MOSS_DB);
-  if(!promise){promise=env.MOSS_DB.exec(SCHEMA_SQL).catch(error=>{initialized.delete(env.MOSS_DB);throw error;});initialized.set(env.MOSS_DB,promise);}
+  if(!env.KOMA_DB)throw new Error('KOMA_DB binding is required');
+  let promise=initialized.get(env.KOMA_DB);
+  if(!promise){promise=env.KOMA_DB.exec(SCHEMA_SQL).catch(error=>{initialized.delete(env.KOMA_DB);throw error;});initialized.set(env.KOMA_DB,promise);}
   return promise;
 }
 export const initializeSchema=ensureSchema;

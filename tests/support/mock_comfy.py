@@ -29,7 +29,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/history/"):
             pid = self.path.rsplit("/", 1)[-1]
             return self._json({pid: {"status": {"status_str": "success", "completed": True},
-                                     "outputs": {"9": {"images": [{"filename": "moss_api_00001_.png",
+                                     "outputs": {"9": {"images": [{"filename": "koma_api_00001_.png",
                                                                    "subfolder": "", "type": "output"}]}}}})
         if self.path.startswith("/view"):
             self.send_response(200)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MOSS 控制台：手机/电脑打开网页 → 登录 / 开机 / 关机 / 生图 / 管理。
+"""Koma 控制台：手机/电脑打开网页 → 登录 / 开机 / 关机 / 生图 / 管理。
 
 跑在常驻 VPS 上，负责：
   * 登录鉴权：cookie session（HMAC-SHA256，stdlib 实现），生图协议白名单额外支持 Bearer
@@ -9,12 +9,12 @@
   * /admin 管理面板与 /api/admin/* 运维接口
 
 环境变量：
-  MOSS_PANEL_PASSWORD  必填，控制台登录密码；未设置时拒绝启动
-  MOSS_SECRET          可选，session 签名密钥；未设置则随机生成并持久化到 ~/moss/.secret
-  MOSS_API_KEY         可选，设置后标准生图接口及 /api/generate 额外接受 Bearer
-  MOSS_PROXY_TIMEOUT   上游读取超时秒数，默认 3700（4 张各 900 秒加转发余量）
-  MOSS_GATEWAY_KEY     网关鉴权与发现消息签名密钥；兼容旧配置时回退到 MOSS_API_KEY
-  MOSS_KERNEL / MOSS_NTFY / MOSS_BATCH_DIR / KAGGLE_CONFIG_DIR / MOSS_FORCE_URL 语义不变
+  KOMA_PANEL_PASSWORD  必填，控制台登录密码；未设置时拒绝启动
+  KOMA_SECRET          可选，session 签名密钥；未设置则随机生成并持久化到 ~/koma/.secret
+  KOMA_API_KEY         可选，设置后标准生图接口及 /api/generate 额外接受 Bearer
+  KOMA_PROXY_TIMEOUT   上游读取超时秒数，默认 3700（4 张各 900 秒加转发余量）
+  KOMA_GATEWAY_KEY     网关鉴权与发现消息签名密钥；兼容旧配置时回退到 KOMA_API_KEY
+  KOMA_KERNEL / KOMA_NTFY / KOMA_BATCH_DIR / KAGGLE_CONFIG_DIR / KOMA_FORCE_URL 语义不变
 """
 from __future__ import annotations
 
@@ -50,8 +50,8 @@ import httpx
 import anyio
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
-from moss_security import verify_discovery, verify_identity
-from moss_power import PowerStore, power_proof, policy_proof, validate_policy
+from koma_security import verify_discovery, verify_identity
+from koma_power import PowerStore, power_proof, policy_proof, validate_policy
 from workflow_support import MAX_BYTES, WorkflowError
 if __package__:
     from .workflow_library import WorkflowLibrary, LibraryError
@@ -73,22 +73,22 @@ else:
     from cloud_gallery import CloudGalleryStore, CloudGalleryError
 
 PANEL_VERSION = "3.0.0"
-PROXY_TIMEOUT = float(os.environ.get("MOSS_PROXY_TIMEOUT", "3700"))
+PROXY_TIMEOUT = float(os.environ.get("KOMA_PROXY_TIMEOUT", "3700"))
 BASE = pathlib.Path(__file__).parent
 CFG = {
-    "kernel": os.environ.get("MOSS_KERNEL", "parklijie/moss-anime-api2"),
-    "ntfy": os.environ.get("MOSS_NTFY", "moss-img-7f3a91"),
-    "batch_dir": os.environ.get("MOSS_BATCH_DIR", "/opt/moss/batch"),
+    "kernel": os.environ.get("KOMA_KERNEL", "parklijie/moss-anime-api2"),
+    "ntfy": os.environ.get("KOMA_NTFY", "koma-img-7f3a91"),
+    "batch_dir": os.environ.get("KOMA_BATCH_DIR", "/opt/koma/batch"),
     "kaggle_cfg": os.environ.get("KAGGLE_CONFIG_DIR", "/root/.kaggle"),
-    "page_title": "MOSS 生图",
-    "force_url": os.environ.get("MOSS_FORCE_URL", "").strip(),
-    "runtime_provider": os.environ.get("MOSS_RUNTIME_PROVIDER", "kaggle"),
-    "runtime_url": os.environ.get("MOSS_RUNTIME_URL", ""),
+    "page_title": "Koma 生图",
+    "force_url": os.environ.get("KOMA_FORCE_URL", "").strip(),
+    "runtime_provider": os.environ.get("KOMA_RUNTIME_PROVIDER", "kaggle"),
+    "runtime_url": os.environ.get("KOMA_RUNTIME_URL", ""),
 }
 
 # ---------------------------------------------------------------- 鉴权常量
 
-SESSION_COOKIE = "moss_session"
+SESSION_COOKIE = "koma_session"
 SESSION_TTL = 30 * 24 * 3600          # 2592000 秒 = 30 天
 LOGIN_MAX_FAILS = 5                   # 同一 IP 连续失败次数上限
 LOGIN_LOCK_SECONDS = 60               # 触发上限后锁定秒数
@@ -111,7 +111,7 @@ class _MemoryLogHandler(logging.Handler):
 
 
 def _setup_logging() -> logging.Logger:
-    logger = logging.getLogger("moss.panel")
+    logger = logging.getLogger("koma.panel")
     logger.setLevel(logging.INFO)
     if not any(isinstance(h, _MemoryLogHandler) for h in logger.handlers):
         fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
@@ -119,7 +119,7 @@ def _setup_logging() -> logging.Logger:
         mem.setLevel(logging.INFO)
         mem.setFormatter(fmt)
         logger.addHandler(mem)
-        # 标准输出/错误保持可用：VPS 上 journalctl -u moss-panel 照样能看到
+        # 标准输出/错误保持可用：VPS 上 journalctl -u koma-panel 照样能看到
         stream = logging.StreamHandler()
         stream.setLevel(logging.INFO)
         stream.setFormatter(fmt)
@@ -132,20 +132,20 @@ log = _setup_logging()
 
 # ---------------------------------------------------------------- 启动前校验
 
-PASSWORD = os.environ.get("MOSS_PANEL_PASSWORD", "")
+PASSWORD = os.environ.get("KOMA_PANEL_PASSWORD", "")
 if not PASSWORD:
-    log.warning("环境变量 MOSS_PANEL_PASSWORD 未设置，拒绝启动（不允许空密码兜底）")
+    log.warning("环境变量 KOMA_PANEL_PASSWORD 未设置，拒绝启动（不允许空密码兜底）")
     raise SystemExit(2)
 
 
 def _load_secret() -> bytes:
-    """MOSS_SECRET 优先；否则生成 32 字节随机密钥并持久化到 ~/moss/.secret。"""
-    env_secret = (os.environ.get("MOSS_SECRET") or "").strip()
+    """KOMA_SECRET 优先；否则生成 32 字节随机密钥并持久化到 ~/koma/.secret。"""
+    env_secret = (os.environ.get("KOMA_SECRET") or "").strip()
     if env_secret:
-        log.info("使用环境变量 MOSS_SECRET 作为会话签名密钥")
+        log.info("使用环境变量 KOMA_SECRET 作为会话签名密钥")
         return env_secret.encode("utf-8")
 
-    path = pathlib.Path(os.environ.get("MOSS_SECRET_FILE") or pathlib.Path.home() / "moss" / ".secret")
+    path = pathlib.Path(os.environ.get("KOMA_SECRET_FILE") or pathlib.Path.home() / "moss" / ".secret")
     try:
         if path.is_file():
             data = path.read_text(encoding="utf-8").strip()
@@ -166,15 +166,15 @@ def _load_secret() -> bytes:
         return secrets.token_bytes(32)
 
 
-MOSS_API_KEY = (os.environ.get("MOSS_API_KEY") or "").strip()
-GATEWAY_KEY = (os.environ.get("MOSS_GATEWAY_KEY") or MOSS_API_KEY).strip()
+KOMA_API_KEY = (os.environ.get("KOMA_API_KEY") or "").strip()
+GATEWAY_KEY = (os.environ.get("KOMA_GATEWAY_KEY") or KOMA_API_KEY).strip()
 if not GATEWAY_KEY:
-    raise SystemExit("MOSS_GATEWAY_KEY is required for authenticated upstream access")
+    raise SystemExit("KOMA_GATEWAY_KEY is required for authenticated upstream access")
 SESSION_SECRET = _load_secret()
 
-# 反向代理前缀，例如 "/moss"；nginx 把 /moss/ 剥掉后转发到这里，
+# 反向代理前缀，例如 "/koma"；nginx 把 /koma/ 剥掉后转发到这里，
 # 浏览器侧靠 HTML 里的 <base href="__BASE__/"> 生成带前缀的 URL。
-BASE_PATH = (os.environ.get("MOSS_BASE_PATH") or "").rstrip("/")
+BASE_PATH = (os.environ.get("KOMA_BASE_PATH") or "").rstrip("/")
 if BASE_PATH and not BASE_PATH.startswith("/"):
     BASE_PATH = "/" + BASE_PATH
 
@@ -222,8 +222,8 @@ def _revise_asset_tag(tag: re.Match) -> str:
         if not revision:
             return match[0]
         query = [(key, value) for key, value in urllib.parse.parse_qsl(url.query, keep_blank_values=True)
-                 if key != "moss_rev"]
-        query.append(("moss_rev", revision))
+                 if key != "koma_rev"]
+        query.append(("koma_rev", revision))
         revised = urllib.parse.urlunsplit(url._replace(query=urllib.parse.urlencode(query)))
         return match[1] + match[2] + html.escape(revised, quote=True) + match[2]
     return _ASSET_URL.sub(revise, tag[0])
@@ -239,7 +239,7 @@ LOCK = threading.Lock()
 PUSH_RUNNING = False
 PUSH_OLD_URL = None
 PUSH_CANCEL = threading.Event()
-POWER = PowerStore(os.environ.get('MOSS_POWER_STATE_FILE', str(BASE / 'workflow_data' / 'power.json')), CFG['kernel'])
+POWER = PowerStore(os.environ.get('KOMA_POWER_STATE_FILE', str(BASE / 'workflow_data' / 'power.json')), CFG['kernel'])
 if POWER.snapshot()['desired'] == 'off':
     PUSH_CANCEL.set()
 STATE = {
@@ -368,14 +368,14 @@ def _session_valid(request: Request) -> bool:
 
 
 def _bearer_ok(request: Request) -> bool:
-    """生图协议白名单使用，且必须显式设置了 MOSS_API_KEY。"""
-    if not MOSS_API_KEY:
+    """生图协议白名单使用，且必须显式设置了 KOMA_API_KEY。"""
+    if not KOMA_API_KEY:
         return False
     auth = request.headers.get("authorization", "") or ""
     parts = auth.split(None, 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return False
-    return hmac.compare_digest(parts[1].strip().encode("utf-8"), MOSS_API_KEY.encode("utf-8"))
+    return hmac.compare_digest(parts[1].strip().encode("utf-8"), KOMA_API_KEY.encode("utf-8"))
 
 
 # ---------------------------------------------------------------- auth: 防爆破
@@ -439,9 +439,9 @@ def _login_failed(ip: str) -> bool:
 # ---------------------------------------------------------------- auth: 页面
 
 _FALLBACK_LOGIN = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>MOSS 登录</title></head>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Koma Studio · 登录</title></head>
 <body style="font-family:sans-serif;background:#0b0f16;color:#e8eef8;padding:24px">
-<h1>MOSS 控制台</h1><form method="post" action="/login">
+<h1>Koma 控制台</h1><form method="post" action="/login">
 <input type="password" name="password" placeholder="密码" autofocus>
 <button type="submit">登录</button></form></body></html>"""
 
@@ -506,7 +506,7 @@ def client_error(request: Request, message: str, status: int, report=None):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path.rstrip("/") or "/"
-    image_download = request.method == 'GET' and bool(re.fullmatch(r'/files/moss_\d{1,13}_[0-9a-f]{8}\.png',path))
+    image_download = request.method == 'GET' and bool(re.fullmatch(r'/files/koma_\d{1,13}_[0-9a-f]{8}\.png',path))
     if path in PUBLIC_PATHS:
         return await call_next(request)
     if _session_valid(request):
@@ -585,7 +585,7 @@ def push_kernel() -> tuple[bool, str]:
         if not source.is_relative_to(batch.resolve()):
             raise ValueError('invalid notebook path')
         notebook = source.read_text(encoding='utf-8')
-        if notebook.count('__MOSS_BOOTSTRAP_TICKET__') != 1:
+        if notebook.count('__KOMA_BOOTSTRAP_TICKET__') != 1:
             raise ValueError('请重建 notebook，缺少一次性启动凭证入口')
         with LOCK:
             policy = POWER.snapshot()
@@ -602,12 +602,12 @@ def push_kernel() -> tuple[bool, str]:
         runtime = min(policy['max_runtime_minutes'] * 60, int(available - 60))
         _set(quota={**quota, 'available_seconds': available, 'session_limit_seconds': runtime})
         # The uploaded private notebook contains only a short-lived, one-use ticket.
-        with tempfile.TemporaryDirectory(prefix='moss-push-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='koma-push-') as tmp:
             temp = pathlib.Path(tmp)
             (temp / 'kernel-metadata.json').write_text(json.dumps(metadata), encoding='utf-8')
             target = temp / filename
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(notebook.replace('__MOSS_BOOTSTRAP_TICKET__', ticket), encoding='utf-8')
+            target.write_text(notebook.replace('__KOMA_BOOTSTRAP_TICKET__', ticket), encoding='utf-8')
             target.chmod(0o600)
             if PUSH_CANCEL.is_set() or POWER.snapshot()['desired'] != 'on':
                 raise ValueError('开机已取消')
@@ -753,18 +753,18 @@ def _workflow_call(url, method, path, body=None):
 
 
 WORKFLOW_LIBRARY = WorkflowLibrary(
-    os.environ.get("MOSS_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
+    os.environ.get("KOMA_WORKFLOW_LIBRARY", str(BASE / "workflow_data" / "library.json")), _workflow_call)
 ARTIST_LIBRARY = ArtistLibrary(os.environ.get('ARTIST_LIBRARY_DB', str(BASE / 'workflow_data' / 'artists.sqlite3')))
-IMAGE_CACHE = ImageCache(os.environ.get('MOSS_IMAGE_CACHE', str(BASE / 'workflow_data' / 'images')))
-_GALLERY_DB_PATH = pathlib.Path(os.environ.get('MOSS_GALLERY_DB', str(BASE / 'workflow_data' / 'gallery.sqlite3')))
+IMAGE_CACHE = ImageCache(os.environ.get('KOMA_IMAGE_CACHE', str(BASE / 'workflow_data' / 'images')))
+_GALLERY_DB_PATH = pathlib.Path(os.environ.get('KOMA_GALLERY_DB', str(BASE / 'workflow_data' / 'gallery.sqlite3')))
 GALLERY_LIBRARY = GalleryLibrary(_GALLERY_DB_PATH)
 CLOUD_GALLERY = CloudGalleryStore(
-    os.environ.get('MOSS_CLOUD_GALLERY_CONFIG', str(_GALLERY_DB_PATH.parent / 'cloud_gallery.json')))
+    os.environ.get('KOMA_CLOUD_GALLERY_CONFIG', str(_GALLERY_DB_PATH.parent / 'cloud_gallery.json')))
 
 COLAB_CONTROL = None
-if CFG.get('runtime_provider') == 'colab' and os.environ.get('MOSS_COLAB_STATE'):
+if CFG.get('runtime_provider') == 'colab' and os.environ.get('KOMA_COLAB_STATE'):
     from panel.colab_control import ColabControl
-    COLAB_CONTROL = ColabControl(os.environ['MOSS_COLAB_STATE'], os.environ['MOSS_COLAB_PYTHON'],
+    COLAB_CONTROL = ColabControl(os.environ['KOMA_COLAB_STATE'], os.environ['KOMA_COLAB_PYTHON'],
                                  pathlib.Path(__file__).resolve().parents[1], POWER)
 
 
@@ -1019,7 +1019,7 @@ def api_status():
     s['runtime_provider'] = CFG.get('runtime_provider', 'kaggle')
     s['runtime_url'] = CFG.get('runtime_url', '')
     s['runtime_managed'] = bool(COLAB_CONTROL) if s['runtime_provider'] == 'colab' else True
-    s['provider_links'] = json.loads(os.environ.get('MOSS_PROVIDER_LINKS', '{}'))
+    s['provider_links'] = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
     if s['runtime_provider'] == 'colab' and not COLAB_CONTROL:
         s['power_policy'].update(auto_start=False, idle_minutes=0)
     return s
@@ -1395,7 +1395,7 @@ async def api_generate_stream(req: Request):
     return await proxy_client(req, '/generate-stream', json.dumps(body).encode('utf-8'))
 
 
-_IMAGE_NAME_RE = re.compile(r'moss_\d{1,13}_[0-9a-f]{8}\.png')
+_IMAGE_NAME_RE = re.compile(r'koma_\d{1,13}_[0-9a-f]{8}\.png')
 _SINGLE_RANGE_RE = re.compile(r'^\s*bytes=(\d*)-(\d*)\s*$', re.IGNORECASE)
 _DATA_URI_RE = re.compile(r'^data:([^;,]+);base64,(.+)$', re.IGNORECASE | re.DOTALL)
 _ALLOWED_IMPORT_DATA_MIMES = {'image/png', 'image/jpeg', 'image/jpg', 'image/webp'}
@@ -1511,14 +1511,14 @@ def _gallery_item(item):
     prefix = BASE_PATH
     if provider != CFG.get('runtime_provider'):
         try:
-            links = json.loads(os.environ.get('MOSS_PROVIDER_LINKS', '{}'))
+            links = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
             if not isinstance(links,dict):
                 raise ValueError()
-            prefix = links.get(provider) or {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+            prefix = links.get(provider) or {'kaggle':'/koma/','colab':'/koma-colab/'}[provider]
         except (ValueError, TypeError):
-            prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+            prefix = {'kaggle':'/koma/','colab':'/koma-colab/'}[provider]
         if not isinstance(prefix,str) or not prefix.startswith('/') or prefix.startswith('//'):
-            prefix = {'kaggle':'/moss/','colab':'/moss-colab/'}[provider]
+            prefix = {'kaggle':'/koma/','colab':'/koma-colab/'}[provider]
     base = prefix.rstrip('/')
     name = item['name']
     return {
@@ -1541,7 +1541,7 @@ def _remember_image(path, metadata=None):
 
 
 def _scan_gallery():
-    for path in IMAGE_CACHE.path.glob('moss_*.png'):
+    for path in IMAGE_CACHE.path.glob('koma_*.png'):
         try:
             if (not path.is_symlink() and path.is_file() and path.stat().st_size <= 32*1024*1024
                     and _IMAGE_NAME_RE.fullmatch(path.name)):
@@ -1699,7 +1699,7 @@ def _parse_multipart_import(content_type: str, body: bytes) -> tuple[list[bytes]
 def _allocate_import_name(provider: str) -> str:
     ts = int(time.time())
     for _ in range(16):
-        candidate = f'moss_{ts}_{secrets.token_hex(4)}.png'
+        candidate = f'koma_{ts}_{secrets.token_hex(4)}.png'
         if not (IMAGE_CACHE.path / candidate).exists() and not GALLERY_LIBRARY.is_deleted(provider, candidate):
             return candidate
     raise ImageFetchError(503, '无法生成唯一的图片文件名，请重试')
@@ -1732,7 +1732,7 @@ RECENT_IMPORTED_LIMIT = 200
 RECENT_SYNC = {'at': 0.0, 'running': False}
 RECENT_SYNC_SECONDS = 30
 _JOB_ID = re.compile(r'[0-9a-f]{32}')
-_IMAGE_NAME = re.compile(r'moss_\d{1,13}_[0-9a-f]{8}\.png')
+_IMAGE_NAME = re.compile(r'koma_\d{1,13}_[0-9a-f]{8}\.png')
 
 
 def _recent_gallery_enabled() -> bool:
@@ -1826,7 +1826,7 @@ def _maybe_import_recent(now=None):
             with LOCK:
                 RECENT_SYNC['running'] = False
     try:
-        threading.Thread(target=run, name='moss-recent-results', daemon=True).start()
+        threading.Thread(target=run, name='koma-recent-results', daemon=True).start()
     except Exception:
         with LOCK:
             RECENT_SYNC['running'] = False
@@ -2126,7 +2126,7 @@ async def gallery_batch(req: Request):
             return await asyncio.to_thread(_batch_delete_sync, items, delete_cloud)
         if action == 'zip':
             zip_bytes = await asyncio.to_thread(_batch_zip_sync, items)
-            filename = f'moss-gallery-{int(time.time())}.zip'
+            filename = f'koma-gallery-{int(time.time())}.zip'
             return Response(
                 zip_bytes,
                 media_type='application/zip',
@@ -2382,14 +2382,14 @@ async def proxy_client(req: Request, path: str, body: bytes):
             if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL:
                 headers['host'] = public.netloc
             headers['x-forwarded-proto'] = public.scheme
-            headers['x-moss-public-base'] = public.scheme + '://' + public.netloc + BASE_PATH
+            headers['x-koma-public-base'] = public.scheme + '://' + public.netloc + BASE_PATH
     client = httpx.AsyncClient(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15, pool=15))
     try:
         upstream_request = client.build_request(req.method, url.rstrip("/") + path,
                                                 content=body, headers=headers, params=req.query_params)
         response = await client.send(upstream_request, stream=True)
         response_headers = {k: v for k, v in response.headers.items()
-                            if k in {"content-type", "content-disposition", "cache-control", "retry-after", "x-accel-buffering", "x-moss-progress"}}
+                            if k in {"content-type", "content-disposition", "cache-control", "retry-after", "x-accel-buffering", "x-koma-progress"}}
         if response.status_code < 400 and response.headers.get("content-type", "").startswith("text/event-stream"):
             async def stream():
                 try:
@@ -2437,7 +2437,7 @@ def api_admin_info():
         "phase": s["phase"],
         "upstream_url": s.get("url"),
         "upstream_health": h,
-        "api_key_enabled": bool(MOSS_API_KEY),
+        "api_key_enabled": bool(KOMA_API_KEY),
         "session_ttl": SESSION_TTL,
         "logs": list(LOG_BUFFER)[-100:],
     }
@@ -2524,6 +2524,6 @@ def logout(request: Request):
 
 # ---------------------------------------------------------------------- startup log
 
-log.info("MOSS 控制台 v%s 启动：kernel=%s，上游=%s，Bearer 通道=%s",
+log.info("Koma 控制台 v%s 启动：kernel=%s，上游=%s，Bearer 通道=%s",
          PANEL_VERSION, CFG["kernel"], CFG["force_url"] or "(自动发现)",
-         "开启" if MOSS_API_KEY else "关闭")
+         "开启" if KOMA_API_KEY else "关闭")

@@ -264,7 +264,7 @@ export default function DrawPage({
               </div>
             )}
 
-            {/* Primary Generate CTA directly below Prompt (MOSS Studio UX standard) */}
+            {/* Primary Generate CTA directly below Prompt (Koma Studio UX standard) */}
             <div className="ms-row" style={{ justifyContent: 'space-between' }}>
               <div className="ms-row">
                 <button
@@ -651,7 +651,7 @@ export default function DrawPage({
                       锁定种子
                     </button>
                   )}
-                  <a className="ms-btn ms-btn-sm" href={latestImage.url} download={latestImage.name || 'moss.png'}>
+                  <a className="ms-btn ms-btn-sm" href={latestImage.url} download={latestImage.name || 'koma.png'}>
                     <Download size={13} /> 下载
                   </a>
                 </div>

@@ -31,7 +31,7 @@ def load_config(path):
             values = {**config['shared'], **config['providers'][name]['env']}
             if any(not isinstance(v, str) or '\0' in v for v in values.values()):
                 raise ValueError()
-            if not all(values.get(k) for k in ('MOSS_PANEL_PASSWORD', 'MOSS_SECRET', 'MOSS_GATEWAY_KEY')):
+            if not all(values.get(k) for k in ('KOMA_PANEL_PASSWORD', 'KOMA_SECRET', 'KOMA_GATEWAY_KEY')):
                 raise ValueError()
         return config
     except (OSError, ValueError, KeyError, TypeError):
@@ -40,7 +40,7 @@ def load_config(path):
 
 def provider_environment(config, provider):
     # Do not inherit another provider's credentials, or proxy an inherited URL.
-    env = {k: v for k, v in os.environ.items() if not k.startswith('MOSS_') and k not in {
+    env = {k: v for k, v in os.environ.items() if not k.startswith('KOMA_') and k not in {
         'ARTIST_LIBRARY_DB', 'GOOGLE_APPLICATION_CREDENTIALS', 'KAGGLE_CONFIG_DIR',
         'KAGGLE_USERNAME', 'KAGGLE_KEY', 'KAGGLE_API_TOKEN'}}
     env.update(config['shared'])
@@ -58,7 +58,7 @@ class Redactor:
         for provider in config['enabled']:
             env = provider_environment(config, provider)
             self.secrets.update(v for k, v in env.items() if names.search(k) and v)
-            for name in ('GOOGLE_APPLICATION_CREDENTIALS', 'MOSS_COLAB_ACCESS_FILE'):
+            for name in ('GOOGLE_APPLICATION_CREDENTIALS', 'KOMA_COLAB_ACCESS_FILE'):
                 self._file(env.get(name))
             self._file(str(Path(env['KAGGLE_CONFIG_DIR']) / 'kaggle.json'))
 
@@ -182,9 +182,9 @@ def create_app(config, panels=None):
     @app.api_route('/{path:path}', methods=['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
     async def route(request: Request, path: str):
         if not path:
-            return RedirectResponse('/moss/' if config['enabled'][0] == 'kaggle' else '/moss-colab/')
+            return RedirectResponse('/koma/' if config['enabled'][0] == 'kaggle' else '/koma-colab/')
         first, separator, rest = path.partition('/')
-        provider = {'moss': 'kaggle', 'moss-colab': 'colab'}.get(first)
+        provider = {'koma': 'kaggle', 'koma-colab': 'colab'}.get(first)
         if not provider or provider not in config['enabled']:
             return JSONResponse({'error': '入口未启用'}, 404)
         if not separator:

@@ -23,18 +23,18 @@ def test_real_http_stack(tmp_path):
     comfy_port, gateway_port, panel_port = free_port(), free_port(), free_port()
     gateway_url = f"http://127.0.0.1:{gateway_port}"
     panel_url = f"http://127.0.0.1:{panel_port}"
-    common = {k: v for k, v in os.environ.items() if not k.startswith("MOSS_")}
+    common = {k: v for k, v in os.environ.items() if not k.startswith("KOMA_")}
     common.update(PYTHONPATH=os.pathsep.join([str(ROOT), str(ROOT / "tests")]), PYTHONUTF8="1", PYTHONUNBUFFERED="1",
-                  MOSS_KERNEL="test/live-stack", KAGGLE_CONFIG_DIR=str(tmp_path / "empty-kaggle"))
-    gateway_env = {**common, "MOSS_API_KEY": "live-test-gateway-key",
+                  KOMA_KERNEL="test/live-stack", KAGGLE_CONFIG_DIR=str(tmp_path / "empty-kaggle"))
+    gateway_env = {**common, "KOMA_API_KEY": "live-test-gateway-key",
                    "COMFY_URL": f"http://127.0.0.1:{comfy_port}",
-                   "MOSS_OUT_DIR": str(tmp_path / "out"), "MOSS_WF_DIR": str(tmp_path / "wf")}
-    panel_env = {**common, "MOSS_API_KEY": "live-test-client-key", "MOSS_GATEWAY_KEY": "live-test-gateway-key",
-                 "MOSS_PANEL_PASSWORD": "live-test-password", "MOSS_SECRET": "live-test-secret",
-                 "MOSS_FORCE_URL": gateway_url, "MOSS_BASE_PATH": "/moss",
-                 "MOSS_WORKFLOW_LIBRARY": str(tmp_path / "library.json"),
-                 "MOSS_IMAGE_CACHE": str(tmp_path / "images"),
-                 "MOSS_GALLERY_DB": str(tmp_path / "gallery.sqlite3")}
+                   "KOMA_OUT_DIR": str(tmp_path / "out"), "KOMA_WF_DIR": str(tmp_path / "wf")}
+    panel_env = {**common, "KOMA_API_KEY": "live-test-client-key", "KOMA_GATEWAY_KEY": "live-test-gateway-key",
+                 "KOMA_PANEL_PASSWORD": "live-test-password", "KOMA_SECRET": "live-test-secret",
+                 "KOMA_FORCE_URL": gateway_url, "KOMA_BASE_PATH": "/koma",
+                 "KOMA_WORKFLOW_LIBRARY": str(tmp_path / "library.json"),
+                 "KOMA_IMAGE_CACHE": str(tmp_path / "images"),
+                 "KOMA_GALLERY_DB": str(tmp_path / "gallery.sqlite3")}
     processes, logs = [], []
     def launch(args, env, name):
         log = (tmp_path / (name + ".log")).open("wb")
@@ -57,14 +57,14 @@ def test_real_http_stack(tmp_path):
     try:
         launch(["-c", f"from support.mock_comfy import H, HTTPServer; HTTPServer(('127.0.0.1',{comfy_port}),H).serve_forever()"], common, "comfy")
         wait_ready(f"http://127.0.0.1:{comfy_port}/system_stats")
-        launch(["-m", "uvicorn", "moss_api:app", "--host", "127.0.0.1", "--port", str(gateway_port)], gateway_env, "gateway")
+        launch(["-m", "uvicorn", "koma_api:app", "--host", "127.0.0.1", "--port", str(gateway_port)], gateway_env, "gateway")
         wait_ready(gateway_url + "/health")
         launch(["-m", "uvicorn", "panel.panel:app", "--host", "127.0.0.1", "--port", str(panel_port)], panel_env, "panel")
         wait_ready(panel_url + "/healthz")
         with requests.Session() as session:
             login = session.post(panel_url + "/login", data={"password": "live-test-password"},
                                  allow_redirects=False, timeout=3)
-            assert login.status_code == 302 and login.headers["location"] == "/moss/"
+            assert login.status_code == 302 and login.headers["location"] == "/koma/"
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 status = session.get(panel_url + "/api/status", timeout=3).json()
@@ -100,9 +100,9 @@ def test_real_http_stack(tmp_path):
                                headers={"Authorization": "Bearer live-test-client-key"}, timeout=10)
         assert result.status_code == 200, result.text
         image_url = result.json()["data"][0]["url"]
-        assert image_url.startswith(panel_url + '/moss/files/')
-        # Production nginx removes /moss before forwarding to the bare panel.
-        direct_url = panel_url + image_url.removeprefix(panel_url + '/moss')
+        assert image_url.startswith(panel_url + '/koma/files/')
+        # Production nginx removes /koma before forwarding to the bare panel.
+        direct_url = panel_url + image_url.removeprefix(panel_url + '/koma')
         image = requests.get(direct_url, headers={"Authorization": "Bearer live-test-client-key"}, timeout=3)
         assert image.status_code == 200 and image.content.startswith(b"\x89PNG\r\n\x1a\n")
         assert image.headers['cache-control'].startswith('private,')

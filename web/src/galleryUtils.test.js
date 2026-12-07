@@ -53,12 +53,12 @@ test('parseTagInput splits comma, Chinese comma, space, and newline, deduplicate
 });
 
 test('formatShareLink generates url, markdown with sanitized alt, and bbcode formats', () => {
-  const url = 'https://img.example.com/file/moss_01.png';
+  const url = 'https://img.example.com/file/koma_01.png';
   assert.equal(formatShareLink(url, 'url'), url);
   assert.equal(formatShareLink(url), url);
-  assert.equal(formatShareLink(url, 'markdown', 'Neon [City]\nPoster'), '![Neon City Poster](https://img.example.com/file/moss_01.png)');
-  assert.equal(formatShareLink(url, 'markdown', '[]'), '![MOSS image](https://img.example.com/file/moss_01.png)');
-  assert.equal(formatShareLink(url, 'bbcode'), '[img]https://img.example.com/file/moss_01.png[/img]');
+  assert.equal(formatShareLink(url, 'markdown', 'Neon [City]\nPoster'), '![Neon City Poster](https://img.example.com/file/koma_01.png)');
+  assert.equal(formatShareLink(url, 'markdown', '[]'), '![MOSS image](https://img.example.com/file/koma_01.png)');
+  assert.equal(formatShareLink(url, 'bbcode'), '[img]https://img.example.com/file/koma_01.png[/img]');
   assert.equal(formatShareLink('', 'markdown'), '');
 });
 
@@ -66,7 +66,7 @@ test('filterGalleryItems filters by project, uncategorized, provider, tag, favor
   const items = [
     {
       provider: 'kaggle',
-      name: 'moss_1.png',
+      name: 'koma_1.png',
       prompt: 'cyberpunk rainy street',
       project: '海报企划',
       tags: ['Cyberpunk', '夜景'],
@@ -76,7 +76,7 @@ test('filterGalleryItems filters by project, uncategorized, provider, tag, favor
     },
     {
       provider: 'colab',
-      name: 'moss_2.png',
+      name: 'koma_2.png',
       prompt: 'watercolor forest cottage',
       project: '',
       tags: ['水彩', '风景'],
@@ -86,7 +86,7 @@ test('filterGalleryItems filters by project, uncategorized, provider, tag, favor
     },
     {
       provider: 'kaggle',
-      name: 'moss_3.png',
+      name: 'koma_3.png',
       prompt: 'mecha hangar blueprint',
       wf: 'moss_sft',
       project: '角色设定',
@@ -100,31 +100,31 @@ test('filterGalleryItems filters by project, uncategorized, provider, tag, favor
   assert.equal(filterGalleryItems(items, { projectFilter: 'all' }).length, 3);
   assert.deepEqual(
     filterGalleryItems(items, { projectFilter: '__none__' }).map((i) => i.name),
-    ['moss_2.png'],
+    ['koma_2.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { projectFilter: '海报企划' }).map((i) => i.name),
-    ['moss_1.png'],
+    ['koma_1.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { tagFilter: 'cyberpunk' }).map((i) => i.name),
-    ['moss_1.png', 'moss_3.png'],
+    ['koma_1.png', 'koma_3.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { onlyCloud: true, providerFilter: 'kaggle' }).map((i) => i.name),
-    ['moss_1.png', 'moss_3.png'],
+    ['koma_1.png', 'koma_3.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { onlyFav: true }).map((i) => i.name),
-    ['moss_1.png'],
+    ['koma_1.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { query: 'moss_sft' }).map((i) => i.name),
-    ['moss_3.png'],
+    ['koma_3.png'],
   );
   assert.deepEqual(
     filterGalleryItems(items, { query: '水彩' }).map((i) => i.name),
-    ['moss_2.png'],
+    ['koma_2.png'],
   );
 });
 
@@ -151,38 +151,38 @@ test('collectGalleryTags and mergeProjectSummaries aggregate counts accurately',
 });
 
 test('three-tier gallery media URLs resolve cleanly for Python Server and Cloudflare providerBases', () => {
-  const item = { provider: 'colab', name: 'moss_1700000000_a1b2c3d4.png' };
+  const item = { provider: 'colab', name: 'koma_1700000000_a1b2c3d4.png' };
   // Relative server mode
   assert.equal(
     resolveGalleryThumbUrl(item, 'kaggle', {}),
-    'api/gallery/colab/moss_1700000000_a1b2c3d4.png/thumbnail',
+    'api/gallery/colab/koma_1700000000_a1b2c3d4.png/thumbnail',
   );
   assert.equal(
     resolveGalleryPreviewUrl(item, 'kaggle', {}),
-    'api/gallery/colab/moss_1700000000_a1b2c3d4.png/preview',
+    'api/gallery/colab/koma_1700000000_a1b2c3d4.png/preview',
   );
   assert.equal(
     resolveGalleryImageUrl(item, 'kaggle', {}),
-    'files/moss_1700000000_a1b2c3d4.png',
+    'files/koma_1700000000_a1b2c3d4.png',
   );
 
   // Cloudflare providerBases mode
   const cfEdge = { deployment: 'cloudflare', providerBases: { kaggle: '/kaggle', colab: '/colab/' } };
   assert.equal(
     resolveGalleryThumbUrl(item, 'kaggle', cfEdge),
-    '/colab/api/gallery/colab/moss_1700000000_a1b2c3d4.png/thumbnail',
+    '/colab/api/gallery/colab/koma_1700000000_a1b2c3d4.png/thumbnail',
   );
   assert.equal(
     resolveGalleryPreviewUrl(item, 'kaggle', cfEdge),
-    '/colab/api/gallery/colab/moss_1700000000_a1b2c3d4.png/preview',
+    '/colab/api/gallery/colab/koma_1700000000_a1b2c3d4.png/preview',
   );
   assert.equal(
     resolveGalleryImageUrl(item, 'kaggle', cfEdge),
-    '/colab/files/moss_1700000000_a1b2c3d4.png',
+    '/colab/files/koma_1700000000_a1b2c3d4.png',
   );
   assert.equal(
     resolveGalleryDeleteUrl(item, 'kaggle', cfEdge),
-    '/colab/api/gallery/colab/moss_1700000000_a1b2c3d4.png',
+    '/colab/api/gallery/colab/koma_1700000000_a1b2c3d4.png',
   );
 
   // Fallback when item has no filename

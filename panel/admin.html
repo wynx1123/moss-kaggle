@@ -4,23 +4,23 @@
 <base href="__BASE__/">
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#0b0f16" />
-<title>MOSS 管理</title>
+<meta name="theme-color" content="#111110" />
+<title>Koma Studio · 管理</title>
 <style>
   :root{
-    --bg:#0b0f16; --panel:#121927; --panel2:#0f1622; --line:#22304a;
-    --txt:#e8eef8; --muted:#8ea0bd; --accent:#5b8cff; --accent2:#9b6bff;
-    --ok:#39d98a; --warn:#ffc44d; --bad:#ff6b6b;
+    --bg:#111110; --panel:#191917; --panel2:#141413; --line:rgba(240,238,232,.11);
+    --txt:#f0eee8; --muted:#9a968c; --accent:#e2623c; --accent2:#c7512e;
+    --ok:#36b37e; --warn:#d99a26; --bad:#e05252;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   body{
-    margin:0;background:radial-gradient(1200px 600px at 50% -200px,#16233a 0%,transparent 60%),var(--bg);
+    margin:0;background:var(--bg);
     color:var(--txt);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     padding:14px 14px 40px;max-width:860px;margin:0 auto;
   }
-  h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.3px}
+  h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.01em}
   .top{display:flex;align-items:center;gap:10px;margin-bottom:12px}
-  .logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:15px}
+  .logo{width:30px;height:30px;border-radius:7px;background:#1e1d1b;border:1px solid var(--line);color:var(--accent);display:grid;place-items:center;font-size:14px;font-weight:750}
   .pill{font-size:12px;padding:5px 10px;border-radius:999px;background:#1b2434;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
   .pill.on{color:#0b2c1c;background:var(--ok);border-color:transparent;font-weight:700}
   .pill.busy{color:#3a2a00;background:var(--warn);border-color:transparent;font-weight:700}
@@ -39,7 +39,7 @@
     padding:12px;font-weight:600;cursor:pointer}
   button:active{transform:scale(.985)}
   button:disabled{opacity:.45;cursor:not-allowed}
-  .btn-primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;color:#fff}
+  .btn-primary{background:#f0eee8;border:none;color:#111110}
   .btn-on{background:#16301f;border-color:#24512f;color:#9df3c2}
   .btn-off{background:#2d1a1c;border-color:#5a2a2f;color:#ffb3b3}
 
@@ -80,8 +80,8 @@
 <body class="admin-page">
 
 <div class="top">
-  <div class="logo">🛠</div>
-  <h1>MOSS 管理</h1>
+  <div class="logo">K</div>
+  <h1>Koma Studio · 管理</h1>
   <div class="actions">
     <a class="navbtn" href="./">首页</a>
     <button class="navbtn" id="btnLogout" style="padding:8px 10px">退出</button>
@@ -123,7 +123,7 @@
   <div class="kv"><span>启动时间</span><b id="ifStart">—</b></div>
   <div class="kv"><span>已运行</span><b id="ifUptime">—</b></div>
   <div class="kv"><span>Python 版本</span><b id="ifPython">—</b></div>
-  <div class="kv"><span>MOSS_KERNEL</span><b id="ifKernel">—</b></div>
+  <div class="kv"><span>KOMA_KERNEL</span><b id="ifKernel">—</b></div>
   <div class="kv"><span>上游健康检查</span><b id="ifHealth">—</b></div>
   <div class="kv"><span>Bearer 通道</span><b id="ifApiKey">—</b></div>
   <div class="hint">面板最近 100 行日志（INFO 及以上，环形缓冲 200 行）：</div>
@@ -147,7 +147,7 @@
   <div class="copyline"><code id="apiBase">—</code></div>
   <div class="hint" style="margin-top:12px">curl 示例（生图接口，Bearer 鉴权，第三方客户端用）：</div>
   <pre class="logbox" id="apiCurl">—</pre>
-  <div class="hint">OpenAI 客户端 Base URL 使用上方地址加 <code>/v1</code>；NovelAI 协议客户端使用上方地址。标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;MOSS_API_KEY&gt;</code>。<code>/api/generate</code> 用于网页，强制返回图片直链；标准接口保留请求的返回格式。管理接口只认登录 cookie。</div>
+  <div class="hint">OpenAI 客户端 Base URL 使用上方地址加 <code>/v1</code>；NovelAI 协议客户端使用上方地址。标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;KOMA_API_KEY&gt;</code>。<code>/api/generate</code> 用于网页，强制返回图片直链；标准接口保留请求的返回格式。管理接口只认登录 cookie。</div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -175,7 +175,7 @@ const wfNotes = {};          // 工作流名 -> {cls, text}
 
 function toast(msg, ms) {
   const t = $("#toast");
-  t.textContent = window.MossRuntimeStatus.errorMessage(msg);
+  t.textContent = window.KomaRuntimeStatus.errorMessage(msg);
   t.style.display = "block";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.style.display = "none"; }, ms || 3600);
@@ -209,7 +209,7 @@ async function apiJson(url, opts) {
 
 /* ---------------- 状态 ---------------- */
 let statusPending = null;
-let currentRuntimeProvider = window.MossRuntimeStatus.providerOf();
+let currentRuntimeProvider = window.KomaRuntimeStatus.providerOf();
 function refreshStatus() {
   if (!statusPending) statusPending = readStatus().finally(() => { statusPending = null; });
   return statusPending;
@@ -219,7 +219,7 @@ async function readStatus() {
     const res = await apiJson("api/status", {signal:AbortSignal.timeout(8000)});
     if (!res.r.ok) throw new Error("HTTP " + res.r.status);
     const s = res.j;
-    const runtimeView = window.MossRuntimeStatus.presentation(s);
+    const runtimeView = window.KomaRuntimeStatus.presentation(s);
     currentRuntimeProvider = runtimeView.provider;
     const p = PHASES[s.phase] || ["未知", "pill"];
     const pill = $("#pill");
@@ -230,7 +230,7 @@ async function readStatus() {
     $("#stPlatformLabel").textContent = currentRuntimeProvider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
     $("#stUrl").textContent = s.url || "—";
     $("#stElapsed").textContent = s.phase === "off" ? "—" : fmtDur(s.elapsed);
-    $("#stDetail").textContent = window.MossRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || "—";
+    $("#stDetail").textContent = window.KomaRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || "—";
     $("#stError").textContent = runtimeView.error ? ("最近错误：" + runtimeView.error) : "";
     const link = $("#adminCancelLink"); link.hidden = !runtimeView.showStopLink;
     link.href = runtimeView.stopLink; link.textContent = runtimeView.stopLabel;
@@ -287,7 +287,7 @@ async function forcePower(action) {
 function renderWorkflow(j) {
   lastWorkflow = j;
   let offlineSelection = false;
-  try {offlineSelection = JSON.parse(document.getElementById('moss-edge-config')?.textContent || '{}').deployment === 'cloudflare';} catch {}
+  try {offlineSelection = JSON.parse(document.getElementById('koma-edge-config')?.textContent || '{}').deployment === 'cloudflare';} catch {}
   const canSelect = j.online || offlineSelection;
   $("#wfActive").textContent = j.active ? (j.runtime_verified ? "GPU 已确认生效：" : "已保存选择，待 GPU 验证：") + j.active : "内置流程";
   const list = $("#wfList");
@@ -427,7 +427,7 @@ async function loadInfo() {
     }
     $("#ifApiKey").textContent = j.api_key_enabled
       ? "已开启（标准生图接口及 /api/generate 接受 Bearer）"
-      : "未设置 MOSS_API_KEY（只接受登录 cookie）";
+      : "未设置 KOMA_API_KEY（只接受登录 cookie）";
     const lines = j.logs || [];
     const box = $("#ifLog");
     const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
@@ -448,7 +448,7 @@ function buildApiUsage() {
   apiCurlText = [
     "curl -X POST '" + base + "/api/generate' \\",
     "  -H 'Content-Type: application/json' \\",
-    "  -H 'Authorization: Bearer $MOSS_API_KEY' \\",
+    "  -H 'Authorization: Bearer $KOMA_API_KEY' \\",
     "  -d '" + payload + "' \\",
     "  -o out.json"
   ].join("\n");

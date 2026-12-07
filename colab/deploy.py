@@ -11,7 +11,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--session', default='moss-colab')
+parser.add_argument('--session', default='koma-colab')
 parser.add_argument('--kaggle-config', type=Path, required=True)
 parser.add_argument('--notebook-url', default='')
 parser.add_argument('--verify', action='store_true', help='Generate and validate one image through each API protocol')
@@ -20,13 +20,13 @@ parser.add_argument('--tunnel', action='store_true', help='Create an authenticat
 parser.add_argument('--refresh-gateway', action='store_true')
 args = parser.parse_args()
 cli = shutil.which('colab')
-cli = os.environ.get('MOSS_COLAB_CLI') or cli
+cli = os.environ.get('KOMA_COLAB_CLI') or cli
 if not cli:
     raise SystemExit('Install google-colab-cli and authenticate first')
 if not args.kaggle_config.is_file():
     raise SystemExit('Kaggle credential file does not exist')
 env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
-OUTPUT = Path(os.environ.get('MOSS_COLAB_OUTPUT_DIR', str(ROOT / 'output/colab')))
+OUTPUT = Path(os.environ.get('KOMA_COLAB_OUTPUT_DIR', str(ROOT / 'output/colab')))
 OUTPUT.mkdir(parents=True, exist_ok=True, mode=0o700)
 
 
@@ -38,13 +38,13 @@ def command(*arguments, code=None, capture=False):
             index = arguments.index('-f')
             code = Path(arguments[index + 1]).read_text(encoding='utf-8')
             del arguments[index:index + 2]
-        marker = 'MOSS_EXEC_OK_' + uuid.uuid4().hex
+        marker = 'KOMA_EXEC_OK_' + uuid.uuid4().hex
         # The CLI can return zero for remote Python errors. Require a marker
         # executed after the entire script instead of trusting its exit code.
-        code = 'exec(compile(' + repr(code) + ', "<moss-deploy>", "exec"), {"__name__": "__main__"})\nprint(' + repr(marker) + ')'
-    prefix = ['--auth', os.environ['MOSS_COLAB_AUTH']] if os.environ.get('MOSS_COLAB_AUTH') else []
-    if os.environ.get('MOSS_COLAB_CLI_CONFIG'):
-        prefix += ['--config', os.environ['MOSS_COLAB_CLI_CONFIG']]
+        code = 'exec(compile(' + repr(code) + ', "<koma-deploy>", "exec"), {"__name__": "__main__"})\nprint(' + repr(marker) + ')'
+    prefix = ['--auth', os.environ['KOMA_COLAB_AUTH']] if os.environ.get('KOMA_COLAB_AUTH') else []
+    if os.environ.get('KOMA_COLAB_CLI_CONFIG'):
+        prefix += ['--config', os.environ['KOMA_COLAB_CLI_CONFIG']]
     result = subprocess.run([cli, *prefix, *arguments], cwd=ROOT, input=code, text=True, encoding='utf-8',
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, check=True)
     if marker and marker not in result.stdout.splitlines():
@@ -56,15 +56,15 @@ def command(*arguments, code=None, capture=False):
 
 
 subprocess.run([sys.executable, str(ROOT / 'colab/build_bundle.py')], cwd=ROOT, check=True)
-command('upload', '-s', args.session, str(ROOT / 'output/colab/moss-project.tar.gz'), '/content/moss-project.tar.gz')
+command('upload', '-s', args.session, str(ROOT / 'output/colab/koma-project.tar.gz'), '/content/koma-project.tar.gz')
 command('upload', '-s', args.session, str(args.kaggle_config.resolve()), '/content/kaggle.json')
 if args.access_file:
-    command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/moss-access.json')
+    command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/koma-access.json')
 bootstrap = (ROOT / 'colab/bootstrap.py').read_text(encoding='utf-8')
-dataset = os.environ.get('MOSS_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
-command('exec', '-s', args.session, code='import os\nos.environ["MOSS_COLAB_MODEL_DATASET"] = ' + repr(dataset) + '\n' + bootstrap)
+dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
+command('exec', '-s', args.session, code='import os\nos.environ["KOMA_COLAB_MODEL_DATASET"] = ' + repr(dataset) + '\n' + bootstrap)
 for _ in range(180):
-    output = command('exec', '-s', args.session, code="import pathlib; print(pathlib.Path('/content/moss-runtime/setup-state.json').read_text())", capture=True)
+    output = command('exec', '-s', args.session, code="import pathlib; print(pathlib.Path('/content/koma-runtime/setup-state.json').read_text())", capture=True)
     state = next((json.loads(line) for line in output.splitlines() if line.startswith('{')), {})
     print('Setup:', state.get('status'), state.get('models'), state.get('verified_models', 0), '/9 verified', flush=True)
     if state.get('status') == 'error':
@@ -73,17 +73,17 @@ for _ in range(180):
         break
     time.sleep(10)
 else:
-    raise SystemExit('Setup timed out; inspect /content/moss-runtime/setup.log')
+    raise SystemExit('Setup timed out; inspect /content/koma-runtime/setup.log')
 if args.refresh_gateway:
     command('exec', '-s', args.session, '--timeout', '1900', '-f', str(ROOT / 'colab/reload_gateway.py'))
-code = 'import os, runpy\nos.environ["MOSS_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\n_ = runpy.run_path("/content/moss-kaggle/colab/start_services.py",run_name="__main__")'
+code = 'import os, runpy\nos.environ["KOMA_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\n_ = runpy.run_path("/content/koma-studio/colab/start_services.py",run_name="__main__")'
 command('exec', '-s', args.session, '--timeout', '180', code=code)
-command('download', '-s', args.session, '/content/moss-runtime/access.json', str(OUTPUT / 'access.json'))
+command('download', '-s', args.session, '/content/koma-runtime/access.json', str(OUTPUT / 'access.json'))
 if args.tunnel:
     command('exec', '-s', args.session, '--timeout', '180', '-f', str(ROOT / 'colab/start_tunnel.py'))
-    command('download', '-s', args.session, '/content/moss-runtime/tunnel.json', str(OUTPUT / 'tunnel.json'))
+    command('download', '-s', args.session, '/content/koma-runtime/tunnel.json', str(OUTPUT / 'tunnel.json'))
 if args.verify:
     command('exec', '-s', args.session, '--timeout', '1800', '-f', str(ROOT / 'colab/smoke_test.py'))
     for name in ['openai-smoke.png', 'novelai-smoke.png', 'browser-smoke.png', 'smoke-receipt.json']:
-        command('download', '-s', args.session, '/content/moss-runtime/' + name, str(OUTPUT / name))
+        command('download', '-s', args.session, '/content/koma-runtime/' + name, str(OUTPUT / name))
 print('Open the notebook and run output.serve_kernel_port_as_iframe(8081, height=1000)')

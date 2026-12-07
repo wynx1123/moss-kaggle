@@ -2,7 +2,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export const CLOUD_GALLERY_KV_KEY = 'cloud-gallery:v1';
-const DOMAIN = 'moss-cloud-gallery:v1';
+const DOMAIN = 'koma-cloud-gallery:v1';
 const PROVIDERS = new Set(['jsimages', 'custom']);
 const LINK_FORMATS = new Set(['url', 'markdown', 'bbcode']);
 const WRITABLE_KEYS = new Set([
@@ -50,8 +50,8 @@ function fromBase64(text) {
 }
 
 async function encryptionKey(env) {
-  if (!env?.MOSS_SECRET) throw new CloudGalleryError('配置加密密钥尚未设置', 503);
-  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(env.MOSS_SECRET + '\0' + DOMAIN));
+  if (!env?.KOMA_SECRET) throw new CloudGalleryError('配置加密密钥尚未设置', 503);
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(env.KOMA_SECRET + '\0' + DOMAIN));
   return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
@@ -205,7 +205,7 @@ export function publicConfig(cfg = {}) {
 }
 
 export async function loadCloudGalleryConfig(env) {
-  const raw = await env.MOSS_CONFIG.get(CLOUD_GALLERY_KV_KEY);
+  const raw = await env.KOMA_CONFIG.get(CLOUD_GALLERY_KV_KEY);
   if (!raw) return { ...DEFAULT_CONFIG };
   try {
     const packet = JSON.parse(raw);
@@ -233,7 +233,7 @@ export async function saveCloudGalleryConfig(env, update) {
     await encryptionKey(env),
     encoder.encode(JSON.stringify(next)),
   );
-  await env.MOSS_CONFIG.put(
+  await env.KOMA_CONFIG.put(
     CLOUD_GALLERY_KV_KEY,
     JSON.stringify({ version: 1, iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(encrypted)) }),
   );

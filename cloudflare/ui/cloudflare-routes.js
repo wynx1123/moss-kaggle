@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   function install(){
-    const element=document.getElementById('moss-edge-config');
+    const element=document.getElementById('koma-edge-config');
     if(!element || typeof root.galleryIdentity!=='function') return;
     let config;
     try{config=JSON.parse(element.textContent);}catch{return;}
@@ -38,5 +38,5 @@
       return bases[match[1]]+'/api/gallery/'+match[1]+'/'+encodeURIComponent(match[2]);
     };
   }
-  root.MossEdgeRoutes={install};
+  root.KomaEdgeRoutes={install};
 })(window);

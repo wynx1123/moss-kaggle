@@ -95,7 +95,7 @@ def test_colab_image_proxy_requires_login_and_forwards_public_origin(services, m
         return httpx.Response(200, content=b'PNG', headers={'content-type': 'image/png'})
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
     client = TestClient(panel.app)
-    path = '/files/moss_1234567890_abcdef01.png'
+    path = '/files/koma_1234567890_abcdef01.png'
     assert client.get(path, follow_redirects=False).status_code == 302
     client.post('/login', data={'password': 'regression-password'})
     response = client.get(path, headers={'origin': 'https://8081-example.colab.dev'})

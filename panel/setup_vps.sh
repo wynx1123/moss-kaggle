@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${MOSS_DEPLOY_ROOT:-/home/ubuntu/moss}"
+ROOT="${KOMA_DEPLOY_ROOT:-/home/ubuntu/koma}"
 STAGE="$(mktemp -d)"
 trap 'rm -rf -- "$STAGE"' EXIT
 # Validate credentials before installing dependencies or replacing a unit.
@@ -12,4 +12,4 @@ python3 -c 'import fastapi,uvicorn,httpx,pydantic; assert int(pydantic.__version
 python3 -c 'import kaggle' 2>/dev/null || \
     pip3 install --break-system-packages -q 'kaggle>=1.6,<2'
 chmod 600 /home/ubuntu/.kaggle/kaggle.json
-bash "${SCRIPT_DIR}/deploy_moss_path.sh" "$@"
+bash "${SCRIPT_DIR}/deploy_koma_path.sh" "$@"

@@ -6,12 +6,12 @@
 
 | 连接方式 | Base URL 示例 | Bearer 密钥 |
 |---|---|---|
-| OpenAI 客户端访问服务器或独立 Worker | `https://example.com/moss/v1` | 控制台的 `MOSS_API_KEY` |
-| NovelAI 协议客户端访问服务器或独立 Worker | `https://example.com/moss` | 控制台的 `MOSS_API_KEY` |
-| OpenAI 客户端直连网关 | `https://xxx.trycloudflare.com/v1` | Kaggle 的 `MOSS_GATEWAY_KEY` |
-| NovelAI 协议客户端直连网关 | `https://xxx.trycloudflare.com` | Kaggle 的 `MOSS_GATEWAY_KEY` |
+| OpenAI 客户端访问服务器或独立 Worker | `https://example.com/koma/v1` | 控制台的 `KOMA_API_KEY` |
+| NovelAI 协议客户端访问服务器或独立 Worker | `https://example.com/koma` | 控制台的 `KOMA_API_KEY` |
+| OpenAI 客户端直连网关 | `https://xxx.trycloudflare.com/v1` | Kaggle 的 `KOMA_GATEWAY_KEY` |
+| NovelAI 协议客户端直连网关 | `https://xxx.trycloudflare.com` | Kaggle 的 `KOMA_GATEWAY_KEY` |
 
-把示例域名改成自己的地址；Colab 默认路径为 `/moss-colab`，自定义路径以安装向导输出为准。客户端密钥使用控制台的 `MOSS_API_KEY`，网关进程接收的环境变量也叫 `MOSS_API_KEY`，但网关的值属于独立管理凭据。控制台不会把客户端密钥透传给 GPU。服务器未设置客户端密钥时关闭 Bearer 通道，已登录网页仍可使用；Cloudflare 安装脚本会生成客户端密钥并保存在本机私有 secrets JSON。
+把示例域名改成自己的地址；Colab 默认路径为 `/koma-colab`，自定义路径以安装向导输出为准。客户端密钥使用控制台的 `KOMA_API_KEY`，网关进程接收的环境变量也叫 `KOMA_API_KEY`，但网关的值属于独立管理凭据。控制台不会把客户端密钥透传给 GPU。服务器未设置客户端密钥时关闭 Bearer 通道，已登录网页仍可使用；Cloudflare 安装脚本会生成客户端密钥并保存在本机私有 secrets JSON。
 
 服务器新向导提供统一入口，nginx 应保留平台前缀；已有双进程手动部署须剥离对应前缀，见部署指南。Cloudflare 直接处理平台前缀，不依赖服务器转发。返回图片 URL 需要登录 cookie 或客户端 Bearer；控制台图片分别存入服务器缓存或 Cloudflare R2，已保存图片可在 GPU 关机后读取。直接访问 GPU 隧道的图片依赖临时运行时，释放后失效。
 
@@ -50,8 +50,8 @@ import os
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="https://example.com/moss/v1",
-    api_key=os.environ["MOSS_API_KEY"],
+    base_url="https://example.com/koma/v1",
+    api_key=os.environ["KOMA_API_KEY"],
     timeout=3700,
     max_retries=0,
 )
@@ -79,7 +79,7 @@ event: progress
 data: {"job_id":"…","seq":5,"at":123,"source":"comfy-websocket","prompt_id":"…","node":"7","phase":"sampling","current":3,"total":8,"percent":37.5}
 
 event: final
-data: {"job_id":"…","seq":9,"at":124,"data":[{"url":"https://gateway/files/moss_….png","seed":"42","revised_prompt":"…"}]}
+data: {"job_id":"…","seq":9,"at":124,"data":[{"url":"https://gateway/files/koma_….png","seed":"42","revised_prompt":"…"}]}
 
 ```
 
@@ -119,7 +119,7 @@ data: {"event_type":"final","gen_id":0,"samp_ix":0,"image":"base64 PNG"}
 
 无占位符的自定义工作流保留其原有 steps/CFG，只有客户端显式传入时才覆盖。带占位符的工作流会用请求值或网关默认值填充。提示词中的 `%seed%` 等字样保持原文，不会被重复替换。
 
-网关每张图片的 `MOSS_TIMEOUT` 默认 900 秒，包含等待 GPU 锁的时间；VPS 的 `MOSS_PROXY_TIMEOUT` 默认 3700 秒，为最多 4 张顺序生成留出余量。nginx 示例及修复脚本的读写超时也更新为 3700 秒。升级已有 nginx 配置时需运行对应修复脚本并通过 `nginx -t`；自定义网关超时时应同时调整 VPS、nginx 和客户端超时。
+网关每张图片的 `KOMA_TIMEOUT` 默认 900 秒，包含等待 GPU 锁的时间；VPS 的 `KOMA_PROXY_TIMEOUT` 默认 3700 秒，为最多 4 张顺序生成留出余量。nginx 示例及修复脚本的读写超时也更新为 3700 秒。升级已有 nginx 配置时需运行对应修复脚本并通过 `nginx -t`；自定义网关超时时应同时调整 VPS、nginx 和客户端超时。
 
 外部 CDN/隧道仍有独立超时和带宽限制，本地的超时调整不会取消它们。独立 Worker 的 JSON/ZIP 响应也受 Cloudflare 请求限制；浏览器断连不会停止已接收的 DO 任务。网页走 URL 返回，避免大型 base64；独立 Worker 每张 PNG 保存上限为 32 MiB。SSE 带保活但仍依赖连接允许流式响应。
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="theme-color" content="#111110" />
-  <title>MOSS Studio</title>
+  <title>Koma Studio · 画格工坊</title>
   <base href="__BASE__/">
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="stylesheet" href="studio.css?v=3.0.0" />
@@ -33,10 +33,10 @@
         if (it.provider && it.name) return it.provider + ':' + it.name;
         return String(it.id || it.name || it.url || '');
       };
-      window.MossStudioBridge = {
+      window.KomaStudioBridge = {
         PHASES: PHASES,
         presentStatus: function (s) {
-          const runtimeView = window.MossRuntimeStatus.presentation(s);
+          const runtimeView = window.KomaRuntimeStatus.presentation(s);
           const entry = PHASES[s && s.phase] || ["未知", "", ""];
           const label = runtimeView.queued ? runtimeView.phaseLabel : entry[0];
           return Object.assign({}, runtimeView, { label: label, tone: entry[1], fallbackHint: entry[2] });

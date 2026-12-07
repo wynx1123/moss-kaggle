@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#f3f4f1">
-  <title>连接状态 · MOSS Studio</title>
+  <title>连接状态 · Koma Studio</title>
   <link rel="stylesheet" href="studio.css">
   <script src="studio.js"></script>
   <link rel="stylesheet" href="cloudflare.css">
@@ -13,13 +13,13 @@
 </head>
 <body class="edge-page">
   <header class="edge-header">
-    <a class="edge-wordmark" href="./" aria-label="MOSS Studio 工作台"><span class="edge-mark">m</span><b>MOSS<span> STUDIO</span></b></a>
+    <a class="edge-wordmark" href="./" aria-label="Koma Studio 工作台"><span class="edge-mark">K</span><b>KOMA<span> STUDIO</span></b></a>
     <nav aria-label="面板导航"><a href="./">工作台</a><a href="admin">引擎管理</a><a href="setup">配置引擎</a><a class="current" href="cloudflare" aria-current="page">连接状态</a></nav>
     <a class="edge-signout" href="logout">退出 <span aria-hidden="true">↗</span></a>
   </header>
   <main class="edge-main" id="edgeDashboard">
     <section class="edge-heading">
-      <div><p class="edge-eyebrow"><span class="edge-cloud" aria-hidden="true">☁</span> CLOUDFLARE / MOSS</p><h1>你的创作空间，独立运行。</h1><p class="edge-subtitle">查看图片保存、Cloudflare 控制台与 GPU 引擎的状态。</p></div>
+      <div><p class="edge-eyebrow"><span class="edge-cloud" aria-hidden="true">☁</span> CLOUDFLARE / KOMA</p><h1>你的创作空间，独立运行。</h1><p class="edge-subtitle">查看图片保存、Cloudflare 控制台与 GPU 引擎的状态。</p></div>
       <button class="edge-button" id="edgeRefresh" type="button"><span aria-hidden="true">↻</span> 刷新状态</button>
     </section>
     <div class="edge-alert" id="edgeError" role="alert" hidden></div>
@@ -41,12 +41,12 @@
         <div class="edge-route-footer"><span class="edge-live-dot" aria-hidden="true"></span><p>Cloudflare 直接管理 GPU；连接正常时每 30 秒更新。</p></div>
       </section>
       <aside class="edge-side">
-        <section class="edge-card edge-create-card"><p class="edge-eyebrow">YOUR NEXT FRAME</p><h2>让灵感继续。</h2><p>回到工作台，写下描述，<br>把想象交给 MOSS。</p><a class="edge-button primary" href="./">打开工作台 <span aria-hidden="true">↗</span></a><nav class="edge-platforms" id="edgePlatforms" aria-label="GPU 平台" hidden></nav><div class="edge-create-art" aria-hidden="true"><span></span><i></i><b>M</b></div></section>
+        <section class="edge-card edge-create-card"><p class="edge-eyebrow">YOUR NEXT FRAME</p><h2>让灵感继续。</h2><p>回到工作台，写下描述，<br>把想象交给 Koma。</p><a class="edge-button primary" href="./">打开工作台 <span aria-hidden="true">↗</span></a><nav class="edge-platforms" id="edgePlatforms" aria-label="GPU 平台" hidden></nav><div class="edge-create-art" aria-hidden="true"><span></span><i></i><b>K</b></div></section>
         <section class="edge-card edge-sync-card"><div class="edge-section-head"><h2>界面同步</h2><span class="edge-tag" id="edgeFileCount">— 个文件</span></div><p>每次构建读取项目中的最新界面。工作台与管理页使用同一套功能。</p><dl><div><dt>版本指纹</dt><dd class="edge-mono" id="edgeBuildRevision">—</dd></div><div><dt>构建时间</dt><dd id="edgeBuildTime">—</dd></div></dl><details><summary>查看同步文件 <span aria-hidden="true">＋</span></summary><ul class="edge-files" id="edgeFiles"></ul></details></section>
       </aside>
     </div>
     <section class="edge-card edge-api-card"><div><p class="edge-eyebrow">CONNECT YOUR TOOLS</p><h2>也可以从你的应用开始。</h2><p>使用控制台配置的客户端 API Key，连接 OpenAI 兼容接口。</p></div><div class="edge-api-address"><label for="edgeApiBase">OpenAI Base URL</label><div><input class="edge-mono" id="edgeApiBase" readonly aria-label="OpenAI Base URL"><button class="edge-button" id="edgeCopy" type="button">复制</button></div><span id="edgeCopyStatus" role="status" aria-live="polite"></span></div></section>
-    <footer class="edge-footer"><span>MOSS Studio <i> / </i> Cloudflare</span><span>给想象一个空间。</span></footer>
+    <footer class="edge-footer"><span>Koma Studio <i> / </i> Cloudflare</span><span>给想象一个空间。</span></footer>
   </main>
 </body>
 </html>

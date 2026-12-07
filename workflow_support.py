@@ -8,7 +8,7 @@ import re
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlsplit
 
-FORMAT = "moss-workflow/v1"
+FORMAT = "koma-workflow/v1"
 MAX_BYTES = 2 * 1024 * 1024
 PLACEHOLDERS = ("%prompt%", "%negative%", "%width%", "%height%", "%seed%", "%steps%", "%cfg%", "%lora_strength%", "%init_image%", "%mask_image%", "%denoise%")
 MODEL_FIELDS = {

@@ -1,25 +1,25 @@
-"""把 MOSS 控制台挂到 nginx 的 /moss/ 子路径下（幂等，可重复执行）。"""
+"""把 Koma 控制台挂到 nginx 的 /koma/ 子路径下（幂等，可重复执行）。"""
 import pathlib
 import shutil
 import subprocess
 import time
 
 CONF = pathlib.Path("/etc/nginx/sites-available/wynx1123.conf")
-MARK = "# ── MOSS 生图控制台"
+MARK = "# ── Koma 生图控制台"
 
 SNIPPET = """
-    # ── MOSS 生图控制台（子路径 /moss/，面板侧用 <base> + 相对路径适配）
-    location = /moss {
-        return 301 /moss/;
+    # ── Koma 生图控制台（子路径 /koma/，面板侧用 <base> + 相对路径适配）
+    location = /koma {
+        return 301 /koma/;
     }
-    location ^~ /moss/ {
+    location ^~ /koma/ {
         proxy_pass http://127.0.0.1:25678/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $http_cf_connecting_ip;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-Prefix /moss;
+        proxy_set_header X-Forwarded-Prefix /koma;
         proxy_set_header Connection "";
         proxy_buffering off;
         proxy_cache off;
@@ -35,7 +35,7 @@ if MARK in text:
     print("already present, nothing to do")
 else:
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    bak = CONF.with_suffix(f".conf.bak-moss.{stamp}")
+    bak = CONF.with_suffix(f".conf.bak-koma.{stamp}")
     shutil.copy2(CONF, bak)
     print("backup:", bak)
 

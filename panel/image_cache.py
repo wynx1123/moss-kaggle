@@ -15,7 +15,7 @@ import httpx
 
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
-IMAGE_NAME = re.compile(r'moss_[0-9]+_[0-9a-f]{8}\.png', re.ASCII)
+IMAGE_NAME = re.compile(r'koma_[0-9]+_[0-9a-f]{8}\.png', re.ASCII)
 THUMB_MAX_EDGE = 512
 THUMB_QUALITY = 84
 PREVIEW_MAX_EDGE = 1600

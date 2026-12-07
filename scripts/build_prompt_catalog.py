@@ -68,7 +68,7 @@ def build():
                         "kind": "style", "target": "positive", "prompt": style["prompt"],
                         "negative_prompt": style.get("negative_prompt", ""),
                         "source_url": meta["url"] + "/blob/" + meta["commit"] + "/" + path.name})
-    return {"format": "moss-prompts/v1", "packs": packs, "entries": entries}
+    return {"format": "koma-prompts/v1", "packs": packs, "entries": entries}
 
 
 if __name__ == "__main__":

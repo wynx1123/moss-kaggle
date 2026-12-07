@@ -7,7 +7,7 @@ import subprocess
 import time
 import urllib.request
 
-WORK = Path('/content/moss-runtime')
+WORK = Path('/content/koma-runtime')
 binary = WORK/'cloudflared'
 if not binary.exists():
     urllib.request.urlretrieve('https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64', binary)

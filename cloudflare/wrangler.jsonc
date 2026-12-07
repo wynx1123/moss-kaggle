@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "moss-studio",
+  "name": "koma-studio",
   "main": "src/index.js",
   "compatibility_date": "2026-11-17",
   "workers_dev": true,
@@ -14,13 +14,13 @@
     "not_found_handling": "none"
   },
   "vars": {
-    "MOSS_PUBLIC_BASE_PATH": "/moss",
-    "MOSS_COLAB_PUBLIC_BASE_PATH": "/moss-colab"
+    "KOMA_PUBLIC_BASE_PATH": "/koma",
+    "KOMA_COLAB_PUBLIC_BASE_PATH": "/koma-colab"
   },
-  "d1_databases": [{ "binding": "MOSS_DB" }],
-  "kv_namespaces": [{ "binding": "MOSS_CONFIG" }],
-  "r2_buckets": [{ "binding": "MOSS_IMAGES" }],
-  "durable_objects": { "bindings": [{ "name": "MOSS_RUNTIMES", "class_name": "MossRuntime" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MossRuntime"] }],
+  "d1_databases": [{ "binding": "KOMA_DB" }],
+  "kv_namespaces": [{ "binding": "KOMA_CONFIG" }],
+  "r2_buckets": [{ "binding": "KOMA_IMAGES" }],
+  "durable_objects": { "bindings": [{ "name": "KOMA_RUNTIMES", "class_name": "KomaRuntime" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["KomaRuntime"] }],
   "observability": { "enabled": true }
 }

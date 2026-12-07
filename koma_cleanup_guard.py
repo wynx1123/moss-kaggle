@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 GIB = 1024 ** 3
-LOG = logging.getLogger("moss.cleanup")
+LOG = logging.getLogger("koma.cleanup")
 
 
 def available_ram_bytes():
@@ -84,10 +84,10 @@ def apply_easy_cleanup_guard(comfy_root):
         target = "    mm.unload_all_models()"
         if helper.count(target) != 1:
             raise RuntimeError("Easy-Use cleanup source changed; cannot apply RAM guard")
-        backup = source.with_name(source.name + ".moss-original")
+        backup = source.with_name(source.name + ".koma-original")
         if not backup.exists():
             backup.write_bytes(source.read_bytes())
-        helper = helper.replace(target, "    from moss_cleanup_guard import unload_models_if_ram_allows\n    unload_models_if_ram_allows(mm)")
+        helper = helper.replace(target, "    from koma_cleanup_guard import unload_models_if_ram_allows\n    unload_models_if_ram_allows(mm)")
         source.write_text(text[:start] + helper + text[stop:], encoding="utf-8")
         changed.append(repository.name)
     return changed

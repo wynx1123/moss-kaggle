@@ -1,4 +1,4 @@
-"""Idempotently configure /moss/ buffering; restore on validation failure."""
+"""Idempotently configure /koma/ buffering; restore on validation failure."""
 from __future__ import annotations
 
 import pathlib
@@ -16,16 +16,16 @@ DIRECTIVES = {
 
 
 def configure_buffering(text: str) -> str:
-    match = re.search(r"location\s+\^~\s+/moss/\s*\{", text)
+    match = re.search(r"location\s+\^~\s+/koma/\s*\{", text)
     if not match:
-        raise ValueError("找不到 /moss/ 块")
+        raise ValueError("找不到 /koma/ 块")
     start = match.end()
     depth, end = 1, start
     while end < len(text) and depth:
         depth += (text[end] == "{") - (text[end] == "}")
         end += 1
     if depth:
-        raise ValueError("/moss/ 块缺少闭合括号")
+        raise ValueError("/koma/ 块缺少闭合括号")
     end -= 1
     block = text[start:end]
     names = "|".join([*DIRECTIVES, "proxy_cache"])
@@ -41,7 +41,7 @@ def apply_config(conf: pathlib.Path = CONF) -> bool:
     updated = configure_buffering(original)
     if original == updated:
         return False
-    backup = conf.with_name(conf.name + f".bak-moss-buffering-{time.time_ns()}")
+    backup = conf.with_name(conf.name + f".bak-koma-buffering-{time.time_ns()}")
     shutil.copy2(conf, backup)
     try:
         conf.write_text(updated, encoding="utf-8")

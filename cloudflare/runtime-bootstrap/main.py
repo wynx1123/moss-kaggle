@@ -85,7 +85,7 @@ def start(name, command, directory, work, env, health):
         process = subprocess.Popen(command, cwd=directory, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
     PROCESSES.append(process)
-    process._moss_service = name
+    process._koma_service = name
     (work / (name + '.pid')).write_text(str(process.pid))
     for _ in range(120):
         try:
@@ -118,7 +118,7 @@ def download(url, destination):
 
 def kaggle_models(root, comfy):
     sys.path.insert(0, str(root))
-    from moss_power import locate_model_dataset
+    from koma_power import locate_model_dataset
     dataset = CONFIG['model_dataset'].split('/')[-1]
     models = locate_model_dataset('/kaggle/input', dataset)
     manifest = json.loads((root / 'colab/model-manifest.json').read_text())
@@ -149,12 +149,12 @@ def kaggle_models(root, comfy):
 def run():
     # Use the verified request profile for this controller's bot-filter rules.
     # The original VPS/notebook guard keeps its default profile outside this run.
-    os.environ['MOSS_HTTP_USER_AGENT'] = 'Mozilla/5.0'
+    os.environ['KOMA_HTTP_USER_AGENT'] = 'Mozilla/5.0'
     root = Path(__file__).resolve().parents[2]
-    work = Path('/content/moss-runtime' if CONFIG['provider'] == 'colab' else '/kaggle/working/moss-runtime')
+    work = Path('/content/koma-runtime' if CONFIG['provider'] == 'colab' else '/kaggle/working/koma-runtime')
     work.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(root))
-    from moss_power import start_lifecycle_guard, fetch_policy, gateway_activity
+    from koma_power import start_lifecycle_guard, fetch_policy, gateway_activity
     # Install a control-only startup watchdog before pip/download operations.
     # It gives the DO a second shutdown path if setup blocks or an HTTP request dies.
     cancelled = threading.Event()
@@ -180,7 +180,7 @@ def run():
         credentials.write_text(json.dumps(CONFIG['kaggle_credentials']))
         credentials.chmod(0o600)
         result = subprocess.run([sys.executable, '-u', str(root / 'colab/runtime_setup.py')],
-                                env=dict(os.environ, MOSS_COLAB_MODEL_DATASET=CONFIG['model_dataset']))
+                                env=dict(os.environ, KOMA_COLAB_MODEL_DATASET=CONFIG['model_dataset']))
         if result.returncode:
             state_path = work / 'setup-state.json'
             state = json.loads(state_path.read_text()) if state_path.exists() else {}
@@ -204,25 +204,25 @@ def run():
                  comfy / 'models/loras/MOSS-Image-Anime-LoRA-ComfyUI.safetensors')
         download('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth',
                  comfy / 'models/upscale_models/RealESRGAN_x2plus.pth')
-    from moss_cleanup_guard import apply_easy_cleanup_guard
+    from koma_cleanup_guard import apply_easy_cleanup_guard
     apply_easy_cleanup_guard(comfy)
     env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONPATH=str(root),
-               COMFY_URL='http://127.0.0.1:8188', MOSS_COMFY_ROOT=str(comfy),
-               MOSS_COMFY_PID_FILE=str(work / 'comfy.pid'), MOSS_COMFY_LOG=str(work / 'comfy.log'),
-               MOSS_CLEANUP_RAM_GUARD='1', MOSS_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
-               MOSS_CLIP='qwen3.5_9b_int8_convrot.safetensors', MOSS_VAE='flux2-vae_small.safetensors',
-               MOSS_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors', MOSS_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
-               MOSS_UPSCALE_MODEL='RealESRGAN_x2plus.pth', MOSS_UPSCALE='1', MOSS_DEFAULT_STEPS='8',
-               MOSS_DEFAULT_CFG='1', MOSS_SAMPLER='euler', MOSS_SCHEDULER='simple', MOSS_TIMEOUT='1800',
-               MOSS_API_KEY=CONFIG['gateway_key'], MOSS_KERNEL=CONFIG['kernel'], MOSS_INSTANCE_ID=CONFIG['instance'],
-               MOSS_OUT_DIR=str(work / 'api_out'), MOSS_WF_DIR=str(work / 'workflows'),
-               MOSS_STOP_FILE=str(work / 'STOP'), MOSS_EDGE_JOBS_DIR=str(work / 'jobs'))
+               COMFY_URL='http://127.0.0.1:8188', KOMA_COMFY_ROOT=str(comfy),
+               KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
+               KOMA_CLEANUP_RAM_GUARD='1', KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
+               KOMA_CLIP='qwen3.5_9b_int8_convrot.safetensors', KOMA_VAE='flux2-vae_small.safetensors',
+               KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors', KOMA_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
+               KOMA_UPSCALE_MODEL='RealESRGAN_x2plus.pth', KOMA_UPSCALE='1', KOMA_DEFAULT_STEPS='8',
+               KOMA_DEFAULT_CFG='1', KOMA_SAMPLER='euler', KOMA_SCHEDULER='simple', KOMA_TIMEOUT='1800',
+               KOMA_API_KEY=CONFIG['gateway_key'], KOMA_KERNEL=CONFIG['kernel'], KOMA_INSTANCE_ID=CONFIG['instance'],
+               KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
+               KOMA_STOP_FILE=str(work / 'STOP'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'))
     report('deploying', 'starting_engine')
     start('comfy', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'], comfy, work, env,
           'http://127.0.0.1:8188/system_stats')
     # Load the optional jobs module without changing the VPS gateway's behavior.
-    gateway_code = "import importlib.util, moss_api; s=importlib.util.spec_from_file_location('moss_edge_jobs'," + repr(str(root / 'cloudflare/runtime-bootstrap/jobs.py')) + "); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.attach_jobs(moss_api); import uvicorn; uvicorn.run(moss_api.app,host='127.0.0.1',port=8000,log_level='warning')"
+    gateway_code = "import importlib.util, koma_api; s=importlib.util.spec_from_file_location('koma_edge_jobs'," + repr(str(root / 'cloudflare/runtime-bootstrap/jobs.py')) + "); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.attach_jobs(koma_api); import uvicorn; uvicorn.run(koma_api.app,host='127.0.0.1',port=8000,log_level='warning')"
     start('gateway', [sys.executable, '-c', gateway_code], root, work, env, 'http://127.0.0.1:8000/health')
     if CONFIG.get('workflow_bundle'):
         report('deploying', 'installing_workflow')
@@ -267,7 +267,7 @@ def run():
             activity = gateway_activity('http://127.0.0.1:8000', CONFIG['gateway_key'])
             if activity.get('pending', 1) == 0:
                 return
-        if any(getattr(process, '_moss_service', '') != 'comfy' and process.poll() is not None for process in PROCESSES):
+        if any(getattr(process, '_koma_service', '') != 'comfy' and process.poll() is not None for process in PROCESSES):
             raise RuntimeError('GPU service exited unexpectedly')
         time.sleep(5)
 

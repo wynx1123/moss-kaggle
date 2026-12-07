@@ -10,14 +10,14 @@ const PUBLIC = new Set(['/studio.css', '/studio.js', '/cloudflare.css', '/cloudf
 
 export function providerRoutes(env) {
   const base = value => { const result = String(value).replace(/\/+$/, ''); if (!/^\/[a-zA-Z0-9_/-]+$/.test(result) || result.includes('//')) throw new Error('Invalid base path'); return result; };
-  const kaggle = base(env.MOSS_PUBLIC_BASE_PATH || '/moss'), colab = base(env.MOSS_COLAB_PUBLIC_BASE_PATH || '/moss-colab');
+  const kaggle = base(env.KOMA_PUBLIC_BASE_PATH || '/koma'), colab = base(env.KOMA_COLAB_PUBLIC_BASE_PATH || '/koma-colab');
   if (kaggle === colab || kaggle.startsWith(colab + '/') || colab.startsWith(kaggle + '/')) throw new Error('Overlapping provider routes');
   return [{ provider: 'kaggle', base: kaggle }, { provider: 'colab', base: colab }];
 }
 
 export function decorateHtml(html, context) {
   const config = JSON.stringify({ deployment: 'cloudflare', base: context.base, currentProvider: context.provider, providerBases: Object.fromEntries(context.routes.map(x => [x.provider, x.base])) }).replaceAll('<', '\\u003c');
-  return html.replaceAll('__BASE__', context.base).replaceAll('{{ERROR}}', '').replace('</head>', `<script id="moss-edge-config" type="application/json">${config}</script>\n</head>`);
+  return html.replaceAll('__BASE__', context.base).replaceAll('{{ERROR}}', '').replace('</head>', `<script id="koma-edge-config" type="application/json">${config}</script>\n</head>`);
 }
 
 async function asset(context, path, isPublic = false) {
@@ -47,13 +47,13 @@ async function adminInfo(context) {
     allocation_inflight_until: state.allocation_inflight_until || 0, kernel_id: state.kernel_id || null,
     deploy_dispatched: !!state.deploy_dispatched, bootstrap_claimed: !!state.bootstrap_claimed,
     deployment_uncertain: !!state.deployment_uncertain };
-  return json({ version: '3.0.0-cf', deployment: 'cloudflare', started_at_text: 'Cloudflare 按需运行', uptime: 0, python: 'Cloudflare Workers', kernel: state.kernel || context.provider, phase: state.phase, startup, upstream_health: { ok: state.phase === 'ready' }, api_key_enabled: !!context.env.MOSS_API_KEY, session_ttl: 2592000, logs: state.logs || [] });
+  return json({ version: '3.0.0-cf', deployment: 'cloudflare', started_at_text: 'Cloudflare 按需运行', uptime: 0, python: 'Cloudflare Workers', kernel: state.kernel || context.provider, phase: state.phase, startup, upstream_health: { ok: state.phase === 'ready' }, api_key_enabled: !!context.env.KOMA_API_KEY, session_ttl: 2592000, logs: state.logs || [] });
 }
 
 export async function handleRequest(request, env, ctx = {}) {
   const url = new URL(request.url);
   if (url.pathname === '/favicon.ico') return new Response(null, { status: 204 });
-  if (url.pathname === '/healthz') return json({ ok: true, deployment: 'cloudflare', storage_bound: !!(env.MOSS_DB && env.MOSS_CONFIG && env.MOSS_IMAGES), runtimes_bound: !!env.MOSS_RUNTIMES });
+  if (url.pathname === '/healthz') return json({ ok: true, deployment: 'cloudflare', storage_bound: !!(env.KOMA_DB && env.KOMA_CONFIG && env.KOMA_IMAGES), runtimes_bound: !!env.KOMA_RUNTIMES });
   if (!METHODS.includes(request.method)) return json({ error: 'Method not allowed' }, 405);
   let routes;
   try { routes = providerRoutes(env); } catch { return json({ error: 'GPU 平台路径配置无效' }, 503); }
@@ -65,7 +65,7 @@ export async function handleRequest(request, env, ctx = {}) {
   if (/%2f|%5c|%00/i.test(path) || path.includes('\\')) return json({ error: 'Invalid path' }, 400);
   if (!route && !/^\/api\/(runtime-|power-state|power-policy)/.test(path)) return json({ error: 'Not found' }, 404);
   if (route && url.pathname === route.base) return new Response(null, { status: 308, headers: { location: route.base + '/' + url.search } });
-  if (!env.MOSS_DB || !env.MOSS_CONFIG || !env.MOSS_IMAGES) return json({ error: '存储未绑定，请运行 npm run setup 自动准备 D1、KV 和 R2' }, 503);
+  if (!env.KOMA_DB || !env.KOMA_CONFIG || !env.KOMA_IMAGES) return json({ error: '存储未绑定，请运行 npm run setup 自动准备 D1、KV 和 R2' }, 503);
   try {
     await ensureSchema(env);
     const login = await handleLogin(context, path); if (login) return login;
@@ -94,7 +94,7 @@ export async function handleRequest(request, env, ctx = {}) {
     if (path === '/healthz') return json({ ok: true, deployment: 'cloudflare' });
     return json({ error: 'Not found' }, 404);
   } catch (error) {
-    console.error('MOSS_STANDALONE_FAILURE', error?.name || 'Error');
+    console.error('KOMA_STANDALONE_FAILURE', error?.name || 'Error');
     return json({ error: '操作暂未完成，请刷新状态后重试', retryable: true }, 503);
   }
 }

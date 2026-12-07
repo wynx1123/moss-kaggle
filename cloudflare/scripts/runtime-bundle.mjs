@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 
 const cloudflare = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = path.dirname(cloudflare);
-export const RUNTIME_FILES = ['moss_api.py', 'moss_cleanup_guard.py', 'moss_power.py', 'moss_progress.py', 'moss_security.py', 'workflow_install.py', 'workflow_support.py', 'download_utils.py', 'requirements.txt', 'colab/runtime_setup.py', 'colab/model-manifest.json', 'cloudflare/runtime-bootstrap/main.py', 'cloudflare/runtime-bootstrap/jobs.py'];
+export const RUNTIME_FILES = ['koma_api.py', 'koma_cleanup_guard.py', 'koma_power.py', 'koma_progress.py', 'koma_security.py', 'workflow_install.py', 'workflow_support.py', 'download_utils.py', 'requirements.txt', 'colab/runtime_setup.py', 'colab/model-manifest.json', 'cloudflare/runtime-bootstrap/main.py', 'cloudflare/runtime-bootstrap/jobs.py'];
 
 // Deliberate allowlist: no photos, credentials, checkout state or Python panel.
 export async function runtimeSources(directory = root) {

@@ -17,18 +17,18 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function ready(fn) { const end = Date.now() + 20000; while (Date.now() < end) { try { if (await fn()) return; } catch {} await pause(50); } throw new Error('fixture not ready'); }
 
 test('standalone generation uses real durable jobs, GPU gateway and local R2/D1', { timeout: 90000 }, async t => {
-  const workspace = await mkdtemp(join(tmpdir(), 'moss-direct-gpu-'));
+  const workspace = await mkdtemp(join(tmpdir(), 'koma-direct-gpu-'));
   const gpuPort = await port(), comfyPort = await port(), gpu = `http://127.0.0.1:${gpuPort}`;
   let worker, log = '';
-  const process = spawn(globalThis.process.env.MOSS_TEST_PYTHON || 'python', ['-X', 'utf8', '-u', fileURLToPath(new URL('./standalone_gateway_fixture.py', import.meta.url)), '--port', String(gpuPort), '--comfy-port', String(comfyPort), '--workspace', workspace], { cwd: workspace, windowsHide: true, env: { ...globalThis.process.env, PYTHONUTF8: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const process = spawn(globalThis.process.env.KOMA_TEST_PYTHON || 'python', ['-X', 'utf8', '-u', fileURLToPath(new URL('./standalone_gateway_fixture.py', import.meta.url)), '--port', String(gpuPort), '--comfy-port', String(comfyPort), '--workspace', workspace], { cwd: workspace, windowsHide: true, env: { ...globalThis.process.env, PYTHONUTF8: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
   process.stdout.on('data', value => { log += value; }); process.stderr.on('data', value => { log += value; });
   t.after(async () => { await worker?.stop(); if (process.exitCode === null) { const exit = new Promise(resolve => process.once('exit', resolve)); process.kill(); await exit; } await rm(workspace, { recursive: true, force: true }); if (!t.passed) t.diagnostic(log.slice(-4000)); });
   await ready(async () => { if (process.exitCode !== null) throw new Error(log); return (await fetch(gpu + '/health')).ok; });
   const main = fileURLToPath(new URL('./standalone_gateway_worker.js', import.meta.url));
   const config = join(workspace, 'wrangler.jsonc');
-  await writeFile(config, JSON.stringify({ name: 'standalone-gateway-test', main, compatibility_date: '2026-11-17', vars: { GPU_URL: gpu, MOSS_SECRET: 'local-storage-test-secret' }, durable_objects: { bindings: [{ name: 'MOSS_RUNTIMES', class_name: 'FixtureRuntime' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['FixtureRuntime'] }], d1_databases: [{ binding: 'MOSS_DB', database_name: 'moss-gateway-test', database_id: '00000000-0000-0000-0000-000000000001' }], r2_buckets: [{ binding: 'MOSS_IMAGES', bucket_name: 'moss-gateway-images' }], kv_namespaces: [{ binding: 'MOSS_CONFIG', id: '00000000000000000000000000000001' }] }));
+  await writeFile(config, JSON.stringify({ name: 'standalone-gateway-test', main, compatibility_date: '2026-11-17', vars: { GPU_URL: gpu, KOMA_SECRET: 'local-storage-test-secret' }, durable_objects: { bindings: [{ name: 'KOMA_RUNTIMES', class_name: 'FixtureRuntime' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['FixtureRuntime'] }], d1_databases: [{ binding: 'KOMA_DB', database_name: 'koma-gateway-test', database_id: '00000000-0000-0000-0000-000000000001' }], r2_buckets: [{ binding: 'KOMA_IMAGES', bucket_name: 'koma-gateway-images' }], kv_namespaces: [{ binding: 'KOMA_CONFIG', id: '00000000000000000000000000000001' }] }));
   worker = await unstable_dev(main, { config, local: true, ip: '127.0.0.1', port: 0, inspectorPort: 0, localProtocol: 'http', logLevel: 'error', envFiles: [], experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false } });
-  const origin = `http://${worker.address}:${worker.port}`, base = origin + '/moss-colab';
+  const origin = `http://${worker.address}:${worker.port}`, base = origin + '/koma-colab';
   assert.equal((await fetch(origin + '/__fixture/on')).status, 200);
   const post = (path, body, headers = {}) => fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const control = body => fetch(origin + '/__fixture/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(response => response.json());
@@ -79,8 +79,8 @@ test('standalone generation uses real durable jobs, GPU gateway and local R2/D1'
   });
 
   await t.test('online workflow selection refuses missing dependencies and retains the original active workflow', async () => {
-    const token = await makeSessionToken({ MOSS_SECRET: 'local-storage-test-secret' });
-    const headers = { cookie: 'moss_session=' + token, origin };
+    const token = await makeSessionToken({ KOMA_SECRET: 'local-storage-test-secret' });
+    const headers = { cookie: 'koma_session=' + token, origin };
     const upload = await post('/api/workflows', { name: 'missing-dependency', workflow: { '1': { class_type: 'MissingNode', inputs: {} } } }, headers); assert.equal(upload.status, 200);
     const rejected = await post('/api/workflows/use', { name: 'missing-dependency' }, headers); assert.equal(rejected.status, 409); assert.equal((await rejected.json()).report.ok, false);
     assert.equal((await control({ action: 'active' })).name, 'direct');
@@ -91,7 +91,7 @@ test('standalone generation uses real durable jobs, GPU gateway and local R2/D1'
   await t.test('stream opens before completion and client cancellation never duplicates submission', async () => {
     const before = (await stats()).posts;
     const response = await post('/api/generate-stream', { prompt: 'disconnected', size: '256x256', steps: 8 });
-    const id = response.headers.get('x-moss-job-id'); assert.match(id, /^[a-f0-9]{32}$/);
+    const id = response.headers.get('x-koma-job-id'); assert.match(id, /^[a-f0-9]{32}$/);
     const reader = response.body.getReader(); assert.match(new TextDecoder().decode((await reader.read()).value), /connected/); await reader.cancel();
     let completed;
     await ready(async () => {
@@ -102,7 +102,7 @@ test('standalone generation uses real durable jobs, GPU gateway and local R2/D1'
     assert.equal((await stats()).posts, before + 1);
     assert.equal((await fetch(completed.result.data[0].url)).status, 200);
     const final = await post('/api/generate-stream', { prompt: 'streamed', size: '256x256', steps: 8 });
-    const text = await final.text(); assert.match(text, /event: progress/); assert.match(text, /event: final/); assert.match(text, /\/moss-colab\/files\//);
+    const text = await final.text(); assert.match(text, /event: progress/); assert.match(text, /event: final/); assert.match(text, /\/koma-colab\/files\//);
   });
 
   await t.test('NovelAI JSON, ZIP and SSE preserve protocol formats through persistent images', async () => {
@@ -111,7 +111,7 @@ test('standalone generation uses real durable jobs, GPU gateway and local R2/D1'
     const jsonResult = await jsonResponse.json(); assert.ok(jsonResult.images[0].image); assert.equal(jsonResult.images[0].seed, 42);
     const zipResponse = await post('/ai/generate-image', body); assert.equal(zipResponse.headers.get('content-type'), 'application/zip');
     const zip = Buffer.from(await zipResponse.arrayBuffer());
-    const parsed = spawnSync(globalThis.process.env.MOSS_TEST_PYTHON || 'python', ['-c', 'import io,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.testzip() is None; assert z.read("image_0.png").startswith(b"\\x89PNG"); print(len(z.namelist()))'], { input: zip, encoding: 'utf8', windowsHide: true });
+    const parsed = spawnSync(globalThis.process.env.KOMA_TEST_PYTHON || 'python', ['-c', 'import io,sys,zipfile; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.testzip() is None; assert z.read("image_0.png").startswith(b"\\x89PNG"); print(len(z.namelist()))'], { input: zip, encoding: 'utf8', windowsHide: true });
     assert.equal(parsed.status, 0, parsed.stderr); assert.equal(parsed.stdout.trim(), '1');
     const stream = await post('/ai/generate-image-stream', body); const text = await stream.text(); assert.match(text, /event: final/); assert.match(text, /"event_type":"final"/); assert.match(text, /"image":"/);
   });

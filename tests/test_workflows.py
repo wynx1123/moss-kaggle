@@ -225,7 +225,7 @@ def test_invalid_scalar_input_types_block_activation(value, kind):
 def test_panel_routes_allow_offline_save_but_require_session(services):
     _, panel = services
     client = TestClient(panel.app)
-    headers = {"Cookie": "moss_session=" + panel.make_session_token()}
+    headers = {"Cookie": "koma_session=" + panel.make_session_token()}
     assert client.post("/api/workflows", json={"name": "style", "workflow": GRAPH}).status_code == 401
     r = client.post("/api/workflows", json={"name": "style", "workflow": GRAPH}, headers=headers)
     assert r.status_code == 200 and not r.json()["report"]["verified"]

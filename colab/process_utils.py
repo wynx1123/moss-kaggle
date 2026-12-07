@@ -55,8 +55,8 @@ def log_redactor(env):
         elif isinstance(data, list):
             for value in data: collect(value)
     collect(env)
-    paths = [env.get(name) for name in ('GOOGLE_APPLICATION_CREDENTIALS', 'MOSS_COLAB_ACCESS_FILE',
-                                       'MOSS_COLAB_KAGGLE_CONFIG', 'MOSS_COLAB_CLI_CONFIG')]
+    paths = [env.get(name) for name in ('GOOGLE_APPLICATION_CREDENTIALS', 'KOMA_COLAB_ACCESS_FILE',
+                                       'KOMA_COLAB_KAGGLE_CONFIG', 'KOMA_COLAB_CLI_CONFIG')]
     for path in paths:
         if path:
             try: collect(json.loads(Path(path).read_text(encoding='utf-8')))

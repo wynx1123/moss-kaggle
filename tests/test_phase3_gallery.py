@@ -26,11 +26,11 @@ from test_image_cache import chunk
 from test_regressions import KEY, services
 
 
-NAME1 = 'moss_1700000100_1111aaaa.png'
-NAME2 = 'moss_1700000200_2222bbbb.png'
-NAME3 = 'moss_1700000300_3333cccc.png'
+NAME1 = 'koma_1700000100_1111aaaa.png'
+NAME2 = 'koma_1700000200_2222bbbb.png'
+NAME3 = 'koma_1700000300_3333cccc.png'
 URLS = {provider: f'https://{provider}-runtime.trycloudflare.com' for provider in ('colab', 'kaggle')}
-PREFIXES = {'colab': '/moss-colab/', 'kaggle': '/moss/'}
+PREFIXES = {'colab': '/koma-colab/', 'kaggle': '/koma/'}
 
 
 def make_png(width: int, height: int, color=(40, 120, 220)) -> bytes:
@@ -77,7 +77,7 @@ def phase3_env(services, monkeypatch, tmp_path):
     monkeypatch.setattr(panel, 'GALLERY_LIBRARY', library)
     monkeypatch.setattr(panel, 'CLOUD_GALLERY', cloud)
     monkeypatch.setattr(panel, 'COLAB_CONTROL', Mock())
-    monkeypatch.setenv('MOSS_PROVIDER_LINKS', json.dumps(PREFIXES))
+    monkeypatch.setenv('KOMA_PROVIDER_LINKS', json.dumps(PREFIXES))
 
     calls: list[httpx.Request] = []
     cloud_responses: list = []
@@ -367,7 +367,7 @@ def test_gallery_import_multipart_json_and_rejects_bad_files(phase3_env):
     assert body['ok'] is True
     assert body['count'] == 1
     item = body['item']
-    assert item['name'].startswith('moss_') and item['name'].endswith('.png')
+    assert item['name'].startswith('koma_') and item['name'].endswith('.png')
     assert item['project'] == 'Imports'
     assert item['prompt'] == 'imported png'
     assert item['tags'] == ['Local', 'PNG']

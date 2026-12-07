@@ -15,7 +15,7 @@ AUTH = {'Authorization': 'Bearer ' + KEY}
 
 
 def plugin():
-    specification = importlib.util.spec_from_file_location('moss_edge_jobs_test', ROOT / 'cloudflare/runtime-bootstrap/jobs.py')
+    specification = importlib.util.spec_from_file_location('koma_edge_jobs_test', ROOT / 'cloudflare/runtime-bootstrap/jobs.py')
     module = importlib.util.module_from_spec(specification)
     specification.loader.exec_module(module)
     return module
@@ -32,7 +32,7 @@ def attach(gateway, monkeypatch):
 def completed(client, job_id):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        response = client.get('/moss-jobs/' + job_id, headers=AUTH)
+        response = client.get('/koma-jobs/' + job_id, headers=AUTH)
         assert response.status_code == 200
         result = response.json()
         if result['phase'] in {'complete', 'error'}:
@@ -52,17 +52,17 @@ def test_gateway_jobs_are_idempotent_after_submit_response_is_discarded(services
         kwargs['progress']({'phase': 'sampling', 'current': 8, 'total': 8, 'percent': 100, 'source': 'comfy-ws'})
         return PNG
     monkeypatch.setattr(gateway, 'generate', generated)
-    monkeypatch.setenv('MOSS_EDGE_JOBS_DIR', str(tmp_path / 'jobs'))
+    monkeypatch.setenv('KOMA_EDGE_JOBS_DIR', str(tmp_path / 'jobs'))
     attach(gateway, monkeypatch)
     job_id = 'a' * 32
     payload = {'id': job_id, 'protocol': 'openai', 'body': {'prompt': 'test', 'response_format': 'url', 'seed': 0}}
     with TestClient(gateway.app) as client:
-        assert client.post('/moss-jobs', json=payload).status_code == 401
+        assert client.post('/koma-jobs', json=payload).status_code == 401
         # Discard the submit response as a disconnected edge request would.
-        client.post('/moss-jobs', json=payload, headers=AUTH)
-        duplicate = client.post('/moss-jobs', json=payload, headers=AUTH)
+        client.post('/koma-jobs', json=payload, headers=AUTH)
+        duplicate = client.post('/koma-jobs', json=payload, headers=AUTH)
         assert duplicate.status_code == 200
-        conflict = client.post('/moss-jobs', json={**payload, 'body': {'prompt': 'different'}}, headers=AUTH)
+        conflict = client.post('/koma-jobs', json={**payload, 'body': {'prompt': 'different'}}, headers=AUTH)
         assert conflict.status_code == 409
         receipt = completed(client, job_id)
         assert receipt['phase'] == 'complete'
@@ -87,14 +87,14 @@ def test_gateway_nai_jobs_return_json_and_restart_never_replays_uncertain_comput
     directory.mkdir()
     old_id = 'c' * 32
     (directory / (old_id + '.json')).write_text(json.dumps({'id': old_id, 'phase': 'running', 'request_hash': 'old'}))
-    monkeypatch.setenv('MOSS_EDGE_JOBS_DIR', str(directory))
+    monkeypatch.setenv('KOMA_EDGE_JOBS_DIR', str(directory))
     attach(gateway, monkeypatch)
     with TestClient(gateway.app) as client:
-        old = client.get('/moss-jobs/' + old_id, headers=AUTH).json()
+        old = client.get('/koma-jobs/' + old_id, headers=AUTH).json()
         assert old['phase'] == 'error'
         assert '未重复提交' in old['error']['message']
         job_id = 'b' * 32
-        response = client.post('/moss-jobs', json={'id': job_id, 'protocol': 'nai', 'body': {'input': 'test', 'parameters': {'seed': 0}}}, headers=AUTH)
+        response = client.post('/koma-jobs', json={'id': job_id, 'protocol': 'nai', 'body': {'input': 'test', 'parameters': {'seed': 0}}}, headers=AUTH)
         assert response.status_code == 200
         receipt = completed(client, job_id)
         assert receipt['phase'] == 'complete'

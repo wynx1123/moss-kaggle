@@ -13,9 +13,9 @@ class MemoryStorage {
   async transaction(fn) { const promise = this.queue.then(() => fn(this)); this.queue = promise.catch(() => {}); return promise; }
 }
 const configuration = {
-  MOSS_COLAB_OAUTH: JSON.stringify({ type: 'authorized_user', client_id: 'fake-client', client_secret: 'fake-secret', refresh_token: 'fake-refresh' }),
-  MOSS_KAGGLE_CREDENTIALS: JSON.stringify({ username: 'owner', key: 'fake-key' }),
-  MOSS_KAGGLE_KERNEL: 'owner/moss-edge', MOSS_RUNTIME_SOURCE_URL: 'https://panel.example/api/runtime-source', MOSS_RUNTIME_SOURCE_SHA256: 'a'.repeat(64),
+  KOMA_COLAB_OAUTH: JSON.stringify({ type: 'authorized_user', client_id: 'fake-client', client_secret: 'fake-secret', refresh_token: 'fake-refresh' }),
+  KOMA_KAGGLE_CREDENTIALS: JSON.stringify({ username: 'owner', key: 'fake-key' }),
+  KOMA_KAGGLE_KERNEL: 'owner/koma-edge', KOMA_RUNTIME_SOURCE_URL: 'https://panel.example/api/runtime-source', KOMA_RUNTIME_SOURCE_SHA256: 'a'.repeat(64),
 };
 function fixture(provider = 'colab', options = {}) {
   let now = 1800000000000;
@@ -35,7 +35,7 @@ function fixture(provider = 'colab', options = {}) {
 
 test('Colab UUID format matches official CLI, refresh token never enters gateway state', async () => {
   assert.equal(colabNotebookHash('bf2abe95-560c-4a7f-beaa-466b4dfdfe75'), 'bf2abe95_560c_4a7f_beaa_466b4dfdfe75........');
-  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const result = await f.controller.snapshot();
   assert.ok(result.gateway_key); assert.equal(result.start_config, undefined);
   assert.equal(JSON.stringify(result).includes('fake-refresh'), false);
@@ -48,21 +48,21 @@ test('Colab UUID format matches official CLI, refresh token never enters gateway
 
 test('concurrent on requests preserve a single durable request and frozen credentials', async () => {
   const f = fixture();
-  const [first, second] = await Promise.all([f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab'), f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab')]);
+  const [first, second] = await Promise.all([f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab'), f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab')]);
   assert.equal(first.request_id, second.request_id);
   const original = await f.controller.read();
-  f.controller.configLoader = async () => ({ MOSS_KAGGLE_KERNEL: 'different/new-kernel' });
-  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  f.controller.configLoader = async () => ({ KOMA_KAGGLE_KERNEL: 'different/new-kernel' });
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   assert.deepEqual((await f.controller.read()).start_config, original.start_config);
 });
 
 test('power policy signatures match Python canonical HMAC with sorted nested fields', async () => {
-  const payload = { challenge: 'b'.repeat(32), kernel: 'owner/moss-edge', desired: 'off', policy: { idle_minutes: 30, auto_start: true, startup_minutes: 30, max_runtime_minutes: 120 } };
-  assert.equal(await signed('test-key', 'moss-power-v1', payload), 'e0e47e33b10c5c4716421f1cc40ff61e2189828d4e16972f3602d2fd9263491a');
+  const payload = { challenge: 'b'.repeat(32), kernel: 'owner/koma-edge', desired: 'off', policy: { idle_minutes: 30, auto_start: true, startup_minutes: 30, max_runtime_minutes: 120 } };
+  assert.equal(await signed('test-key', 'koma-power-v1', payload), '5721047ff068e1d1c606f17e5b06023a42aa3c27a097f409be5e16bf2a3e4e16');
 });
 
 test('source ticket is limited to the current active request and expires', async () => {
-  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const before = await f.controller.read();
   const config = await f.controller.bootstrap({ provider: 'colab', request_id: before.request_id, ticket: before.bootstrap_ticket });
   const token = new URL(config.source_url).searchParams.get('source_token');
@@ -74,11 +74,11 @@ test('source ticket is limited to the current active request and expires', async
 });
 
 test('concurrent bootstrap claims only one ticket and failed dependency validation preserves it', async () => {
-  const f = fixture('colab', { loadCredentials: async () => ({ MOSS_MODEL_DATASET: '' }) });
+  const f = fixture('colab', { loadCredentials: async () => ({ KOMA_MODEL_DATASET: '' }) });
   const workflow = { name: 'custom', workflow_hash: 'c'.repeat(64), bundle: { workflow: {} } };
   f.controller.workflowLoader = async () => workflow;
   f.controller.workflowByName = async () => ({ ...workflow, workflow_hash: 'd'.repeat(64) });
-  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const state = await f.controller.read(), body = { provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket };
   await assert.rejects(f.controller.bootstrap(body), /启动工作流已改变/);
   assert.equal((await f.controller.read()).bootstrap_hash, state.bootstrap_hash);
@@ -90,12 +90,12 @@ test('concurrent bootstrap claims only one ticket and failed dependency validati
 });
 
 test('workflow-only Colab boot does not require Kaggle credentials or disclose OAuth to GPU', async () => {
-  const f = fixture('colab', { loadCredentials: async () => ({ MOSS_MODEL_DATASET: '', MOSS_KAGGLE_CREDENTIALS: null }) });
+  const f = fixture('colab', { loadCredentials: async () => ({ KOMA_MODEL_DATASET: '', KOMA_KAGGLE_CREDENTIALS: null }) });
   const selected = { name: 'custom', workflow_hash: 'b'.repeat(64), bundle: { workflow: { '1': { class_type: 'LoadImage', inputs: { image: 'test.png' } } }, sources: {} } };
   f.controller.workflowLoader = async () => selected;
   f.controller.workflowByName = async () => selected;
   f.controller.dependencyLoader = async () => ({ huggingface: 'fake-hf-token' });
-  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const state = await f.controller.read();
   const config = await f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket });
   assert.equal(config.setup_mode, 'workflow'); assert.equal(config.model_dataset, '');
@@ -105,7 +105,7 @@ test('workflow-only Colab boot does not require Kaggle credentials or disclose O
 
 test('workflow-only Kaggle submission attaches no default private dataset', async () => {
   let request;
-  const client = new KaggleClient({ ...configuration, MOSS_MODEL_DATASET: '' }, async (_url, init) => { request = JSON.parse(init.body); return Response.json({ ref: 'owner/moss-edge', versionNumber: 1 }); });
+  const client = new KaggleClient({ ...configuration, KOMA_MODEL_DATASET: '' }, async (_url, init) => { request = JSON.parse(init.body); return Response.json({ ref: 'owner/koma-edge', versionNumber: 1 }); });
   await client.submit({ cells: [] }, 300);
   assert.deepEqual(request.datasetDataSources, []);
 });
@@ -115,7 +115,7 @@ test('dataset bootstrap also freezes and installs the active workflow dependenci
   const f = fixture('colab', { loadWorkflow: async () => selected });
   f.controller.workflowByName = async () => selected;
   f.controller.dependencyLoader = async () => ({ github: 'fake-install-token' });
-  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const state = await f.controller.read();
   const config = await f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket });
   assert.equal(config.setup_mode, 'dataset'); assert.deepEqual(config.workflow_bundle, selected.bundle);
@@ -126,15 +126,15 @@ test('dataset bootstrap also freezes and installs the active workflow dependenci
 test('off wins while an on request is still loading configuration', async () => {
   let finishLoad;
   const f = fixture('colab', { loadCredentials: () => new Promise(resolve => { finishLoad = resolve; }) });
-  const starting = f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  const starting = f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   while (!finishLoad) await new Promise(resolve => setTimeout(resolve, 0));
-  await f.controller.power('colab', 'off', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'off', 'https://panel.example', '/koma-colab');
   finishLoad({}); await starting;
   assert.equal((await f.controller.read()).desired, 'off'); assert.equal((await f.controller.read()).phase, 'off');
 });
 
 test('public status never contains gateway or deployment credentials', async () => {
-  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  const f = fixture(); await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   const state = await f.controller.read(), serialized = JSON.stringify(publicRuntime(state));
   for (const value of [state.gateway_key, state.bootstrap_ticket, 'fake-refresh', 'fake-key']) assert.equal(serialized.includes(value), false);
 });
@@ -151,7 +151,7 @@ test('lost Colab allocation response reconciles original UUID and never issues a
     }
     throw new Error('Unexpected request');
   } });
-  await f.controller.power('colab', 'on', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
   await f.controller.advance(); await f.controller.advance();
   assert.equal(posts, 1); assert.ok((await f.controller.read()).pending_allocation);
   await f.controller.advance();
@@ -172,7 +172,7 @@ test('Colab off releases only owned endpoint and requires official absence', asy
     throw new Error('Unrelated endpoint must not be touched');
   } });
   await f.controller.initialize('colab'); await f.controller.update({ endpoint: 'owned-gpu', phase: 'ready', desired: 'on', start_config: configuration });
-  await f.controller.power('colab', 'off', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'off', 'https://panel.example', '/koma-colab');
   await f.controller.advance(); assert.equal((await f.controller.read()).phase, 'stopping');
   await f.controller.advance(); assert.equal((await f.controller.read()).phase, 'off'); assert.ok((await f.controller.read()).confirmed_at);
   assert.equal(calls.some(call => call.path.includes('unassign/unrelated-gpu')), false);
@@ -195,7 +195,7 @@ test('Kaggle uses official JSON SDK endpoints, Basic auth, private notebook and 
   const client = new KaggleClient(configuration, async (url, init) => {
     calls.push({ url, ...init });
     if (url.endsWith('GetAcceleratorQuotaStatistics')) return Response.json({ gpuQuota: { timeUsed: '300s', timeReserved: '100s', totalTimeAllowed: '7200s' } });
-    if (url.endsWith('SaveKernel')) return Response.json({ ref: 'owner/moss-edge', kernelId: 123, versionNumber: 4 });
+    if (url.endsWith('SaveKernel')) return Response.json({ ref: 'owner/koma-edge', kernelId: 123, versionNumber: 4 });
     return Response.json({ status: 'CANCEL_ACKNOWLEDGED' });
   });
   assert.equal((await client.quota()).available_seconds, 6800);
@@ -207,11 +207,11 @@ test('Kaggle uses official JSON SDK endpoints, Basic auth, private notebook and 
 });
 
 test('uncertain Kaggle submit recovers exact owned version from request marker', async () => {
-  const f = fixture('kaggle'); await f.controller.power('kaggle', 'on', 'https://panel.example', '/moss');
+  const f = fixture('kaggle'); await f.controller.power('kaggle', 'on', 'https://panel.example', '/koma');
   const state = await f.controller.read();
   f.controller.fetch = async (url) => {
     assert.ok(url.endsWith('GetKernel'));
-    return Response.json({ metadata: { currentVersionNumber: 7 }, blob: { source: '_moss_request_id=' + state.request_id } });
+    return Response.json({ metadata: { currentVersionNumber: 7 }, blob: { source: '_koma_request_id=' + state.request_id } });
   };
   await f.controller.update({ submit_uncertain: true }); await f.controller.advance();
   assert.equal((await f.controller.read()).kaggle_version, 7); assert.equal((await f.controller.read()).submit_uncertain, false);
@@ -221,13 +221,13 @@ test('generation survives lost submit response, persists result once, and never 
   let accepted = false, postCount = 0, syncs = 0, persisted = 0;
   const f = fixture('colab', { syncWorkflow: async () => { syncs++; }, persistResult: async (context, result) => {
     persisted++; assert.ok(context.job_id); assert.ok(context.created_at);
-    return { ...result, data: [{ ...result.data[0], name: 'moss_1800000000_12345678.png', url: 'https://panel.example/moss-colab/files/moss_1800000000_12345678.png', b64_json: 'large-payload', r2_key: 'image' }] };
+    return { ...result, data: [{ ...result.data[0], name: 'koma_1800000000_12345678.png', url: 'https://panel.example/koma-colab/files/koma_1800000000_12345678.png', b64_json: 'large-payload', r2_key: 'image' }] };
   }, fetch: async (url, init) => {
-    if (url.endsWith('/moss-jobs')) { postCount++; accepted = true; throw new Error('Lost HTTP response'); }
-    if (url.includes('/moss-jobs/')) return accepted ? Response.json({ phase: 'complete', result: { data: [{ url: 'https://gpu.example/files/moss_1800000000_12345678.png' }] } }) : Response.json({}, { status: 404 });
+    if (url.endsWith('/koma-jobs')) { postCount++; accepted = true; throw new Error('Lost HTTP response'); }
+    if (url.includes('/koma-jobs/')) return accepted ? Response.json({ phase: 'complete', result: { data: [{ url: 'https://gpu.example/files/koma_1800000000_12345678.png' }] } }) : Response.json({}, { status: 404 });
     throw new Error('Unexpected request');
   } });
-  await f.controller.initialize('colab'); await f.controller.update({ desired: 'on', phase: 'ready', url: 'https://gpu.example', origin: 'https://panel.example', base: '/moss-colab', control_url: 'https://panel.example/moss-colab', instance: 'fake-instance' });
+  await f.controller.initialize('colab'); await f.controller.update({ desired: 'on', phase: 'ready', url: 'https://gpu.example', origin: 'https://panel.example', base: '/koma-colab', control_url: 'https://panel.example/koma-colab', instance: 'fake-instance' });
   const id = 'b'.repeat(32), input = { id, protocol: 'openai', body: { prompt: 'test', response_format: 'b64_json' } };
   await f.controller.submitGeneration(input); await f.controller.submitGeneration(input);
   await assert.rejects(f.controller.drainJobs(await f.controller.read()), /Lost HTTP/);
@@ -242,7 +242,7 @@ test('generation survives lost submit response, persists result once, and never 
 test('missing workflow dependencies never create a GPU job receipt', async () => {
   let fetches = 0;
   const f = fixture('colab', { fetch: async () => { fetches++; throw new Error(); }, syncWorkflow: async () => { throw new Error('missing LoRA'); } });
-  await f.controller.initialize('colab'); await f.controller.update({ desired: 'on', phase: 'ready', url: 'https://gpu.example', origin: 'https://panel.example', base: '/moss-colab', control_url: 'https://panel.example/moss-colab', instance: 'test-instance' });
+  await f.controller.initialize('colab'); await f.controller.update({ desired: 'on', phase: 'ready', url: 'https://gpu.example', origin: 'https://panel.example', base: '/koma-colab', control_url: 'https://panel.example/koma-colab', instance: 'test-instance' });
   const job = await f.controller.submitGeneration({ protocol: 'openai', body: { prompt: 'test' } });
   await f.controller.drainJobs(await f.controller.read());
   assert.equal((await f.controller.getGeneration(job.id)).phase, 'error'); assert.equal(fetches, 0);
@@ -271,18 +271,18 @@ test('off while workflow sync awaits prevents any new GPU submission', async () 
   const f = fixture('colab', { syncWorkflow: () => new Promise(resolve => { finishSync = resolve; }),
     fetch: async () => { fetches++; throw new Error('Must not submit after off'); } });
   await f.controller.initialize('colab');
-  await f.controller.update({ desired: 'on', phase: 'ready', instance: 'test-instance', origin: 'https://panel.example', control_url: 'https://panel.example/moss-colab' });
+  await f.controller.update({ desired: 'on', phase: 'ready', instance: 'test-instance', origin: 'https://panel.example', control_url: 'https://panel.example/koma-colab' });
   const receipt = await f.controller.submitGeneration({ protocol: 'openai', body: { prompt: 'test' } });
   const draining = f.controller.drainJobs(await f.controller.read());
   while (!finishSync) await new Promise(resolve => setTimeout(resolve, 0));
-  await f.controller.power('colab', 'off', 'https://panel.example', '/moss-colab');
+  await f.controller.power('colab', 'off', 'https://panel.example', '/koma-colab');
   finishSync(); await draining;
   assert.equal(fetches, 0); assert.equal((await f.storage.get('job:' + receipt.id)).submitted, false);
 });
 
 test('bootstrap contains a one-use ticket and archive integrity check, never OAuth', async () => {
-  const code = bootstrapCode({ provider: 'colab', controlUrl: 'https://panel.example/moss-colab', requestId: 'r'.repeat(32), ticket: 't'.repeat(64), background: true, marker: 'ACCEPTED' });
-  assert.ok(code.includes("extractall(_moss_root,filter='data')")); assert.ok(code.includes("hashlib.sha256(_moss_archive.read_bytes())"));
+  const code = bootstrapCode({ provider: 'colab', controlUrl: 'https://panel.example/koma-colab', requestId: 'r'.repeat(32), ticket: 't'.repeat(64), background: true, marker: 'ACCEPTED' });
+  assert.ok(code.includes("extractall(_koma_root,filter='data')")); assert.ok(code.includes("hashlib.sha256(_koma_archive.read_bytes())"));
   assert.ok(code.includes("subprocess.Popen")); assert.equal(code.includes('fake-refresh'), false);
 });
 

@@ -11,8 +11,8 @@ test('Colab execution uses native workerd WebSockets and Durable Object RPC with
   // every outbound request, including WebSocket upgrades; no GPU API is visited.
   const entry = `
     import { ColabClient } from './src/standalone/runtime-providers.js';
-    import { MossRuntime } from './src/standalone/runtime.js';
-    export class SocketAudit extends MossRuntime {
+    import { KomaRuntime } from './src/standalone/runtime.js';
+    export class SocketAudit extends KomaRuntime {
       async execute(mode) {
         const client = new ColabClient({}, this.controller.ctx.storage, this.controller.fetch);
         return client.execute({ runtimeProxyInfo: { url: 'https://proxy.test/' + mode, token: 'fixture-token' } },

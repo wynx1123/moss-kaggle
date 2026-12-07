@@ -9,7 +9,7 @@ import pytest
 import workflow_install as installer
 from workflow_support import WorkflowError, normalize_workflow, inspect_workflow, workflow_hash
 from panel.workflow_library import WorkflowLibrary, LibraryError
-from moss_power import ActivityTracker
+from koma_power import ActivityTracker
 from test_workflows import GRAPH, INFO, Gateway
 from test_regressions import services, KEY
 from fastapi.testclient import TestClient
@@ -117,7 +117,7 @@ def mock_http(monkeypatch, handle):
 
 def test_download_restarts_when_range_is_ignored_and_auth_does_not_cross_hosts(tmp_path, monkeypatch):
     destination = tmp_path / "model.safetensors"
-    partial = tmp_path / "model.safetensors.moss-part"
+    partial = tmp_path / "model.safetensors.koma-part"
     partial.write_bytes(b"old data")
     calls = []
     def handle(request):

@@ -24,7 +24,7 @@ def png(width, height, pixel):
 COLAB_PNG = png(2, 3, (255, 0, 0))
 KAGGLE_PNG = png(3, 2, (0, 0, 255))
 URLS = {provider: f'https://{provider}-runtime.trycloudflare.com' for provider in ('colab', 'kaggle')}
-PREFIXES = {'colab': '/moss-colab/', 'kaggle': '/moss/'}
+PREFIXES = {'colab': '/koma-colab/', 'kaggle': '/koma/'}
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def gallery_panel(services, monkeypatch, tmp_path):
     caches = {provider: ImageCache(tmp_path/provider/'images') for provider in URLS}
     monkeypatch.setattr(panel, 'GALLERY_LIBRARY', GalleryLibrary(library_path))
     monkeypatch.setattr(panel, 'COLAB_CONTROL', Mock())
-    monkeypatch.setenv('MOSS_PROVIDER_LINKS', json.dumps(PREFIXES))
+    monkeypatch.setenv('KOMA_PROVIDER_LINKS', json.dumps(PREFIXES))
     calls = []
     real_client = httpx.Client
     def respond(request):
@@ -104,7 +104,7 @@ def test_gallery_save_uses_owned_runtime_and_png_dimensions(gallery_panel):
     assert item['size'] == '2x3' and item['seed'] == '9007199254740993'
     assert item['prompt'] == 'artist prompt, landscape' and item['basePrompt'] == 'landscape'
     assert item['artist']['prompt'] == 'artist prompt' and item['wf'] == 'six-lora'
-    assert item['url'] == '/moss-colab/files/'+NAME
+    assert item['url'] == '/koma-colab/files/'+NAME
     assert len(g.calls) == 1
     assert str(g.calls[0].url) == URLS['colab']+'/files/'+NAME
     assert g.calls[0].headers['authorization'] == 'Bearer '+KEY
@@ -131,8 +131,8 @@ def test_gallery_save_rejects_foreign_urls_providers_and_paths(gallery_panel, bo
 
 
 @pytest.mark.parametrize('url', [
-    '/moss-colab/files/'+NAME,
-    'https://public-panel.example/moss-colab/files/'+NAME,
+    '/koma-colab/files/'+NAME,
+    'https://public-panel.example/koma-colab/files/'+NAME,
     URLS['colab']+'/files/'+NAME,
 ])
 def test_gallery_accepted_result_url_only_fetches_current_provider(gallery_panel, url):
@@ -155,8 +155,8 @@ def test_shared_gallery_and_same_named_images_survive_both_provider_shutdowns(ga
         listing = g.client.get('/api/gallery').json()
         assert listing['total'] == 2
         items = {item['provider']: item for item in listing['items']}
-        assert items['colab']['url'] == '/moss-colab/files/'+NAME
-        assert items['kaggle']['url'] == '/moss/files/'+NAME
+        assert items['colab']['url'] == '/koma-colab/files/'+NAME
+        assert items['kaggle']['url'] == '/koma/files/'+NAME
         assert len({item['id'] for item in listing['items']}) == 2
         assert items[provider]['size'] == size
         assert g.client.get('/files/'+NAME).content == data
@@ -165,7 +165,7 @@ def test_shared_gallery_and_same_named_images_survive_both_provider_shutdowns(ga
 
 def test_offline_gallery_scan_recovers_historical_cache_without_erasing_metadata(gallery_panel):
     g = gallery_panel
-    historical = 'moss_1234567891_1234abcd.png'
+    historical = 'koma_1234567891_1234abcd.png'
     (g.caches['colab'].path/historical).write_bytes(COLAB_PNG)
     g.select('colab', online=False)
     listing = g.client.get('/api/gallery').json()
@@ -192,9 +192,9 @@ def test_cross_provider_gallery_urls_reject_external_provider_link(gallery_panel
     g = gallery_panel
     assert g.client.post('/api/gallery', json={'name': NAME}).status_code == 200
     g.select('kaggle', online=False)
-    monkeypatch.setenv('MOSS_PROVIDER_LINKS', json.dumps({'colab': '//untrusted.example/'}))
+    monkeypatch.setenv('KOMA_PROVIDER_LINKS', json.dumps({'colab': '//untrusted.example/'}))
     item = g.client.get('/api/gallery').json()['items'][0]
-    assert item['url'] == '/moss-colab/files/'+NAME
+    assert item['url'] == '/koma-colab/files/'+NAME
 
 
 def test_offline_gallery_delete_removes_file_and_metadata_and_is_idempotent(gallery_panel):

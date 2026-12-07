@@ -62,7 +62,7 @@ const ArtistLibraryTools = (() => {
 if (typeof module!=="undefined") module.exports=ArtistLibraryTools;
 
 if (typeof document!=="undefined") (() => {
-  const KEY="moss.artist-library.v1";
+  const KEY="koma.artist-library.v1";
   let state={entries:[],selected:null},editing=null,undo=null,revision=null,queued=null,syncing=false,serverReady=false,libraryEdited=false;
   try {
     const saved=JSON.parse(localStorage.getItem(KEY));
@@ -152,7 +152,7 @@ if (typeof document!=="undefined") (() => {
     persist({entries,selected:imported.id});changed();edit(imported.id);status(`已导入 ${incoming.length} 条，已启用「${imported.name}」。`);
     toast(`画师串已导入：${incoming.length} 条`);
   }
-  window.MossArtists={
+  window.KomaArtists={
     apply:prompt=>ArtistLibraryTools.apply(prompt,selected()),
     snapshot:()=>selected() ? {...selected()} : null,
     refresh:renderPreview,
@@ -207,8 +207,8 @@ if (typeof document!=="undefined") (() => {
     try {if(file.size>1024*1024) throw new Error("画师串文件不能超过 1 MB");importText(await file.text(),file.name);}catch(err){status("导入失败："+err.message,true);}finally{e.target.value="";}
   };
   el("artistExport").onclick=()=>{
-    const url=URL.createObjectURL(new Blob([JSON.stringify({format:"moss-artists/v1",entries:state.entries},null,2)],{type:"application/json"}));
-    const a=document.createElement("a");a.href=url;a.download="moss-artists.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status("已导出画师串库。");
+    const url=URL.createObjectURL(new Blob([JSON.stringify({format:"koma-artists/v1",entries:state.entries},null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="koma-artists.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status("已导出画师串库。");
   };
   window.addEventListener("storage",e=>{if(e.key===KEY) {try {const saved=e.newValue ? JSON.parse(e.newValue) : {entries:[],selected:null};if(!Array.isArray(saved.entries)) return;state=saved;renderControls();if(dialog.open) edit(state.selected);}catch{}}});
   renderControls();

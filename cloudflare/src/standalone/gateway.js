@@ -2,12 +2,12 @@
 import { gatewayFetch, WorkflowError } from './workflows.js';
 
 const encoder = new TextEncoder();
-const PNG_NAME = /^moss_\d{1,13}_[0-9a-f]{8}\.png$/;
+const PNG_NAME = /^koma_\d{1,13}_[0-9a-f]{8}\.png$/;
 const MAX_IMAGE = 32 * 1024 * 1024;
 const GENERATION_PATHS = new Set(['/api/generate', '/api/generate-stream', '/v1/images/generations', '/images/generations', '/v1/images/edits', '/images/edits', '/ai/generate-image', '/ai/generate-image-stream']);
 const MAX_GENERATION_BODY = 16 * 1024 * 1024;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const newName = () => `moss_${Math.floor(Date.now() / 1000)}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}.png`;
+const newName = () => `koma_${Math.floor(Date.now() / 1000)}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}.png`;
 const publicUrl = (context, name) => context.origin + context.base + '/files/' + name;
 
 function json(value, status = 200) {
@@ -67,7 +67,7 @@ export async function persistGatewayResult(context, result, body = {}) {
     } else throw new WorkflowError('GPU 返回的图片地址无效', 502);
     if (!name && (context.job_id || context.jobId)) {
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(`${context.provider}:${context.job_id ?? context.jobId}:${index}`)));
-      name = `moss_${Math.floor((context.created_at ?? 0) / 1000)}_${Array.from(digest.slice(0, 4), byte => byte.toString(16).padStart(2, '0')).join('')}.png`;
+      name = `koma_${Math.floor((context.created_at ?? 0) / 1000)}_${Array.from(digest.slice(0, 4), byte => byte.toString(16).padStart(2, '0')).join('')}.png`;
     }
     name ??= newName();
     const metadata = generationMetadata(body, { ...(result.metadata ?? {}), seed: item.seed ?? body.seeds?.[index] ?? body.seed ?? body.parameters?.seed ?? null, revised_prompt: item.revised_prompt ?? body.prompt ?? body.input ?? '' });
@@ -130,7 +130,7 @@ async function naiResult(context, result, body, acceptsJson) {
   return new Response(storedZip(images.map(item => fromBase64(item.image))), { headers: { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="images.zip"', 'cache-control': 'no-store' } });
 }
 
-function actor(context) { return context.env.MOSS_RUNTIMES.getByName(context.provider); }
+function actor(context) { return context.env.KOMA_RUNTIMES.getByName(context.provider); }
 async function waitForJob(context, id, onProgress, connected = () => true) {
   let previous = '';
   while (connected()) {
@@ -171,7 +171,7 @@ async function eventStream(context, submitted, body, nai) {
     },
     cancel() { connected = false; },
   }, { highWaterMark: 8 });
-  return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-moss-progress': '1', 'x-moss-job-id': submitted.id } });
+  return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no', 'x-koma-progress': '1', 'x-koma-job-id': submitted.id } });
 }
 
 export async function handleGeneration(context, path) {
@@ -182,7 +182,7 @@ export async function handleGeneration(context, path) {
   if (!GENERATION_PATHS.has(path)) return null;
   if (context.request.method !== 'POST') return errorResponse(path, 'Method not allowed', 405);
   try {
-    if (!context.env.MOSS_RUNTIMES) throw new WorkflowError('独立 GPU 运行时未配置', 503);
+    if (!context.env.KOMA_RUNTIMES) throw new WorkflowError('独立 GPU 运行时未配置', 503);
     const { readBytes } = await import('./storage.js');
     const ctype = (context.request.headers.get('content-type') || '').toLowerCase();
     let body;

@@ -35,8 +35,8 @@ import LightboxModal from './components/LightboxModal.jsx';
 import MaskEditorModal from './components/MaskEditorModal.jsx';
 import CloudGalleryModal from './components/CloudGalleryModal.jsx';
 
-const DRAFT_KEY = 'moss.studio.draft.v2';
-const ARTIST_SEL_KEY = 'moss.artist.selected.v2';
+const DRAFT_KEY = 'koma.studio.draft.v2';
+const ARTIST_SEL_KEY = 'koma.artist.selected.v2';
 
 const DEFAULT_FORM = {
   mode: 'txt2img',
@@ -369,7 +369,7 @@ export default function App() {
           ? '局部重绘'
           : mode === 'img2img'
             ? '图生图'
-            : (workflowState.active || 'MOSS 生图'),
+            : (workflowState.active || 'Koma 生图'),
       mode,
       prompt: finalPrompt,
       basePrompt: form.prompt.trim(),
@@ -432,7 +432,7 @@ export default function App() {
         if (!first?.url) throw new Error('生成完成但未返回图片地址');
         const filename = first.name || extractFilenameFromUrl(first.url);
         const provider = first.provider || currentProvider;
-        const imageName = filename || `moss_${Math.floor(Date.now() / 1000)}.png`;
+        const imageName = filename || `koma_${Math.floor(Date.now() / 1000)}.png`;
         const imageItem = {
           id: `${provider}:${filename || Date.now()}`,
           provider,
@@ -788,7 +788,7 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'moss-gallery-export.zip';
+      a.download = 'koma-gallery-export.zip';
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -919,8 +919,8 @@ export default function App() {
   };
 
   const openAppearance = () => {
-    if (typeof window !== 'undefined' && window.MossAppearance?.open) {
-      window.MossAppearance.open();
+    if (typeof window !== 'undefined' && window.KomaAppearance?.open) {
+      window.KomaAppearance.open();
     } else {
       const btn = document.getElementById('btnAppearance');
       if (btn) btn.click();
@@ -936,8 +936,8 @@ export default function App() {
   ];
 
   const phase = status?.phase || 'checking';
-  const phaseShort = (typeof window !== 'undefined' && window.MossRuntimeStatus?.phaseLabel)
-    ? window.MossRuntimeStatus.phaseLabel(status || {}, edgeConfig)
+  const phaseShort = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.phaseLabel)
+    ? window.KomaRuntimeStatus.phaseLabel(status || {}, edgeConfig)
     : ({ ready: '就绪', off: '已关机', booting: '开机中', deploying: '部署中', stopping: '停止中', error: '异常' }[phase] || '检查中');
 
   return (
@@ -946,8 +946,8 @@ export default function App() {
       <aside className="ms-sidebar">
         <div className="ms-brand">
           <div className="ms-brand-title">
-            <strong>MOSS Studio</strong>
-            <span>{isCloudflare ? 'Cloudflare Edge' : 'Dual-GPU Atelier'}</span>
+            <strong>Koma Studio</strong>
+            <span>{isCloudflare ? '画格工坊 · Edge' : '画格工坊 · Atelier'}</span>
           </div>
           <span className="ms-ver-pill">v2.2</span>
         </div>
@@ -1022,7 +1022,7 @@ export default function App() {
       {/* Mobile Top Bar */}
       <header className="ms-mobile-header">
         <div className="ms-row" style={{ gap: 8 }}>
-          <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>MOSS</strong>
+          <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>Koma</strong>
           <div className="ms-provider-switch" style={{ padding: 2 }}>
             {['kaggle', 'colab'].map((key) => {
               const href = providerLinks[key];

@@ -11,7 +11,7 @@ import pytest
 from panel.image_cache import ImageCache, ImageFetchError, MAX_IMAGE_BYTES
 
 
-NAME = 'moss_1234567890_a1b2c3d4.png'
+NAME = 'koma_1234567890_a1b2c3d4.png'
 URL = 'https://gpu-test.trycloudflare.com'
 KEY = 'private-gateway-test-key'
 
@@ -114,7 +114,7 @@ def test_invalid_images_are_not_cached_or_retried(tmp_path, monkeypatch, data, c
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize('name', ['../' + NAME, 'sub/' + NAME, '..\\' + NAME, NAME + '?x=1', 'moss_123_DEADBEEF.png', 'anything.png'])
+@pytest.mark.parametrize('name', ['../' + NAME, 'sub/' + NAME, '..\\' + NAME, NAME + '?x=1', 'koma_123_DEADBEEF.png', 'anything.png'])
 def test_invalid_filenames_never_touch_the_network(tmp_path, monkeypatch, name):
     monkeypatch.setattr(httpx, 'Client', lambda **kwargs: pytest.fail('Invalid path contacted upstream'))
     with pytest.raises(ImageFetchError) as failure:

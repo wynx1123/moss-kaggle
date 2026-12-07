@@ -120,18 +120,18 @@ def test_managed_generation_rejects_during_stop_with_colab_message(services, mon
 def test_managed_colab_login_cookie_is_shared_with_kaggle_and_logout(services, monkeypatch):
     _, panel = services
     setup_managed(panel, monkeypatch)
-    monkeypatch.setattr(panel, 'BASE_PATH', '/moss-colab')
+    monkeypatch.setattr(panel, 'BASE_PATH', '/koma-colab')
     client = TestClient(panel.app, base_url='https://server.example')
     response = client.post('/login', data={'password':'regression-password'}, follow_redirects=False)
     cookie = response.headers['set-cookie'].lower()
     assert 'samesite=lax' in cookie and 'path=/' in cookie
     assert 'partitioned' not in cookie
-    assert response.headers['location'] == '/moss-colab/'
+    assert response.headers['location'] == '/koma-colab/'
     assert client.get('/api/status').status_code == 200
     # The two server processes share the secret and host; changing the provider
     # here represents nginx dispatching the same cookie to the other process.
     monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
-    monkeypatch.setattr(panel, 'BASE_PATH', '/moss')
+    monkeypatch.setattr(panel, 'BASE_PATH', '/koma')
     assert client.get('/api/status').status_code == 200
     logout = client.post('/logout', follow_redirects=False)
     assert 'partitioned' not in logout.headers['set-cookie'].lower()
@@ -147,7 +147,7 @@ def test_managed_proxy_preserves_cloudflare_host_and_public_image_prefix(service
     _, panel = services
     setup_managed(panel, monkeypatch)
     monkeypatch.setitem(panel.STATE, 'url', 'https://owned-runtime.trycloudflare.com')
-    monkeypatch.setattr(panel, 'BASE_PATH', '/moss-colab')
+    monkeypatch.setattr(panel, 'BASE_PATH', '/koma-colab')
     monkeypatch.setattr(panel.WORKFLOW_LIBRARY, 'sync', lambda *_: None)
     real_client = httpx.AsyncClient
     captured = []
@@ -163,7 +163,7 @@ def test_managed_proxy_preserves_cloudflare_host_and_public_image_prefix(service
     assert response.status_code == 200
     upstream = captured[-1]
     assert upstream.headers['host'] == 'owned-runtime.trycloudflare.com'
-    assert upstream.headers['x-moss-public-base'] == 'https://public-panel.example/moss-colab'
+    assert upstream.headers['x-koma-public-base'] == 'https://public-panel.example/koma-colab'
     assert upstream.headers['x-forwarded-proto'] == 'https'
     if method == 'POST':
         # Managed panels return a small URL result even when the legacy caller
@@ -176,7 +176,7 @@ def test_managed_generated_image_url_routes_through_server_prefix(services, monk
     from support.mock_comfy import PNG
     setup_managed(panel, monkeypatch)
     monkeypatch.setitem(panel.STATE, 'url', 'https://owned-runtime.trycloudflare.com')
-    monkeypatch.setattr(panel, 'BASE_PATH', '/moss-colab')
+    monkeypatch.setattr(panel, 'BASE_PATH', '/koma-colab')
     monkeypatch.setattr(panel.WORKFLOW_LIBRARY, 'sync', lambda *_: None)
     async def generate(*args):
         return PNG
@@ -189,5 +189,5 @@ def test_managed_generated_image_url_routes_through_server_prefix(services, monk
     response = client.post('/api/generate', json={'prompt':'test', 'response_format':'b64_json'})
     assert response.status_code == 200
     result = response.json()['data'][0]
-    assert result['url'].startswith('https://public-panel.example/moss-colab/files/moss_')
+    assert result['url'].startswith('https://public-panel.example/koma-colab/files/koma_')
     assert 'b64_json' not in result

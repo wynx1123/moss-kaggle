@@ -15,7 +15,7 @@ import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-WORK = Path('/content/moss-runtime')
+WORK = Path('/content/koma-runtime')
 WORK.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
 
@@ -51,7 +51,7 @@ def weights():
     if marker.exists():
         report(models='ready', cached=True)
         return
-    dataset = os.environ.get('MOSS_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
+    dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
     if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', dataset):
         raise RuntimeError('Invalid model dataset name')
     url = 'https://www.kaggle.com/api/v1/datasets/download/' + dataset

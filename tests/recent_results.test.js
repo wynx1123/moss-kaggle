@@ -13,7 +13,7 @@ const item = (job, name, extra = {}) => ({
   provider: 'kaggle',
   name,
   id: 'kaggle:' + name,
-  url: '/moss/files/' + name,
+  url: '/koma/files/' + name,
   prompt: 'p',
   seed: '1',
   t: 1000,
@@ -22,13 +22,13 @@ const item = (job, name, extra = {}) => ({
 
 test('recent results are added to history once, deduplicated by file name', async () => {
   const { createRecentResultsController, mergeRecentItemsIntoHistory } = await import(modUrl);
-  const a = 'moss_1700000000_aaaaaaaa.png';
-  const b = 'moss_1700000001_bbbbbbbb.png';
+  const a = 'koma_1700000000_aaaaaaaa.png';
+  const b = 'koma_1700000001_bbbbbbbb.png';
   const responses = [
     { ok: true, available: true, items: [item('j2', b, { t: 2000 }), item('j1', a)] },
     { ok: true, available: true, items: [item('j2', b), item('j1', a)] },
   ];
-  let history = [{ url: 'https://panel.example/moss/files/' + a, prompt: 'p', t: 1000 }];
+  let history = [{ url: 'https://panel.example/koma/files/' + a, prompt: 'p', t: 1000 }];
   const ctrl = createRecentResultsController({
     fetchRecent: async () => responses.shift() || { ok: true, available: true, items: [] },
     onSyncItems: (items, skipJob) => {
@@ -40,13 +40,13 @@ test('recent results are added to history once, deduplicated by file name', asyn
   await ctrl.sync();
   assert.deepEqual(
     history.map((h) => h.url),
-    ['/moss/files/' + b, 'https://panel.example/moss/files/' + a],
+    ['/koma/files/' + b, 'https://panel.example/koma/files/' + a],
   );
 });
 
 test('waiting for a disconnected job returns its result; mergeSingleResultIntoHistory merges instead of duplicating', async () => {
   const { createRecentResultsController, mergeSingleResultIntoHistory } = await import(modUrl);
-  const name = 'moss_1700000002_cccccccc.png';
+  const name = 'koma_1700000002_cccccccc.png';
   const responses = [
     { ok: true, available: true, items: [] },
     { ok: true, available: true, items: [item('job', name)] },
@@ -90,7 +90,7 @@ test('waiting stops when the panel has no recent-results endpoint (e.g. Cloudfla
 
 test('network outages while waiting do not give up early', async () => {
   const { createRecentResultsController } = await import(modUrl);
-  const name = 'moss_1700000003_dddddddd.png';
+  const name = 'koma_1700000003_dddddddd.png';
   let n = 0;
   const ctrl = createRecentResultsController({
     fetchRecent: async () => {

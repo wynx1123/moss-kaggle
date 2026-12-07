@@ -53,7 +53,7 @@ for (const [name, bytes] of sources) {
     if (name === 'index.html') {
       const startup='/* ---------------- 启动 ---------------- */';
       if (!html.includes(startup)) throw new Error('Missing studio startup marker for edge route installation');
-      html=html.replace(startup, `window.MossEdgeRoutes.install();\n${startup}`);
+      html=html.replace(startup, `window.KomaEdgeRoutes.install();\n${startup}`);
     }
     content = Buffer.from(html, 'utf8');
   }

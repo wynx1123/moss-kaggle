@@ -55,7 +55,7 @@ def test_cleanup_never_interrupts_an_unrelated_running_prompt(services, monkeypa
 
 def test_failed_cleanup_stops_admission_and_requests_notebook_exit(services, monkeypatch, tmp_path):
     gateway, _=services
-    marker=tmp_path/'STOP';monkeypatch.setenv('MOSS_STOP_FILE',str(marker))
+    marker=tmp_path/'STOP';monkeypatch.setenv('KOMA_STOP_FILE',str(marker))
     def handle(request):
         raise httpx.ConnectError('engine disconnected',request=request)
     real_client=httpx.AsyncClient

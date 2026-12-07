@@ -5,7 +5,7 @@
     if ($('.login-page')) {
       const label = document.createElement('p');
       label.className = 'edge-login-label';
-      label.textContent = 'MOSS Studio · Cloudflare';
+      label.textContent = 'Koma Studio · Cloudflare';
       $('.login-page .wrap')?.append(label);
       return;
     }

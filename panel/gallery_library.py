@@ -12,7 +12,7 @@ import time
 import urllib.parse
 
 
-IMAGE_NAME = re.compile(r"moss_([0-9]+)_[0-9a-f]{8}\.png", re.ASCII)
+IMAGE_NAME = re.compile(r"koma_([0-9]+)_[0-9a-f]{8}\.png", re.ASCII)
 MAX_TIMESTAMP = 32503680000000  # Unix milliseconds, year 3000.
 MAX_SEED = 2**64 - 1
 TEXT_LIMITS = {"prompt": 20000, "basePrompt": 20000, "neg": 20000, "wf": 160}

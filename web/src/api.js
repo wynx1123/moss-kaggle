@@ -1,20 +1,20 @@
 /**
  * Unified API Client for both Python Server (FastAPI) and Standalone Cloudflare Workers.
- * Uses relative paths resolved against <base href="__BASE__/"> and reads #moss-edge-config.
+ * Uses relative paths resolved against <base href="__BASE__/"> and reads #koma-edge-config.
  */
 
 export function readEdgeConfig() {
   if (typeof document === 'undefined') return {};
   try {
-    return JSON.parse(document.getElementById('moss-edge-config')?.textContent || '{}');
+    return JSON.parse(document.getElementById('koma-edge-config')?.textContent || '{}');
   } catch {
     return {};
   }
 }
 
 export function extractErrorMessage(value, fallback = '请求失败') {
-  if (typeof window !== 'undefined' && window.MossRuntimeStatus?.errorMessage) {
-    const msg = window.MossRuntimeStatus.errorMessage(value);
+  if (typeof window !== 'undefined' && window.KomaRuntimeStatus?.errorMessage) {
+    const msg = window.KomaRuntimeStatus.errorMessage(value);
     if (msg) return msg;
   }
   if (!value) return fallback;
@@ -122,15 +122,15 @@ export function extractFilenameFromUrl(url) {
     const parsed = new URL(url, typeof document !== 'undefined' ? document.baseURI : 'http://localhost/');
     const seg = parsed.pathname.split('/').filter(Boolean).pop() || '';
     const decoded = decodeURIComponent(seg);
-    return /^moss_\d+_[0-9a-f]{8}\.png$/i.test(decoded) ? decoded : null;
+    return /^koma_\d+_[0-9a-f]{8}\.png$/i.test(decoded) ? decoded : null;
   } catch {
     return null;
   }
 }
 
 export async function generateWithProgress(payload, { signal, onProgress, onHeartbeat } = {}) {
-  if (typeof window !== 'undefined' && window.MossProgress?.generate) {
-    const res = await window.MossProgress.generate(payload, { signal, onProgress, onHeartbeat });
+  if (typeof window !== 'undefined' && window.KomaProgress?.generate) {
+    const res = await window.KomaProgress.generate(payload, { signal, onProgress, onHeartbeat });
     return res.j;
   }
   const data = await apiRequest('api/generate', {

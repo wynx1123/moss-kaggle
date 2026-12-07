@@ -76,34 +76,34 @@ function parseStoredZip(buffer) {
 }
 
 async function createWorker(t, outboundHandler) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'moss-p3-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'koma-p3-'));
   const script = await getBundledRouter();
   const mf = new Miniflare(convertV4MiniflareOptions({
-    name: 'moss-phase3-test',
+    name: 'koma-phase3-test',
     modules: true,
     script,
     compatibilityDate: '2026-11-17',
-    d1Databases: ['MOSS_DB'],
-    r2Buckets: ['MOSS_IMAGES'],
-    kvNamespaces: ['MOSS_CONFIG'],
+    d1Databases: ['KOMA_DB'],
+    r2Buckets: ['KOMA_IMAGES'],
+    kvNamespaces: ['KOMA_CONFIG'],
     resourcePersistencePath: path.join(dir, 'state'),
     bindings: {
-      MOSS_PANEL_PASSWORD: password,
-      MOSS_SECRET: 'phase3-fixture-secret',
-      MOSS_API_KEY: apiKey,
-      MOSS_PUBLIC_BASE_PATH: '/moss',
-      MOSS_COLAB_PUBLIC_BASE_PATH: '/moss-colab',
+      KOMA_PANEL_PASSWORD: password,
+      KOMA_SECRET: 'phase3-fixture-secret',
+      KOMA_API_KEY: apiKey,
+      KOMA_PUBLIC_BASE_PATH: '/koma',
+      KOMA_COLAB_PUBLIC_BASE_PATH: '/koma-colab',
     },
     outboundService: outboundHandler || (() => new Response('unexpected outbound request', { status: 503 })),
   }));
   t.after(async () => {
     await mf.dispose();
     assert.equal(path.dirname(path.resolve(dir)), path.resolve(tmpdir()));
-    assert.match(path.basename(dir), /^moss-p3-/);
+    assert.match(path.basename(dir), /^koma-p3-/);
     await rm(dir, { recursive: true, force: true });
   });
 
-  const loginRes = await mf.dispatchFetch(origin + '/moss/login', {
+  const loginRes = await mf.dispatchFetch(origin + '/koma/login', {
     method: 'POST',
     headers: { origin, 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ password }),
@@ -149,18 +149,18 @@ test('schema parity and Phase 3 routes enforce session-only auth and same-origin
 
   // Bearer must be rejected (401) on all Phase 3 gallery & cloud-gallery endpoints
   for (const [method, endpoint] of [
-    ['GET', '/moss/api/gallery'],
-    ['GET', '/moss/api/gallery/projects'],
-    ['POST', '/moss/api/gallery/projects'],
-    ['POST', '/moss/api/gallery/batch'],
-    ['POST', '/moss/api/gallery/import'],
-    ['GET', '/moss/api/gallery/kaggle/moss_1700000000_aabbccdd.png/thumbnail'],
-    ['GET', '/moss/api/gallery/kaggle/moss_1700000000_aabbccdd.png/preview'],
-    ['GET', '/moss/api/cloud-gallery/config'],
-    ['PUT', '/moss/api/cloud-gallery/config'],
-    ['POST', '/moss/api/cloud-gallery/test'],
-    ['POST', '/moss/api/cloud-gallery/push'],
-    ['POST', '/moss/api/cloud-gallery/delete-remote'],
+    ['GET', '/koma/api/gallery'],
+    ['GET', '/koma/api/gallery/projects'],
+    ['POST', '/koma/api/gallery/projects'],
+    ['POST', '/koma/api/gallery/batch'],
+    ['POST', '/koma/api/gallery/import'],
+    ['GET', '/koma/api/gallery/kaggle/koma_1700000000_aabbccdd.png/thumbnail'],
+    ['GET', '/koma/api/gallery/kaggle/koma_1700000000_aabbccdd.png/preview'],
+    ['GET', '/koma/api/cloud-gallery/config'],
+    ['PUT', '/koma/api/cloud-gallery/config'],
+    ['POST', '/koma/api/cloud-gallery/test'],
+    ['POST', '/koma/api/cloud-gallery/push'],
+    ['POST', '/koma/api/cloud-gallery/delete-remote'],
   ]) {
     const res = await req(endpoint, { method, auth: 'bearer', body: method === 'GET' ? undefined : {} });
     assert.equal(res.status, 401, `Bearer should be rejected on ${method} ${endpoint}`);
@@ -168,15 +168,15 @@ test('schema parity and Phase 3 routes enforce session-only auth and same-origin
 
   // Cross-origin mutating requests must be rejected (403)
   for (const [method, endpoint] of [
-    ['POST', '/moss/api/gallery/projects'],
-    ['PATCH', '/moss/api/gallery/projects/Demo'],
-    ['DELETE', '/moss/api/gallery/projects/Demo'],
-    ['POST', '/moss/api/gallery/batch'],
-    ['POST', '/moss/api/gallery/import'],
-    ['PUT', '/moss/api/cloud-gallery/config'],
-    ['POST', '/moss/api/cloud-gallery/test'],
-    ['POST', '/moss/api/cloud-gallery/push'],
-    ['POST', '/moss/api/cloud-gallery/delete-remote'],
+    ['POST', '/koma/api/gallery/projects'],
+    ['PATCH', '/koma/api/gallery/projects/Demo'],
+    ['DELETE', '/koma/api/gallery/projects/Demo'],
+    ['POST', '/koma/api/gallery/batch'],
+    ['POST', '/koma/api/gallery/import'],
+    ['PUT', '/koma/api/cloud-gallery/config'],
+    ['POST', '/koma/api/cloud-gallery/test'],
+    ['POST', '/koma/api/cloud-gallery/push'],
+    ['POST', '/koma/api/cloud-gallery/delete-remote'],
   ]) {
     const res = await req(endpoint, { method, body: {}, headers: { origin: 'https://evil.test' } });
     assert.equal(res.status, 403, `Cross-origin should be rejected on ${method} ${endpoint}`);
@@ -192,18 +192,18 @@ test('direct PNG import validates payloads strictly and accepts multipart + JSON
   form.append('project', 'Portraits');
   form.append('prompt', 'neon cyberpunk girl');
   form.append('tags', JSON.stringify(['cyberpunk', 'portrait', 'cyberpunk']));
-  const mpRes = await req('/moss/api/gallery/import', { method: 'POST', body: form });
+  const mpRes = await req('/koma/api/gallery/import', { method: 'POST', body: form });
   assert.equal(mpRes.status, 200, await mpRes.clone().text());
   const mpJson = await mpRes.json();
   assert.equal(mpJson.ok, true);
   assert.equal(mpJson.count, 1);
-  assert.match(mpJson.item.name, /^moss_\d+_[0-9a-f]{8}\.png$/);
+  assert.match(mpJson.item.name, /^koma_\d+_[0-9a-f]{8}\.png$/);
   assert.equal(mpJson.item.project, 'Portraits');
   assert.equal(mpJson.item.prompt, 'neon cyberpunk girl');
   assert.deepEqual(mpJson.item.tags, ['cyberpunk', 'portrait']);
 
   // JSON valid PNG data URL import on colab provider
-  const jsonRes = await req('/moss-colab/api/gallery/import', {
+  const jsonRes = await req('/koma-colab/api/gallery/import', {
     method: 'POST',
     body: {
       image: `data:image/png;base64,${PNG_B64}`,
@@ -223,17 +223,17 @@ test('direct PNG import validates payloads strictly and accepts multipart + JSON
   // Reject HTML disguised as PNG in multipart
   const htmlForm = new FormData();
   htmlForm.append('file', new Blob(['<!DOCTYPE html><script>alert(1)</script>'], { type: 'image/png' }), 'evil.png');
-  const htmlRes = await req('/moss/api/gallery/import', { method: 'POST', body: htmlForm });
+  const htmlRes = await req('/koma/api/gallery/import', { method: 'POST', body: htmlForm });
   assert.ok([400, 415].includes(htmlRes.status), `Expected 400/415 for HTML, got ${htmlRes.status}`);
 
   // Reject SVG disguised as PNG in multipart
   const svgForm = new FormData();
   svgForm.append('file', new Blob(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'], { type: 'image/svg+xml' }), 'evil.svg');
-  const svgRes = await req('/moss/api/gallery/import', { method: 'POST', body: svgForm });
+  const svgRes = await req('/koma/api/gallery/import', { method: 'POST', body: svgForm });
   assert.ok([400, 415].includes(svgRes.status), `Expected 400/415 for SVG, got ${svgRes.status}`);
 
   // Reject non-PNG data URL in JSON
-  const badDataUrl = await req('/moss/api/gallery/import', {
+  const badDataUrl = await req('/koma/api/gallery/import', {
     method: 'POST',
     body: { image: 'data:image/svg+xml;base64,' + Buffer.from('<svg></svg>').toString('base64') },
   });
@@ -242,14 +242,14 @@ test('direct PNG import validates payloads strictly and accepts multipart + JSON
   // Reject corrupted PNG bytes (magic bytes only, bad chunks)
   const corrupt = new Uint8Array(40);
   corrupt.set([137, 80, 78, 71, 13, 10, 26, 10], 0);
-  const corruptRes = await req('/moss/api/gallery/import', {
+  const corruptRes = await req('/koma/api/gallery/import', {
     method: 'POST',
     body: { image: Buffer.from(corrupt).toString('base64') },
   });
   assert.equal(corruptRes.status, 415);
 
   // Reject invalid project name in import
-  const badProjRes = await req('/moss/api/gallery/import', {
+  const badProjRes = await req('/koma/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, project: '../escape' },
   });
@@ -261,12 +261,12 @@ test('project CRUD creates, renames atomically, deletes without losing images, a
 
   // Reject invalid project names
   for (const invalid of ['', '   ', '.', '..', '__none__', 'a/b', 'a\\b', 'bad\x07name', 'x'.repeat(81)]) {
-    const res = await req('/moss/api/gallery/projects', { method: 'POST', body: { name: invalid } });
+    const res = await req('/koma/api/gallery/projects', { method: 'POST', body: { name: invalid } });
     assert.equal(res.status, 400, `Expected 400 for invalid project name ${JSON.stringify(invalid)}`);
   }
 
   // Create empty project
-  const created = await req('/moss/api/gallery/projects', { method: 'POST', body: { name: 'EmptyFolder' } });
+  const created = await req('/koma/api/gallery/projects', { method: 'POST', body: { name: 'EmptyFolder' } });
   assert.equal(created.status, 200);
   const createdData = await created.json();
   assert.equal(createdData.ok, true);
@@ -275,17 +275,17 @@ test('project CRUD creates, renames atomically, deletes without losing images, a
   assert.ok(createdData.project.created_at > 0);
 
   // Import two images into Alpha
-  const imp1 = await (await req('/moss/api/gallery/import', { method: 'POST', body: { image: PNG_B64, project: 'Alpha', prompt: 'one' } })).json();
-  const imp2 = await (await req('/moss-colab/api/gallery/import', { method: 'POST', body: { image: PNG_B64, project: 'Alpha', prompt: 'two' } })).json();
+  const imp1 = await (await req('/koma/api/gallery/import', { method: 'POST', body: { image: PNG_B64, project: 'Alpha', prompt: 'one' } })).json();
+  const imp2 = await (await req('/koma-colab/api/gallery/import', { method: 'POST', body: { image: PNG_B64, project: 'Alpha', prompt: 'two' } })).json();
 
-  const list1 = await (await req('/moss/api/gallery/projects')).json();
+  const list1 = await (await req('/koma/api/gallery/projects')).json();
   const alpha = list1.projects.find(p => p.name === 'Alpha');
   const empty = list1.projects.find(p => p.name === 'EmptyFolder');
   assert.equal(alpha.count, 2);
   assert.equal(empty.count, 0);
 
   // Rename Alpha -> Beta atomically updates both gallery_projects and gallery_images
-  const renameRes = await req('/moss/api/gallery/projects/Alpha', {
+  const renameRes = await req('/koma/api/gallery/projects/Alpha', {
     method: 'PATCH',
     body: { new_name: 'Beta' },
   });
@@ -296,27 +296,27 @@ test('project CRUD creates, renames atomically, deletes without losing images, a
   assert.equal(renameJson.project.count, 2);
 
   // Verify old project has 0 items, new project has both items
-  const betaGallery = await (await req('/moss/api/gallery?project=Beta')).json();
+  const betaGallery = await (await req('/koma/api/gallery?project=Beta')).json();
   assert.equal(betaGallery.total, 2);
   assert.deepEqual(betaGallery.items.map(i => i.name).sort(), [imp1.item.name, imp2.item.name].sort());
   assert.ok(betaGallery.projects.some(p => p.name === 'Beta' && p.count === 2));
   assert.ok(!betaGallery.projects.some(p => p.name === 'Alpha'));
 
   // Rename collision returns 409; missing project returns 404
-  const conflict = await req('/moss/api/gallery/projects/Beta', { method: 'PATCH', body: { new_name: 'EmptyFolder' } });
+  const conflict = await req('/koma/api/gallery/projects/Beta', { method: 'PATCH', body: { new_name: 'EmptyFolder' } });
   assert.equal(conflict.status, 409);
-  const missing = await req('/moss/api/gallery/projects/DoesNotExist', { method: 'PATCH', body: { new_name: 'Gamma' } });
+  const missing = await req('/koma/api/gallery/projects/DoesNotExist', { method: 'PATCH', body: { new_name: 'Gamma' } });
   assert.equal(missing.status, 404);
 
   // Delete project Beta -> unassigns images to project "" (does not delete images!)
-  const delRes = await req('/moss/api/gallery/projects/Beta', { method: 'DELETE' });
+  const delRes = await req('/koma/api/gallery/projects/Beta', { method: 'DELETE' });
   assert.equal(delRes.status, 200);
   const delJson = await delRes.json();
   assert.equal(delJson.ok, true);
   assert.equal(delJson.deleted, true);
   assert.equal(delJson.updated, 2);
 
-  const noneGallery = await (await req('/moss/api/gallery?project=__none__')).json();
+  const noneGallery = await (await req('/koma/api/gallery?project=__none__')).json();
   assert.equal(noneGallery.total, 2);
   assert.ok(noneGallery.items.every(i => i.project === ''));
   assert.ok(!noneGallery.projects.some(p => p.name === 'Beta'));
@@ -325,7 +325,7 @@ test('project CRUD creates, renames atomically, deletes without losing images, a
 test('filtered GET /api/gallery supports project, __none__, tag, provider, favorite, cloud, and q search', async t => {
   const { req } = await createWorker(t);
 
-  const a = (await (await req('/moss/api/gallery/import', {
+  const a = (await (await req('/koma/api/gallery/import', {
     method: 'POST',
     body: {
       image: PNG_B64,
@@ -339,7 +339,7 @@ test('filtered GET /api/gallery supports project, __none__, tag, provider, favor
     },
   })).json()).item;
 
-  const b = (await (await req('/moss-colab/api/gallery/import', {
+  const b = (await (await req('/koma-colab/api/gallery/import', {
     method: 'POST',
     body: {
       image: PNG_B64,
@@ -352,41 +352,41 @@ test('filtered GET /api/gallery supports project, __none__, tag, provider, favor
   })).json()).item;
 
   // Persist cloud_url on item b via POST /api/gallery
-  const cloudPatch = await req('/moss-colab/api/gallery', {
+  const cloudPatch = await req('/koma-colab/api/gallery', {
     method: 'POST',
     body: { name: b.name, cloud_url: 'https://cdn.example.test/file/b.png', cloud_provider: 'jsimages', cloud_synced_at: Date.now() },
   });
   assert.equal(cloudPatch.status, 200);
 
   // Full listing includes provider + projects
-  const all = await (await req('/moss/api/gallery')).json();
+  const all = await (await req('/koma/api/gallery')).json();
   assert.equal(all.total, 2);
   assert.equal(all.provider, 'kaggle');
   assert.ok(all.projects.some(p => p.name === 'SciFi' && p.count === 1));
 
   // Filter: project=SciFi vs project=__none__
-  assert.equal((await (await req('/moss/api/gallery?project=SciFi')).json()).total, 1);
-  const unassigned = await (await req('/moss/api/gallery?project=__none__')).json();
+  assert.equal((await (await req('/koma/api/gallery?project=SciFi')).json()).total, 1);
+  const unassigned = await (await req('/koma/api/gallery?project=__none__')).json();
   assert.equal(unassigned.total, 1);
   assert.equal(unassigned.items[0].name, b.name);
 
   // Filter: tag (case-insensitive parity with Python)
-  const tagRes = await (await req('/moss/api/gallery?tag=DRAGON')).json();
+  const tagRes = await (await req('/koma/api/gallery?tag=DRAGON')).json();
   assert.equal(tagRes.total, 1);
   assert.equal(tagRes.items[0].name, a.name);
 
   // Filter: provider
-  const colabOnly = await (await req('/moss/api/gallery?provider=colab')).json();
+  const colabOnly = await (await req('/koma/api/gallery?provider=colab')).json();
   assert.equal(colabOnly.total, 1);
   assert.equal(colabOnly.items[0].name, b.name);
 
   // Filter: favorite=1
-  const favOnly = await (await req('/moss/api/gallery?favorite=1')).json();
+  const favOnly = await (await req('/koma/api/gallery?favorite=1')).json();
   assert.equal(favOnly.total, 1);
   assert.equal(favOnly.items[0].name, a.name);
 
   // Filter: cloud=1
-  const cloudOnly = await (await req('/moss/api/gallery?cloud=1')).json();
+  const cloudOnly = await (await req('/koma/api/gallery?cloud=1')).json();
   assert.equal(cloudOnly.total, 1);
   assert.equal(cloudOnly.items[0].name, b.name);
 
@@ -401,7 +401,7 @@ test('filtered GET /api/gallery supports project, __none__, tag, provider, favor
     ['FOREST', b.name],
     ['11223344', b.name],
   ]) {
-    const res = await (await req('/moss/api/gallery?q=' + encodeURIComponent(q))).json();
+    const res = await (await req('/koma/api/gallery?q=' + encodeURIComponent(q))).json();
     assert.equal(res.total, 1, `q=${q} should match 1 item`);
     assert.equal(res.items[0].name, expectedName, `q=${q} matched wrong item`);
   }
@@ -410,14 +410,14 @@ test('filtered GET /api/gallery supports project, __none__, tag, provider, favor
 test('thumbnail/preview endpoints serve immutable cache headers and /files supports HTTP 206 byte ranges', async t => {
   const { req } = await createWorker(t);
 
-  const imported = (await (await req('/moss-colab/api/gallery/import', {
+  const imported = (await (await req('/koma-colab/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, prompt: 'range & cache test' },
   })).json()).item;
 
-  // Thumbnail and preview work cross-provider from /moss/ base path
+  // Thumbnail and preview work cross-provider from /koma/ base path
   for (const variant of ['thumbnail', 'preview']) {
-    const res = await req(`/moss/api/gallery/colab/${imported.name}/${variant}`);
+    const res = await req(`/koma/api/gallery/colab/${imported.name}/${variant}`);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'image/png');
     assert.equal(res.headers.get('cache-control'), 'private, max-age=31536000, immutable');
@@ -427,20 +427,20 @@ test('thumbnail/preview endpoints serve immutable cache headers and /files suppo
     assert.deepEqual(new Uint8Array(await res.arrayBuffer()), PNG_BYTES);
 
     // Conditional 304 Not Modified
-    const notMod = await req(`/moss/api/gallery/colab/${imported.name}/${variant}`, {
+    const notMod = await req(`/koma/api/gallery/colab/${imported.name}/${variant}`, {
       headers: { 'if-none-match': etag },
     });
     assert.equal(notMod.status, 304);
   }
 
   // /files/{name} returns Accept-Ranges: bytes and handles 206 Partial Content
-  const full = await req(`/moss-colab/files/${imported.name}`);
+  const full = await req(`/koma-colab/files/${imported.name}`);
   assert.equal(full.status, 200);
   assert.equal(full.headers.get('accept-ranges'), 'bytes');
   assert.equal(Number(full.headers.get('content-length')), PNG_BYTES.byteLength);
   assert.deepEqual(new Uint8Array(await full.arrayBuffer()), PNG_BYTES);
 
-  const partial = await req(`/moss-colab/files/${imported.name}`, {
+  const partial = await req(`/koma-colab/files/${imported.name}`, {
     headers: { range: 'bytes=0-7' },
   });
   assert.equal(partial.status, 206);
@@ -449,33 +449,33 @@ test('thumbnail/preview endpoints serve immutable cache headers and /files suppo
   assert.equal(partial.headers.get('content-length'), '8');
   assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), PNG_BYTES.subarray(0, 8));
 
-  const suffix = await req(`/moss-colab/files/${imported.name}`, {
+  const suffix = await req(`/koma-colab/files/${imported.name}`, {
     headers: { range: 'bytes=-8' },
   });
   assert.equal(suffix.status, 206);
   assert.equal(suffix.headers.get('content-range'), `bytes ${PNG_BYTES.byteLength - 8}-${PNG_BYTES.byteLength - 1}/${PNG_BYTES.byteLength}`);
   assert.deepEqual(new Uint8Array(await suffix.arrayBuffer()), PNG_BYTES.subarray(PNG_BYTES.byteLength - 8));
 
-  const invalidRange = await req(`/moss-colab/files/${imported.name}`, {
+  const invalidRange = await req(`/koma-colab/files/${imported.name}`, {
     headers: { range: 'bytes=999999-' },
   });
   assert.equal(invalidRange.status, 416);
   assert.equal(invalidRange.headers.get('content-range'), `bytes */${PNG_BYTES.byteLength}`);
 
   // Deleting image makes thumbnail/preview return 404 immediately
-  assert.equal((await req(`/moss-colab/api/gallery/colab/${imported.name}`, { method: 'DELETE' })).status, 200);
-  assert.equal((await req(`/moss/api/gallery/colab/${imported.name}/thumbnail`)).status, 404);
-  assert.equal((await req(`/moss/api/gallery/colab/${imported.name}/preview`)).status, 404);
+  assert.equal((await req(`/koma-colab/api/gallery/colab/${imported.name}`, { method: 'DELETE' })).status, 200);
+  assert.equal((await req(`/koma/api/gallery/colab/${imported.name}/thumbnail`)).status, 404);
+  assert.equal((await req(`/koma/api/gallery/colab/${imported.name}/preview`)).status, 404);
 });
 
 test('POST /api/gallery/batch supports move, tag, favorite, zip (PNG + JSON sidecar), and tombstone delete', async t => {
   const { mf, req } = await createWorker(t);
 
-  const img1 = (await (await req('/moss/api/gallery/import', {
+  const img1 = (await (await req('/koma/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, prompt: 'first artwork', tags: ['v1'] },
   })).json()).item;
-  const img2 = (await (await req('/moss-colab/api/gallery/import', {
+  const img2 = (await (await req('/koma-colab/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, prompt: 'second artwork', tags: ['v1', 'keep'] },
   })).json()).item;
@@ -486,7 +486,7 @@ test('POST /api/gallery/batch supports move, tag, favorite, zip (PNG + JSON side
   ];
 
   // Move
-  const moved = await (await req('/moss/api/gallery/batch', {
+  const moved = await (await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'move', items: selection, project: 'CollectionA' },
   })).json();
@@ -494,31 +494,31 @@ test('POST /api/gallery/batch supports move, tag, favorite, zip (PNG + JSON side
   assert.equal(moved.updated, 2);
 
   // Tag add + remove (accepts both tag_mode and mode)
-  assert.equal((await req('/moss/api/gallery/batch', {
+  assert.equal((await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'tag', tag_mode: 'add', items: selection, tags: ['featured', 'v1'] },
   })).status, 200);
-  assert.equal((await req('/moss/api/gallery/batch', {
+  assert.equal((await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'tag', tag_mode: 'remove', items: [selection[0]], tags: ['v1'] },
   })).status, 200);
 
   // Favorite
-  const favRes = await (await req('/moss/api/gallery/batch', {
+  const favRes = await (await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'favorite', items: selection, favorite: true },
   })).json();
   assert.equal(favRes.ok, true);
   assert.equal(favRes.updated, 2);
 
-  const listed = await (await req('/moss/api/gallery?project=CollectionA&favorite=1')).json();
+  const listed = await (await req('/koma/api/gallery?project=CollectionA&favorite=1')).json();
   assert.equal(listed.total, 2);
   const byName = Object.fromEntries(listed.items.map(x => [x.name, x]));
   assert.deepEqual(byName[img1.name].tags, ['featured']);
   assert.deepEqual(byName[img2.name].tags, ['v1', 'keep', 'featured']);
 
   // ZIP export: contains exact PNG bytes and <stem>.json UTF-8 sidecar metadata
-  const zipRes = await req('/moss/api/gallery/batch', {
+  const zipRes = await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'zip', items: selection },
   });
@@ -540,20 +540,20 @@ test('POST /api/gallery/batch supports move, tag, favorite, zip (PNG + JSON side
   }
 
   // Batch delete preserves permanent tombstones and deletes R2 objects
-  const delRes = await (await req('/moss/api/gallery/batch', {
+  const delRes = await (await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'delete', items: selection },
   })).json();
   assert.equal(delRes.ok, true);
   assert.equal(delRes.deleted, 2);
-  assert.equal((await (await req('/moss/api/gallery')).json()).total, 0);
+  assert.equal((await (await req('/koma/api/gallery')).json()).total, 0);
 
-  const r2 = await mf.getR2Bucket('MOSS_IMAGES');
+  const r2 = await mf.getR2Bucket('KOMA_IMAGES');
   assert.equal(await r2.head(`images/kaggle/${img1.name}`), null);
   assert.equal(await r2.head(`images/colab/${img2.name}`), null);
 
   // Tombstone blocks re-caching deleted filename
-  const rePut = await req(`/moss/files/${img1.name}`, {
+  const rePut = await req(`/koma/files/${img1.name}`, {
     method: 'PUT',
     body: PNG_BYTES,
     headers: { 'content-type': 'image/png' },
@@ -609,7 +609,7 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   });
 
   // Unconfigured default config
-  const initial = await (await req('/moss/api/cloud-gallery/config')).json();
+  const initial = await (await req('/koma/api/cloud-gallery/config')).json();
   assert.equal(initial.configured, false);
   assert.equal(initial.enabled, false);
   assert.equal(initial.has_password, false);
@@ -624,7 +624,7 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
     'ftp://img.example.com',
     'https://img.example.com/' + 'a'.repeat(512),
   ]) {
-    const res = await req('/moss/api/cloud-gallery/config', {
+    const res = await req('/koma/api/cloud-gallery/config', {
       method: 'PUT',
       body: { enabled: true, endpoint: badEndpoint },
     });
@@ -632,7 +632,7 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   }
 
   // Loopback http://127.0.0.1 is allowed
-  const loopbackRes = await req('/moss/api/cloud-gallery/config', {
+  const loopbackRes = await req('/koma/api/cloud-gallery/config', {
     method: 'PUT',
     body: { enabled: false, endpoint: 'http://127.0.0.1:8788/' },
   });
@@ -641,7 +641,7 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
 
   // Save real HTTPS JSimages config with password
   const secretPass = 'super-secret-jsimages-pass';
-  const savedRes = await req('/moss/api/cloud-gallery/config', {
+  const savedRes = await req('/koma/api/cloud-gallery/config', {
     method: 'PUT',
     body: {
       enabled: true,
@@ -666,17 +666,17 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.equal('password' in savedJson, false);
 
   // Verify KV stores encrypted ciphertext without plaintext password
-  const kv = await mf.getKVNamespace('MOSS_CONFIG');
+  const kv = await mf.getKVNamespace('KOMA_CONFIG');
   const rawKv = await kv.get(CLOUD_GALLERY_KV_KEY);
   assert.ok(rawKv, 'Expected encrypted config in KV');
   assert.ok(!rawKv.includes(secretPass), 'KV must never store plaintext password');
   assert.ok(!rawKv.includes('r2.jsimages.test'), 'KV payload should be encrypted');
 
   // GET config masks password; partial update preserves password
-  const got = await (await req('/moss/api/cloud-gallery/config')).json();
+  const got = await (await req('/koma/api/cloud-gallery/config')).json();
   assert.equal(got.has_password, true);
   assert.equal('password' in got, false);
-  const partialUpdate = await (await req('/moss/api/cloud-gallery/config', {
+  const partialUpdate = await (await req('/koma/api/cloud-gallery/config', {
     method: 'PUT',
     body: { auto_sync: false },
   })).json();
@@ -684,13 +684,13 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.equal(partialUpdate.auto_sync, false);
 
   // Test connection endpoint (success and auth failure override)
-  const testOk = await (await req('/moss/api/cloud-gallery/test', { method: 'POST', body: {} })).json();
+  const testOk = await (await req('/koma/api/cloud-gallery/test', { method: 'POST', body: {} })).json();
   assert.equal(testOk.ok, true);
   assert.equal(testOk.status, 200);
   const expectedBasic = 'Basic ' + Buffer.from(`admin:${secretPass}`).toString('base64');
   assert.equal(outboundCalls.at(-1).auth, expectedBasic);
 
-  const testFail = await (await req('/moss/api/cloud-gallery/test', {
+  const testFail = await (await req('/koma/api/cloud-gallery/test', {
     method: 'POST',
     body: { password: 'wrong-pass' },
   })).json();
@@ -698,16 +698,16 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.equal(testFail.status, 401);
 
   // Import two images and push #1 via /api/cloud-gallery/push, #2 via batch cloud_push
-  const img1 = (await (await req('/moss/api/gallery/import', {
+  const img1 = (await (await req('/koma/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, prompt: 'cloud sync 1' },
   })).json()).item;
-  const img2 = (await (await req('/moss-colab/api/gallery/import', {
+  const img2 = (await (await req('/koma-colab/api/gallery/import', {
     method: 'POST',
     body: { image: PNG_B64, prompt: 'cloud sync 2' },
   })).json()).item;
 
-  const push1 = await req('/moss/api/cloud-gallery/push', {
+  const push1 = await req('/koma/api/cloud-gallery/push', {
     method: 'POST',
     body: { provider: 'kaggle', name: img1.name },
   });
@@ -729,7 +729,7 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.deepEqual(uploadCall.bytes, PNG_BYTES);
 
   // Batch cloud_push for img2 (also verifies fallback `[{ src: '/file/...' }]` resolution!)
-  const batchPush = await (await req('/moss/api/gallery/batch', {
+  const batchPush = await (await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'cloud_push', items: [{ provider: 'colab', name: img2.name }] },
   })).json();
@@ -738,18 +738,18 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.equal(batchPush.results[0].cloud_url, 'https://r2.jsimages.test/file/pushed_2.png');
 
   // Both appear in GET /api/gallery?cloud=1
-  const syncedList = await (await req('/moss/api/gallery?cloud=1')).json();
+  const syncedList = await (await req('/koma/api/gallery?cloud=1')).json();
   assert.equal(syncedList.total, 2);
 
   // Reject foreign URLs on /api/cloud-gallery/delete-remote
-  const foreignDel = await req('/moss/api/cloud-gallery/delete-remote', {
+  const foreignDel = await req('/koma/api/cloud-gallery/delete-remote', {
     method: 'POST',
     body: { urls: ['https://other.example.test/file/pushed_1.png'] },
   });
   assert.equal(foreignDel.status, 400);
 
   // Delete pushed_1 remotely and verify D1 cloud_url is cleared
-  const remoteDel = await req('/moss/api/cloud-gallery/delete-remote', {
+  const remoteDel = await req('/koma/api/cloud-gallery/delete-remote', {
     method: 'POST',
     body: { urls: ['https://r2.jsimages.test/file/pushed_1.png'] },
   });
@@ -766,12 +766,12 @@ test('cloud gallery connector encrypts password in KV, pushes with dual-channel 
   assert.deepEqual(deleteCall.urls, ['https://r2.jsimages.test/file/pushed_1.png']);
 
   // Only img2 remains in cloud=1 filter; img1 still exists locally with cleared cloud_url
-  const afterDel = await (await req('/moss/api/gallery?cloud=1')).json();
+  const afterDel = await (await req('/koma/api/gallery?cloud=1')).json();
   assert.equal(afterDel.total, 1);
   assert.equal(afterDel.items[0].name, img2.name);
 
   // Batch delete with delete_cloud: true triggers remote deletion for img2
-  const batchDel = await (await req('/moss/api/gallery/batch', {
+  const batchDel = await (await req('/koma/api/gallery/batch', {
     method: 'POST',
     body: { action: 'delete', items: [{ provider: 'colab', name: img2.name }], delete_cloud: true },
   })).json();

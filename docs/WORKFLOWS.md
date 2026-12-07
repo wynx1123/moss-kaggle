@@ -2,7 +2,7 @@
 
 每个用户都可以使用自己的底模、LoRA 和节点组合。工作流保存到服务器磁盘或独立 Cloudflare 部署的 D1，Kaggle 和 Colab 各自检查当前环境并执行。页面分别显示「已保存」与「GPU 已确认生效」；生效确认会比对实际工作流内容的 SHA256，避免同名流程被误认为已启用。
 
-打开自己的控制台域名，通过顶部平台入口切换；默认 Kaggle 路径为 `/moss/`，Colab 为 `/moss-colab/`，自定义路径以部署输出为准。同一部署共用登录、画师串库和图库，电源与工作流选择独立，切换入口不会关闭另一平台。相同 API 工作流可以导入两个平台，依赖需分别检查，下载发生在当前选中的 GPU。服务器与 Cloudflare 是两种可自由选择的独立部署，数据不会自动跨部署同步。
+打开自己的控制台域名，通过顶部平台入口切换；默认 Kaggle 路径为 `/koma/`，Colab 为 `/koma-colab/`，自定义路径以部署输出为准。同一部署共用登录、画师串库和图库，电源与工作流选择独立，切换入口不会关闭另一平台。相同 API 工作流可以导入两个平台，依赖需分别检查，下载发生在当前选中的 GPU。服务器与 Cloudflare 是两种可自由选择的独立部署，数据不会自动跨部署同步。
 
 ## 页面操作
 
@@ -26,7 +26,7 @@
 
 ```json
 {
-  "format": "moss-workflow/v1",
+  "format": "koma-workflow/v1",
   "workflow": {
     "1": {
       "class_type": "LoraLoaderModelOnly",
@@ -73,23 +73,23 @@
 
 ## 持久化、重启和迁移
 
-服务器新向导默认把每个平台的库保存到 `server-data/<平台>/library.json`；旧手动部署默认为 `panel/workflow_data/library.json` 或平铺的 `workflow_data/library.json`，可通过 `MOSS_WORKFLOW_LIBRARY` 配置绝对路径。备份两套库 JSON 可保留已保存流程、来源及选中状态。下载令牌在相邻的私有 credentials JSON，需要另行保护和备份。
+服务器新向导默认把每个平台的库保存到 `server-data/<平台>/library.json`；旧手动部署默认为 `panel/workflow_data/library.json` 或平铺的 `workflow_data/library.json`，可通过 `KOMA_WORKFLOW_LIBRARY` 配置绝对路径。备份两套库 JSON 可保留已保存流程、来源及选中状态。下载令牌在相邻的私有 credentials JSON，需要另行保护和备份。
 
-独立 Cloudflare 部署把工作流库和两平台的选中状态保存到 D1，下载凭据加密保存到 KV。两个平台共用库列表，选中状态独立；备份应包含 D1、KV 和解密所需的 `MOSS_SECRET`。迁移单个流程时直接导出、导入 `moss-workflow/v1` JSON，令牌另行配置。
+独立 Cloudflare 部署把工作流库和两平台的选中状态保存到 D1，下载凭据加密保存到 KV。两个平台共用库列表，选中状态独立；备份应包含 D1、KV 和解密所需的 `KOMA_SECRET`。迁移单个流程时直接导出、导入 `koma-workflow/v1` JSON，令牌另行配置。
 
 Kaggle 或 Colab 新实例就绪后，控制台在生成前重新检查并恢复已选工作流。Colab 本地观察面板只读取当前 GPU 的选择和 hash、保存工作流镜像，自动轮询不会切换管理控制台的选择。如果缺少所需模型，持久选择仍保留，有已知来源时会尝试下载；其他依赖会提示填写来源或令牌。恢复成功前生成接口返回错误，用户也可以切回内置流程。运行状态与依赖检查包含工作流 hash；网关 `/stats` 的 `last_workflow` 与 `last_workflow_hash` 记录最后一次真正生成的流程，独立 Worker 不透传该管理接口。
 
 Colab managed 模式由服务器或独立 Worker 保存电源意图与工作流选择，并控制运行时申请、部署及释放；observer 模式用于观察已有运行时，不提供 GPU 开关机或自动恢复工作流。同时打开本地观察面板时，工作流启用、依赖安装和电源操作统一使用管理控制台入口。
 
-服务器图片保存到 `MOSS_IMAGE_CACHE`，新向导默认为 `server-data/<平台>/images`；独立 Worker 在标记生成完成前把 PNG 保存到 R2。已保存图片在 GPU 关机后仍可通过认证图片接口下载，服务器尚未读入缓存的图片仍依赖原运行时。作品不包含在工作流 JSON 备份中，需要单独备份缓存或 R2；图库元数据还需备份 SQLite 或 D1。
+服务器图片保存到 `KOMA_IMAGE_CACHE`，新向导默认为 `server-data/<平台>/images`；独立 Worker 在标记生成完成前把 PNG 保存到 R2。已保存图片在 GPU 关机后仍可通过认证图片接口下载，服务器尚未读入缓存的图片仍依赖原运行时。作品不包含在工作流 JSON 备份中，需要单独备份缓存或 R2；图库元数据还需备份 SQLite 或 D1。
 
 首次升级时，如果 VPS 尚未建立工作流库，面板会尝试从在线网关导入已保存流程。这个迁移需要网关支持新的 `/workflow/export/{name}`；旧网关请先更新 notebook 或重新上传原始 JSON。模型文件、插件、生成图片不包含在工作流备份中。
 
-部署需一起更新根目录 `workflow_support.py`、`workflow_install.py`、`moss_api.py`、`build_batch.py` 生成的 notebook、`panel/panel.py`、`panel/workflow_library.py`、`panel/image_cache.py`、`panel/workflow_install.js` 和首页。Colab 通过部署归档使用相同模块，另需包含 `moss_cleanup_guard.py` 及新版 `colab/start_services.py`。可用 `MOSS_COMFY_ROOT`、`MOSS_COMFY_PID_FILE`、`MOSS_COMFY_LOG` 指定受管理的 ComfyUI；重启前核对进程工作目录和 `main.py` 命令。
+部署需一起更新根目录 `workflow_support.py`、`workflow_install.py`、`koma_api.py`、`build_batch.py` 生成的 notebook、`panel/panel.py`、`panel/workflow_library.py`、`panel/image_cache.py`、`panel/workflow_install.js` 和首页。Colab 通过部署归档使用相同模块，另需包含 `koma_cleanup_guard.py` 及新版 `colab/start_services.py`。可用 `KOMA_COMFY_ROOT`、`KOMA_COMFY_PID_FILE`、`KOMA_COMFY_LOG` 指定受管理的 ComfyUI；重启前核对进程工作目录和 `main.py` 命令。
 
 ## Colab 缓存策略与实测范围
 
-保留 ComfyUI 默认 RAM pressure cache，并启用 `moss_cleanup_guard.py` 对 Easy-Use 清理节点的系统内存保护。RAM 不足以容纳 GPU 模型卸载时保留模型缓存；原工作流节点、连接和 hash 不变。`--cache-none` 会使后续请求丢失可复用缓存，不应作为长期配置。
+保留 ComfyUI 默认 RAM pressure cache，并启用 `koma_cleanup_guard.py` 对 Easy-Use 清理节点的系统内存保护。RAM 不足以容纳 GPU 模型卸载时保留模型缓存；原工作流节点、连接和 hash 不变。`--cache-none` 会使后续请求丢失可复用缓存，不应作为长期配置。
 
 2026-11-17，同一 Colab T4 上原 `MOSS_6LoRA_8步DMD_推荐组合` 工作流，**512×512、8 步、六个 LoRA** 的首次冷请求约 97 秒，随后两次热请求为 14.45 秒、14.13 秒。冷请求含模型加载，运行时开机及部署下载另计；这些指标不推广到其他分辨率、步数、张数或工作流。
 

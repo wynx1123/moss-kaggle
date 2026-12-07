@@ -185,7 +185,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${name}.moss-workflow.json`;
+      a.download = `${name}.koma-workflow.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
@@ -325,7 +325,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
               style={{ minHeight: 100 }}
               value={uploadJson}
               onChange={(e) => setUploadJson(e.target.value)}
-              placeholder="粘贴 ComfyUI API JSON、LiteGraph UI Workflow JSON（开机自动转换）或 moss-workflow/v1 工作流包…"
+              placeholder="粘贴 ComfyUI API JSON、LiteGraph UI Workflow JSON（开机自动转换）或 koma-workflow/v1 工作流包…"
             />
             {detectedUiFormat && (
               <div className="ms-alert info">

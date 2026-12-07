@@ -26,7 +26,7 @@
       if (provider === 'kaggle' && (!value.username || !value.key)) throw new Error('需要含 username 和 key 的 kaggle.json');
       pending[provider] = value;
       q(provider + 'FileStatus').textContent = file.name + ' · 待保存';
-      if (provider === 'kaggle' && !q('kaggleKernel').value) q('kaggleKernel').value = value.username + '/moss-cloudflare';
+      if (provider === 'kaggle' && !q('kaggleKernel').value) q('kaggleKernel').value = value.username + '/koma-cloudflare';
     } catch (error) { q(provider + 'FileStatus').textContent = error instanceof SyntaxError ? '文件不是有效 JSON' : error.message; q(provider + 'File').value = ''; }
   }
   for (const provider of ['colab', 'kaggle']) q(provider + 'File').addEventListener('change', () => readFile(provider));
@@ -34,11 +34,11 @@
   q('setupForm').addEventListener('submit', async event => {
     event.preventDefault(); q('saveSetup').disabled = true; q('setupMessage').textContent = '正在保存…';
     try {
-      const values = { MOSS_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim() };
-      if (!q('workflowModels').checked && !values.MOSS_MODEL_DATASET) throw new Error('请填写模型数据集，或选择只下载当前工作流依赖');
-      if (q('kaggleKernel').value.trim()) values.MOSS_KAGGLE_KERNEL = q('kaggleKernel').value.trim();
-      if (pending.colab) values.MOSS_COLAB_OAUTH = pending.colab;
-      if (pending.kaggle) values.MOSS_KAGGLE_CREDENTIALS = pending.kaggle;
+      const values = { KOMA_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim() };
+      if (!q('workflowModels').checked && !values.KOMA_MODEL_DATASET) throw new Error('请填写模型数据集，或选择只下载当前工作流依赖');
+      if (q('kaggleKernel').value.trim()) values.KOMA_KAGGLE_KERNEL = q('kaggleKernel').value.trim();
+      if (pending.colab) values.KOMA_COLAB_OAUTH = pending.colab;
+      if (pending.kaggle) values.KOMA_KAGGLE_CREDENTIALS = pending.kaggle;
       const response = await fetch('api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values), signal: AbortSignal.timeout(15000) });
       if (response.status === 401) { location.assign(new URL('login', document.baseURI)); return; }
       const info = await response.json(); if (!response.ok) throw new Error(info.error || '配置尚未保存，请重试');

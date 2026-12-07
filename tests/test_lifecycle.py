@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from moss_power import ActivityTracker, ActivityStopping, PowerStore, fetch_policy, policy_proof, start_lifecycle_guard, locate_model_dataset
+from koma_power import ActivityTracker, ActivityStopping, PowerStore, fetch_policy, policy_proof, start_lifecycle_guard, locate_model_dataset
 from test_regressions import services, KEY, KERNEL
 
 
@@ -56,7 +56,7 @@ def test_policy_is_signed_and_tamper_is_rejected(monkeypatch, tmp_path):
             def __enter__(self):return self
             def __exit__(self,*args):pass
             def read(self,n):return json.dumps(data).encode()
-        assert request.get_header('User-agent') == 'MOSS-PowerGuard/1.0'
+        assert request.get_header('User-agent') == 'KOMA-PowerGuard/1.0'
         return R()
     tamper=[False]
     monkeypatch.setattr('urllib.request.urlopen',reply)

@@ -10,7 +10,7 @@ from test_power_status import tick, READY
 
 def _client(panel):
     client = TestClient(panel.app)
-    client.cookies.set('moss_session', panel.make_session_token())
+    client.cookies.set('koma_session', panel.make_session_token())
     return client
 
 

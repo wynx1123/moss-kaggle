@@ -1,5 +1,5 @@
 // Portable workflow validation; execution and dependency downloads use the GPU gateway.
-export const FORMAT = "moss-workflow/v1";
+export const FORMAT = "koma-workflow/v1";
 export const MAX_BYTES = 2097152;
 export const PLACEHOLDERS = [
   "%prompt%",
@@ -285,7 +285,7 @@ export async function inspectWorkflow(value, info = null) {
 
 export async function runtimeFor(context) {
   // Provider initialization also happens for direct API calls before /api/status.
-  const stub = context.env.MOSS_RUNTIMES.getByName(context.provider);
+  const stub = context.env.KOMA_RUNTIMES.getByName(context.provider);
   return stub.snapshot(context.provider);
 }
 export async function gatewayFetch(context, path, { method = 'GET', body, runtime } = {}) {
@@ -294,7 +294,7 @@ export async function gatewayFetch(context, path, { method = 'GET', body, runtim
   const target = new URL(runtime.url);
   if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.search || target.hash || target.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) throw new WorkflowError('GPU 网关地址无效', 503);
   target.pathname = target.pathname.replace(/\/$/, '') + path;
-  const headers = { authorization: 'Bearer ' + runtime.gateway_key, accept: context.request?.headers.get('accept') ?? '*/*', 'x-moss-public-base': context.origin + context.base };
+  const headers = { authorization: 'Bearer ' + runtime.gateway_key, accept: context.request?.headers.get('accept') ?? '*/*', 'x-koma-public-base': context.origin + context.base };
   if (body !== undefined) headers['content-type'] = 'application/json';
   // No retries or caller AbortSignal: a disconnect does not resubmit accepted compute.
   const response = await fetch(target, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual' });

@@ -8,7 +8,7 @@ import pytest
 from panel.gallery_library import GalleryLibrary, GalleryError, MAX_SEED
 
 
-NAME = 'moss_1700000000_1234abcd.png'
+NAME = 'koma_1700000000_1234abcd.png'
 
 
 def test_providers_share_durable_gallery_but_same_name_is_independent(tmp_path):
@@ -52,8 +52,8 @@ def test_identity_and_time_order_support_stable_pagination(tmp_path):
     library = GalleryLibrary(tmp_path / 'gallery.sqlite3')
     first = library.record('colab', NAME, {'prompt': 'first'})
     assert first['t'] == 1700000000000
-    library.record('colab', 'moss_1700000010_1234abcd.png')
-    library.record('kaggle', 'moss_1700000020_1234abcd.png')
+    library.record('colab', 'koma_1700000010_1234abcd.png')
+    library.record('kaggle', 'koma_1700000020_1234abcd.png')
     assert library.listing(limit=1, offset=1)['items'][0]['t'] == 1700000010000
     assert library.listing(limit=1, offset=100) == {'items': [], 'total': 3}
 
@@ -85,7 +85,7 @@ def test_two_panel_processes_do_not_lose_disjoint_concurrent_metadata(tmp_path):
 @pytest.mark.parametrize('provider,name', [
     ('other', NAME), ('colab', '../'+NAME), ('kaggle', 'https://example.com/'+NAME),
     ('colab', NAME.upper()), ('colab', 'moss_１７００００００００_1234abcd.png'),
-    ('colab', 'moss_1700000000_1234abcd.png?token=x'), ('colab', '/tmp/'+NAME), ('colab', None),
+    ('colab', 'koma_1700000000_1234abcd.png?token=x'), ('colab', '/tmp/'+NAME), ('colab', None),
 ])
 def test_invalid_identity_rejected_without_touching_database(tmp_path, provider, name):
     library = GalleryLibrary(tmp_path / 'gallery.sqlite3')

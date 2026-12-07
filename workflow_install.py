@@ -66,9 +66,9 @@ def fetch_model(url, destination, credentials, progress=lambda **_: None):
         progress(state="cached", bytes=destination.stat().st_size)
         return False
     destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".moss-part")
+    partial = destination.with_name(destination.name + ".koma-part")
     got = partial.stat().st_size if partial.exists() else 0
-    headers = {**token_headers(url, credentials), "Accept-Encoding": "identity", "User-Agent": "MOSS-Workflow/1.0"}
+    headers = {**token_headers(url, credentials), "Accept-Encoding": "identity", "User-Agent": "KOMA-Workflow/1.0"}
     if got:
         headers["Range"] = "bytes=" + str(got) + "-"
     with httpx.Client(timeout=httpx.Timeout(120, connect=30), follow_redirects=True) as client:
@@ -151,13 +151,13 @@ def install_node(root, url, credentials, log_path):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if not destination.parent.resolve().is_relative_to(Path(root).resolve()) or destination.is_symlink():
         raise WorkflowError("节点目标路径无效")
-    marker = destination / ".moss-installed"
+    marker = destination / ".koma-installed"
     if marker.exists():
-        if os.environ.get("MOSS_CLEANUP_RAM_GUARD") == "1":
-            from moss_cleanup_guard import apply_easy_cleanup_guard
+        if os.environ.get("KOMA_CLEANUP_RAM_GUARD") == "1":
+            from koma_cleanup_guard import apply_easy_cleanup_guard
             apply_easy_cleanup_guard(root)
         return True  # The node may have been installed since ComfyUI last started.
-    temporary = destination.with_name(destination.name + ".moss-" + uuid.uuid4().hex)
+    temporary = destination.with_name(destination.name + ".koma-" + uuid.uuid4().hex)
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     token = credentials.get("github")
     if token:
@@ -189,8 +189,8 @@ def install_node(root, url, credentials, log_path):
             if result.returncode:
                 raise WorkflowError("节点 Python 依赖安装失败，请检查运行环境的安装日志")
     marker.write_text(repository)
-    if os.environ.get("MOSS_CLEANUP_RAM_GUARD") == "1":
-        from moss_cleanup_guard import apply_easy_cleanup_guard
+    if os.environ.get("KOMA_CLEANUP_RAM_GUARD") == "1":
+        from koma_cleanup_guard import apply_easy_cleanup_guard
         apply_easy_cleanup_guard(root)
     return True
 

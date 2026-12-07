@@ -86,11 +86,11 @@ export default function ArtistLibraryModal({
   };
 
   const handleExport = () => {
-    const blob = new Blob([JSON.stringify({ format: 'moss-artists/v1', entries }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ format: 'koma-artists/v1', entries }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'moss-artists.json';
+    a.download = 'koma-artists.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

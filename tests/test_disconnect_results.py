@@ -46,7 +46,7 @@ def _disconnect_after_submission(gateway, monkeypatch, *, fail=None):
 def test_disconnected_job_still_saves_png_and_is_listed(services, monkeypatch):
     gateway, _ = services
     job_id = _disconnect_after_submission(gateway, monkeypatch)
-    saved = list(gateway.OUT_DIR.glob('moss_*.png'))
+    saved = list(gateway.OUT_DIR.glob('koma_*.png'))
     assert len(saved) == 1 and saved[0].read_bytes() == PNG      # 修复前：断线即丢图
     items = TestClient(gateway.app).get('/recent-results', headers=AUTH).json()['items']
     assert items[0]['job_id'] == job_id and items[0]['status'] == 'complete'
@@ -87,7 +87,7 @@ def test_recent_results_are_bounded_authenticated_and_once_per_job(services):
     gateway, _ = services
     for index in range(gateway.RECENT_RESULTS_LIMIT + 10):
         gateway.remember_result(f'{index:032x}', status='error', message=str(index))
-    gateway.remember_result(f'{gateway.RECENT_RESULTS_LIMIT + 9:032x}', status='complete', name='moss_1_00000000.png')
+    gateway.remember_result(f'{gateway.RECENT_RESULTS_LIMIT + 9:032x}', status='complete', name='koma_1_00000000.png')
     client = TestClient(gateway.app)
     assert client.get('/recent-results').status_code in (401, 403)
     items = client.get('/recent-results', headers=AUTH).json()['items']
@@ -113,7 +113,7 @@ def linked(services, monkeypatch):
     monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
     panel.STATE.update(phase='ready', url=GATEWAY_URL)
     client = TestClient(panel.app)
-    client.cookies.set('moss_session', panel.make_session_token())
+    client.cookies.set('koma_session', panel.make_session_token())
     return SimpleNamespace(gateway=gateway, panel=panel, calls=calls, client=client)
 
 
@@ -137,7 +137,7 @@ def test_panel_imports_disconnected_result_into_gallery_once(linked, monkeypatch
 
 def test_panel_does_not_resurrect_a_deleted_result(linked, monkeypatch):
     _disconnect_after_submission(linked.gateway, monkeypatch)
-    name = next(linked.gateway.OUT_DIR.glob('moss_*.png')).name
+    name = next(linked.gateway.OUT_DIR.glob('koma_*.png')).name
     linked.panel.GALLERY_LIBRARY.delete('kaggle', name)
     item = linked.client.get('/api/recent-results').json()['items'][0]
     assert item['status'] == 'deleted'

@@ -30,7 +30,7 @@ def test_bundled_catalog_matches_pinned_sources_and_retains_licenses():
 def test_catalog_and_script_require_login_and_gzip_decodes(services):
     _, panel = services
     client = TestClient(panel.app)
-    cookie = {"Cookie": "moss_session=" + panel.make_session_token()}
+    cookie = {"Cookie": "koma_session=" + panel.make_session_token()}
     assert client.get("/api/prompt-library").status_code == 401
     assert client.get("/prompt-library.js", follow_redirects=False).status_code == 302
     r = client.get("/api/prompt-library", headers={**cookie, "Accept-Encoding": "gzip"})
@@ -42,7 +42,7 @@ def test_catalog_and_script_require_login_and_gzip_decodes(services):
 def test_missing_prompt_data_has_actionable_error(services, monkeypatch, tmp_path):
     _, panel = services
     monkeypatch.setattr(panel, "BASE", tmp_path)
-    r = TestClient(panel.app).get("/api/prompt-library", headers={"Cookie": "moss_session=" + panel.make_session_token()})
+    r = TestClient(panel.app).get("/api/prompt-library", headers={"Cookie": "koma_session=" + panel.make_session_token()})
     assert r.status_code == 503 and "prompt_catalog.json" in r.json()["error"]
 
 

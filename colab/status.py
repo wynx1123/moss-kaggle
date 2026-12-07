@@ -3,7 +3,7 @@ import json
 import pathlib
 import urllib.request
 
-work = pathlib.Path('/content/moss-runtime')
+work = pathlib.Path('/content/koma-runtime')
 state = work / 'setup-state.json'
 print('SETUP', state.read_text() if state.exists() else '{}')
 for name, port, path in [('comfy', 8188, '/system_stats'), ('gateway', 8000, '/health'),

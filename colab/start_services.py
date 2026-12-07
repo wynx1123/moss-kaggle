@@ -12,11 +12,11 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from moss_cleanup_guard import apply_easy_cleanup_guard
-WORK = Path('/content/moss-runtime')
+from koma_cleanup_guard import apply_easy_cleanup_guard
+WORK = Path('/content/koma-runtime')
 COMFY = WORK / 'ComfyUI'
-KERNEL = 'colab:moss-colab'
-NOTEBOOK = os.environ.get('MOSS_COLAB_NOTEBOOK_URL', '')
+KERNEL = 'colab:koma-colab'
+NOTEBOOK = os.environ.get('KOMA_COLAB_NOTEBOOK_URL', '')
 
 
 def download(url, destination):
@@ -81,27 +81,27 @@ def main():
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
           COMFY, env, 'http://127.0.0.1:8188/system_stats')
     env.update(COMFY_URL='http://127.0.0.1:8188',
-               MOSS_COMFY_ROOT=str(COMFY), MOSS_COMFY_PID_FILE=str(WORK / 'comfy.pid'),
-               MOSS_COMFY_LOG=str(WORK / 'comfy.log'),
-               MOSS_CLEANUP_RAM_GUARD='1',
-               MOSS_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
-               MOSS_CLIP=os.environ.get('MOSS_COLAB_CLIP', 'qwen3.5_9b_int8_convrot.safetensors'),
-               MOSS_VAE='flux2-vae_small.safetensors',
-               MOSS_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
-               MOSS_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
-               MOSS_UPSCALE_MODEL='RealESRGAN_x2plus.pth', MOSS_UPSCALE='1',
-               MOSS_DEFAULT_STEPS='8', MOSS_DEFAULT_CFG='1.0', MOSS_SAMPLER='euler',
-               MOSS_SCHEDULER='simple', MOSS_API_KEY=access['api_key'], MOSS_KERNEL=KERNEL,
-               MOSS_OUT_DIR=str(WORK / 'api_out'), MOSS_WF_DIR=str(WORK / 'workflows'),
-               MOSS_TIMEOUT='1800')
-    start('gateway', [sys.executable, '-m', 'uvicorn', 'moss_api:app', '--host', '127.0.0.1',
+               KOMA_COMFY_ROOT=str(COMFY), KOMA_COMFY_PID_FILE=str(WORK / 'comfy.pid'),
+               KOMA_COMFY_LOG=str(WORK / 'comfy.log'),
+               KOMA_CLEANUP_RAM_GUARD='1',
+               KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
+               KOMA_CLIP=os.environ.get('KOMA_COLAB_CLIP', 'qwen3.5_9b_int8_convrot.safetensors'),
+               KOMA_VAE='flux2-vae_small.safetensors',
+               KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
+               KOMA_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
+               KOMA_UPSCALE_MODEL='RealESRGAN_x2plus.pth', KOMA_UPSCALE='1',
+               KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1.0', KOMA_SAMPLER='euler',
+               KOMA_SCHEDULER='simple', KOMA_API_KEY=access['api_key'], KOMA_KERNEL=KERNEL,
+               KOMA_OUT_DIR=str(WORK / 'api_out'), KOMA_WF_DIR=str(WORK / 'workflows'),
+               KOMA_TIMEOUT='1800')
+    start('gateway', [sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1',
                      '--port', '8000', '--log-level', 'warning'], ROOT, env,
           'http://127.0.0.1:8000/health')
-    env.update(MOSS_GATEWAY_KEY=access['api_key'], MOSS_PANEL_PASSWORD=access['password'],
-               MOSS_SECRET=access['session_secret'], MOSS_FORCE_URL='http://127.0.0.1:8000',
-               MOSS_RUNTIME_PROVIDER='colab', MOSS_RUNTIME_URL=NOTEBOOK,
-               MOSS_WORKFLOW_LIBRARY=str(WORK / 'panel/library.json'),
-               MOSS_POWER_STATE_FILE=str(WORK / 'panel/power.json'))
+    env.update(KOMA_GATEWAY_KEY=access['api_key'], KOMA_PANEL_PASSWORD=access['password'],
+               KOMA_SECRET=access['session_secret'], KOMA_FORCE_URL='http://127.0.0.1:8000',
+               KOMA_RUNTIME_PROVIDER='colab', KOMA_RUNTIME_URL=NOTEBOOK,
+               KOMA_WORKFLOW_LIBRARY=str(WORK / 'panel/library.json'),
+               KOMA_POWER_STATE_FILE=str(WORK / 'panel/power.json'))
     start('panel', [sys.executable, '-m', 'uvicorn', 'panel.panel:app', '--host', '0.0.0.0',
                    '--port', '8081', '--log-level', 'warning'], ROOT, env,
           'http://127.0.0.1:8081/healthz')

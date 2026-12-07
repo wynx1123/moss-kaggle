@@ -33,7 +33,7 @@ def test_failed_engine_cleanup_requests_colab_vm_release_before_startup_deadline
     gateway, panel = services
     control = setup_managed(panel, monkeypatch)
     panel.POWER.update(boot_at=time.time(), startup_minutes=20)
-    monkeypatch.setenv('MOSS_STOP_FILE', str(tmp_path/'STOP'))
+    monkeypatch.setenv('KOMA_STOP_FILE', str(tmp_path/'STOP'))
     real_client = httpx.AsyncClient
     def unavailable(request):
         raise httpx.ConnectError('ComfyUI died after OOM', request=request)

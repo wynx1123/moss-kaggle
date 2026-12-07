@@ -2,7 +2,7 @@
 
 首页提示词下方的「动漫词条 / 画面风格库」提供 954 个随项目分发的词条和风格模板，不需要 GPU 或额外插件，也不会在使用时从 GitHub 下载数据。
 
-[服务器部署](DEPLOYMENT.md) 与 [独立 Cloudflare 部署](../cloudflare/README.md) 使用同一份词库与导入格式。打开自己的控制台地址即可使用，默认平台入口为 `/moss/` 和 `/moss-colab/`。
+[服务器部署](DEPLOYMENT.md) 与 [独立 Cloudflare 部署](../cloudflare/README.md) 使用同一份词库与导入格式。打开自己的控制台地址即可使用，默认平台入口为 `/koma/` 和 `/koma-colab/`。
 
 - 搜索中文名称、英文提示词或分类；可切换词库、分类，翻页浏览。
 - 「插入正向词」「插入负面词」追加到对应输入；重复插入同一个单词条时去重，不拆散带括号的组合提示词。
@@ -30,7 +30,7 @@
 
 ```json
 {
-  "format": "moss-prompts/v1",
+  "format": "koma-prompts/v1",
   "name": "我的动漫词库",
   "url": "https://example.com/my-library",
   "license": "MIT",

@@ -47,10 +47,10 @@ async function bodyJson(request,maximum=MAX_JSON){
   return body;
 }
 function provider(value){if(!['kaggle','colab'].includes(value))throw new ApiError('图片来源无效');return value;}
-function imageName(value){if(typeof value!=='string'||!/^moss_[0-9]{1,13}_[0-9a-f]{8}\.png$/.test(value))throw new ApiError('图片文件名无效');return value;}
+function imageName(value){if(typeof value!=='string'||!/^koma_[0-9]{1,13}_[0-9a-f]{8}\.png$/.test(value))throw new ApiError('图片文件名无效');return value;}
 function decodePath(value){try{return decodeURIComponent(value);}catch{throw new ApiError('路径编码无效');}}
 export const imageKey=(source,name)=>'images/'+provider(source)+'/'+imageName(name);
-function providerBase(context,source){const value=source==='colab'?(context.env.MOSS_COLAB_PUBLIC_BASE_PATH||'/moss-colab'):(context.env.MOSS_PUBLIC_BASE_PATH||'/moss');return source===context.provider?context.base:value.replace(/\/$/,'');}
+function providerBase(context,source){const value=source==='colab'?(context.env.KOMA_COLAB_PUBLIC_BASE_PATH||'/koma-colab'):(context.env.KOMA_PUBLIC_BASE_PATH||'/koma');return source===context.provider?context.base:value.replace(/\/$/,'');}
 function safeParseMeta(raw){try{const parsed=JSON.parse(raw);return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{};}catch{return {};}}
 
 function item(context,row){
@@ -239,12 +239,12 @@ export function storedZipFiles(entries){
   return output;
 }
 
-async function deleted(env,source,name){return !!await env.MOSS_DB.prepare('SELECT 1 FROM gallery_deleted WHERE provider=? AND name=?').bind(source,name).first();}
+async function deleted(env,source,name){return !!await env.KOMA_DB.prepare('SELECT 1 FROM gallery_deleted WHERE provider=? AND name=?').bind(source,name).first();}
 
 export async function recordGenerated(context,{name,provider:source=context.provider,r2_key,metadata:values={}}){
   const key=imageKey(source,name);if(r2_key && r2_key!==key)throw new ApiError('图片存储路径无效');
   const fields=metadata(values),specified=fields.t??null;delete fields.t;const epoch=Number(name.split('_')[1])*1000,fallback=epoch<=MAX_TIME?epoch:Date.now();
-  const row=await context.env.MOSS_DB.prepare(`INSERT INTO gallery_images(provider,name,t,metadata,r2_key) SELECT ?,?,COALESCE(?,(SELECT t FROM gallery_images WHERE provider=? AND name=?),?),?,? WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted WHERE provider=? AND name=?) ON CONFLICT(provider,name) DO UPDATE SET t=excluded.t,metadata=json_patch(gallery_images.metadata,excluded.metadata),r2_key=excluded.r2_key RETURNING *`).bind(source,name,specified,source,name,fallback,JSON.stringify(fields),key,source,name).first();
+  const row=await context.env.KOMA_DB.prepare(`INSERT INTO gallery_images(provider,name,t,metadata,r2_key) SELECT ?,?,COALESCE(?,(SELECT t FROM gallery_images WHERE provider=? AND name=?),?),?,? WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted WHERE provider=? AND name=?) ON CONFLICT(provider,name) DO UPDATE SET t=excluded.t,metadata=json_patch(gallery_images.metadata,excluded.metadata),r2_key=excluded.r2_key RETURNING *`).bind(source,name,specified,source,name,fallback,JSON.stringify(fields),key,source,name).first();
   if(!row)throw new ApiError('作品已从图库删除',409);return {...item(context,row),r2_key:key};
 }
 
@@ -254,14 +254,14 @@ export async function cacheImage(context,{name,provider:source=context.provider,
   if(data.length<24||!PNG_MAGIC.every((v,i)=>data[i]===v))throw new ApiError('图片内容无效',502);
   const view=new DataView(data.buffer,data.byteOffset,data.byteLength),width=view.getUint32(16),height=view.getUint32(20);if(!width||!height||width>32768||height>32768)throw new ApiError('PNG 尺寸无效',502);
   metadata(values);if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);
-  await context.env.MOSS_IMAGES.put(key,data,{httpMetadata:{contentType:'image/png'}});
-  try{const result=await recordGenerated(context,{name,provider:source,r2_key:key,metadata:{...values,size:width+'x'+height}});if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);return result;}catch(error){if(await deleted(context.env,source,name))await context.env.MOSS_IMAGES.delete(key);throw error;}
+  await context.env.KOMA_IMAGES.put(key,data,{httpMetadata:{contentType:'image/png'}});
+  try{const result=await recordGenerated(context,{name,provider:source,r2_key:key,metadata:{...values,size:width+'x'+height}});if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);return result;}catch(error){if(await deleted(context.env,source,name))await context.env.KOMA_IMAGES.delete(key);throw error;}
 }
 
 async function listProjects(env){
-  const [explicitRes,countsRes]=await env.MOSS_DB.batch([
-    env.MOSS_DB.prepare('SELECT name, created_at FROM gallery_projects ORDER BY name ASC'),
-    env.MOSS_DB.prepare(`SELECT json_extract(metadata, '$.project') AS name, COUNT(*) AS count, MIN(t) AS first_t
+  const [explicitRes,countsRes]=await env.KOMA_DB.batch([
+    env.KOMA_DB.prepare('SELECT name, created_at FROM gallery_projects ORDER BY name ASC'),
+    env.KOMA_DB.prepare(`SELECT json_extract(metadata, '$.project') AS name, COUNT(*) AS count, MIN(t) AS first_t
       FROM gallery_images
       WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)
         AND json_type(metadata, '$.project')='text'
@@ -341,9 +341,9 @@ async function listing(context,url){
   }
 
   const whereClause=conditions.join(' AND ');
-  const [countRes,rowsRes]=await context.env.MOSS_DB.batch([
-    context.env.MOSS_DB.prepare(`SELECT count(*) total FROM gallery_images WHERE ${whereClause}`).bind(...binds),
-    context.env.MOSS_DB.prepare(`SELECT * FROM gallery_images WHERE ${whereClause} ORDER BY t DESC,provider,name LIMIT ? OFFSET ?`).bind(...binds,limit,offset),
+  const [countRes,rowsRes]=await context.env.KOMA_DB.batch([
+    context.env.KOMA_DB.prepare(`SELECT count(*) total FROM gallery_images WHERE ${whereClause}`).bind(...binds),
+    context.env.KOMA_DB.prepare(`SELECT * FROM gallery_images WHERE ${whereClause} ORDER BY t DESC,provider,name LIMIT ? OFFSET ?`).bind(...binds,limit,offset),
   ]);
   const projects=await listProjects(context.env);
   return {
@@ -383,12 +383,12 @@ function parseSingleRange(rangeHeader,total){
 async function imageResponse(context,name){
   const {env,provider:source,request}=context;imageName(name);
   if(await deleted(env,source,name))throw new ApiError('作品已删除',404);
-  const row=await env.MOSS_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
+  const row=await env.KOMA_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
   if(!row)throw new ApiError('图片不存在',404);
 
   const rangeHeader=request.headers.get('range');
   if(rangeHeader&&request.method==='GET'&&!rangeHeader.includes(',')){
-    const meta=await env.MOSS_IMAGES.head(row.r2_key);
+    const meta=await env.KOMA_IMAGES.head(row.r2_key);
     if(!meta||await deleted(env,source,name))throw new ApiError('图片不存在',404);
     const parsed=parseSingleRange(rangeHeader,meta.size);
     if(parsed?.invalid){
@@ -403,7 +403,7 @@ async function imageResponse(context,name){
       });
     }
     if(parsed){
-      const ranged=await env.MOSS_IMAGES.get(row.r2_key,{range:{offset:parsed.start,length:parsed.length}});
+      const ranged=await env.KOMA_IMAGES.get(row.r2_key,{range:{offset:parsed.start,length:parsed.length}});
       if(!ranged||await deleted(env,source,name))throw new ApiError('图片不存在',404);
       const headers=new Headers({
         'content-type':'image/png',
@@ -419,7 +419,7 @@ async function imageResponse(context,name){
     }
   }
 
-  const object=await env.MOSS_IMAGES.get(row.r2_key);
+  const object=await env.KOMA_IMAGES.get(row.r2_key);
   if(!object||await deleted(env,source,name))throw new ApiError('图片不存在',404);
   const headers=new Headers({
     'content-type':'image/png',
@@ -446,7 +446,7 @@ async function purgeMediaCache(context,source,name){
   try{
     if(typeof caches==='undefined'||!caches?.default)return;
     for(const variant of ['thumbnail','preview']){
-      const key=new Request(new URL(`/__moss_media_cache/${source}/${encodeURIComponent(name)}/${variant}`,context.origin));
+      const key=new Request(new URL(`/__koma_media_cache/${source}/${encodeURIComponent(name)}/${variant}`,context.origin));
       await caches.default.delete(key);
     }
   }catch{}
@@ -457,12 +457,12 @@ async function mediaVariantResponse(context,source,name,variant){
   provider(source);
   imageName(name);
   if(await deleted(env,source,name))throw new ApiError('作品已删除',404);
-  const row=await env.MOSS_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
+  const row=await env.KOMA_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
   if(!row)throw new ApiError('图片不存在',404);
 
   const cacheControl='private, max-age=31536000, immutable';
   const ifNoneMatch=request.headers.get('if-none-match');
-  const cacheKey=new Request(new URL(`/__moss_media_cache/${source}/${encodeURIComponent(name)}/${variant}`,context.origin));
+  const cacheKey=new Request(new URL(`/__koma_media_cache/${source}/${encodeURIComponent(name)}/${variant}`,context.origin));
 
   try{
     if(typeof caches!=='undefined'&&caches?.default){
@@ -477,7 +477,7 @@ async function mediaVariantResponse(context,source,name,variant){
           'cache-control':cacheControl,
           'x-content-type-options':'nosniff',
           'content-disposition':'inline; filename="'+name+'"',
-          'x-moss-media-variant':variant,
+          'x-koma-media-variant':variant,
         });
         if(cachedEtag)headers.set('etag',cachedEtag);
         const len=cached.headers.get('content-length');
@@ -487,7 +487,7 @@ async function mediaVariantResponse(context,source,name,variant){
     }
   }catch{}
 
-  const object=await env.MOSS_IMAGES.get(row.r2_key);
+  const object=await env.KOMA_IMAGES.get(row.r2_key);
   if(!object||await deleted(env,source,name))throw new ApiError('图片不存在',404);
   if(etagMatches(ifNoneMatch,object.httpEtag)){
     return new Response(null,{status:304,headers:{'etag':object.httpEtag,'cache-control':cacheControl,'x-content-type-options':'nosniff'}});
@@ -498,7 +498,7 @@ async function mediaVariantResponse(context,source,name,variant){
     'x-content-type-options':'nosniff',
     'content-disposition':'inline; filename="'+name+'"',
     'etag':object.httpEtag,
-    'x-moss-media-variant':variant,
+    'x-koma-media-variant':variant,
   });
   if(typeof object.size==='number')headers.set('content-length',String(object.size));
   const response=new Response(request.method==='HEAD'?null:object.body,{status:200,headers});
@@ -553,7 +553,7 @@ async function handleGalleryProjects(context,path){
     const body=await bodyJson(request);
     const name=validateProjectName(body.name);
     const now=Date.now();
-    await env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(name,now).run();
+    await env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(name,now).run();
     const projects=await listProjects(env);
     const project=projects.find(p=>p.name===name)||{name,count:0,created_at:now};
     return json({ok:true,project});
@@ -564,9 +564,9 @@ async function handleGalleryProjects(context,path){
   if(method==='PATCH'){
     const body=await bodyJson(request);
     const newName=validateProjectName(body.new_name??body.name);
-    const [explicitRow,implicitRow]=await env.MOSS_DB.batch([
-      env.MOSS_DB.prepare('SELECT name, created_at FROM gallery_projects WHERE name=?').bind(projectName),
-      env.MOSS_DB.prepare(`SELECT MIN(t) AS first_t, COUNT(*) AS count FROM gallery_images
+    const [explicitRow,implicitRow]=await env.KOMA_DB.batch([
+      env.KOMA_DB.prepare('SELECT name, created_at FROM gallery_projects WHERE name=?').bind(projectName),
+      env.KOMA_DB.prepare(`SELECT MIN(t) AS first_t, COUNT(*) AS count FROM gallery_images
         WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)
           AND json_extract(metadata,'$.project')=?`).bind(projectName),
     ]);
@@ -578,25 +578,25 @@ async function handleGalleryProjects(context,path){
       const project=projects.find(p=>p.name===projectName)||{name:projectName,count:implicitCount,created_at:existingExplicit?.created_at||Date.now()};
       return json({ok:true,old_name:projectName,new_name:newName,project});
     }
-    const [targetExplicit,targetImplicit]=await env.MOSS_DB.batch([
-      env.MOSS_DB.prepare('SELECT 1 FROM gallery_projects WHERE name=?').bind(newName),
-      env.MOSS_DB.prepare(`SELECT 1 FROM gallery_images WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name) AND json_extract(metadata,'$.project')=? LIMIT 1`).bind(newName),
+    const [targetExplicit,targetImplicit]=await env.KOMA_DB.batch([
+      env.KOMA_DB.prepare('SELECT 1 FROM gallery_projects WHERE name=?').bind(newName),
+      env.KOMA_DB.prepare(`SELECT 1 FROM gallery_images WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name) AND json_extract(metadata,'$.project')=? LIMIT 1`).bind(newName),
     ]);
     if(targetExplicit.results.length||targetImplicit.results.length)throw new ApiError('目标项目已存在',409);
     const createdAt=existingExplicit?.created_at||Number(implicitRow.results[0]?.first_t)||Date.now();
-    await env.MOSS_DB.batch([
-      env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(newName,createdAt),
-      env.MOSS_DB.prepare('DELETE FROM gallery_projects WHERE name=?').bind(projectName),
-      env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project',?) WHERE json_extract(metadata,'$.project')=?`).bind(newName,projectName),
+    await env.KOMA_DB.batch([
+      env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(newName,createdAt),
+      env.KOMA_DB.prepare('DELETE FROM gallery_projects WHERE name=?').bind(projectName),
+      env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project',?) WHERE json_extract(metadata,'$.project')=?`).bind(newName,projectName),
     ]);
     const projects=await listProjects(env);
     const project=projects.find(p=>p.name===newName)||{name:newName,count:implicitCount,created_at:createdAt};
     return json({ok:true,old_name:projectName,new_name:newName,project});
   }
   if(method==='DELETE'){
-    const res=await env.MOSS_DB.batch([
-      env.MOSS_DB.prepare('DELETE FROM gallery_projects WHERE name=?').bind(projectName),
-      env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project','') WHERE json_extract(metadata,'$.project')=?`).bind(projectName),
+    const res=await env.KOMA_DB.batch([
+      env.KOMA_DB.prepare('DELETE FROM gallery_projects WHERE name=?').bind(projectName),
+      env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project','') WHERE json_extract(metadata,'$.project')=?`).bind(projectName),
     ]);
     return json({ok:true,name:projectName,deleted:res[0].meta.changes>0||res[1].meta.changes>0,cleared:res[1].meta.changes,updated:res[1].meta.changes});
   }
@@ -615,14 +615,14 @@ async function handleGalleryBatch(context){
     const rawProject=body.project==='__none__'?'':body.project;
     const target=(rawProject===null||rawProject===undefined||rawProject==='')?'':validateProjectName(rawProject);
     const stmts=[];
-    if(target)stmts.push(env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(target,Date.now()));
+    if(target)stmts.push(env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(target,Date.now()));
     const updateOffset=stmts.length;
     for(const entry of items){
-      stmts.push(env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project',?)
+      stmts.push(env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.project',?)
         WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
         .bind(target,entry.provider,entry.name));
     }
-    const results=await env.MOSS_DB.batch(stmts);
+    const results=await env.KOMA_DB.batch(stmts);
     let updated=0;
     for(let i=updateOffset;i<results.length;i++)updated+=results[i].meta.changes;
     return json({ok:true,action,project:target,updated});
@@ -631,10 +631,10 @@ async function handleGalleryBatch(context){
   if(action==='favorite'){
     if(typeof body.favorite!=='boolean')throw new ApiError('favorite 应为布尔值');
     const patch=JSON.stringify({favorite:body.favorite});
-    const stmts=items.map(entry=>env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?)
+    const stmts=items.map(entry=>env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?)
       WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
       .bind(patch,entry.provider,entry.name));
-    const results=await env.MOSS_DB.batch(stmts);
+    const results=await env.KOMA_DB.batch(stmts);
     const updated=results.reduce((sum,r)=>sum+r.meta.changes,0);
     return json({ok:true,action,favorite:body.favorite,updated});
   }
@@ -647,10 +647,10 @@ async function handleGalleryBatch(context){
     const removeTags=mode==='remove'?normalizeTags(body.remove??body.tags??[]):(body.remove?normalizeTags(body.remove):[]);
     const setTags=(mode==='set'||mode==='replace')?normalizeTags(body.tags??[]):[];
 
-    const selectStmts=items.map(entry=>env.MOSS_DB.prepare(`SELECT provider, name, metadata FROM gallery_images
+    const selectStmts=items.map(entry=>env.KOMA_DB.prepare(`SELECT provider, name, metadata FROM gallery_images
       WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
       .bind(entry.provider,entry.name));
-    const rowsRes=await env.MOSS_DB.batch(selectStmts);
+    const rowsRes=await env.KOMA_DB.batch(selectStmts);
     const updateStmts=[];
     for(const res of rowsRes){
       const row=res.results[0];
@@ -668,12 +668,12 @@ async function handleGalleryBatch(context){
         const merged=[...current.filter(t=>!remSet.has(t.toLowerCase())),...addTags];
         nextTags=normalizeTags(merged);
       }
-      updateStmts.push(env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.tags',json(?)) WHERE provider=? AND name=?`)
+      updateStmts.push(env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_set(metadata,'$.tags',json(?)) WHERE provider=? AND name=?`)
         .bind(JSON.stringify(nextTags),row.provider,row.name));
     }
     let updated=0;
     if(updateStmts.length){
-      const updRes=await env.MOSS_DB.batch(updateStmts);
+      const updRes=await env.KOMA_DB.batch(updateStmts);
       updated=updRes.reduce((sum,r)=>sum+r.meta.changes,0);
     }
     return json({ok:true,action,mode,tag_mode:mode,updated});
@@ -683,7 +683,7 @@ async function handleGalleryBatch(context){
     const wantDeleteCloud=body.delete_cloud;
     if(wantDeleteCloud!==undefined&&typeof wantDeleteCloud!=='boolean')throw new ApiError('delete_cloud 应为布尔值');
 
-    const selectRes=await env.MOSS_DB.batch(items.map(entry=>env.MOSS_DB.prepare('SELECT provider, name, metadata FROM gallery_images WHERE provider=? AND name=?').bind(entry.provider,entry.name)));
+    const selectRes=await env.KOMA_DB.batch(items.map(entry=>env.KOMA_DB.prepare('SELECT provider, name, metadata FROM gallery_images WHERE provider=? AND name=?').bind(entry.provider,entry.name)));
     const cloudUrls=[];
     for(const res of selectRes){
       const row=res.results[0];
@@ -695,15 +695,15 @@ async function handleGalleryBatch(context){
     const now=Date.now();
     const deleteStmts=[];
     for(const entry of items){
-      deleteStmts.push(env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_deleted(provider,name,deleted_at) VALUES (?,?,?)').bind(entry.provider,entry.name,now));
-      deleteStmts.push(env.MOSS_DB.prepare('DELETE FROM gallery_images WHERE provider=? AND name=?').bind(entry.provider,entry.name));
+      deleteStmts.push(env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_deleted(provider,name,deleted_at) VALUES (?,?,?)').bind(entry.provider,entry.name,now));
+      deleteStmts.push(env.KOMA_DB.prepare('DELETE FROM gallery_images WHERE provider=? AND name=?').bind(entry.provider,entry.name));
     }
-    const delResults=await env.MOSS_DB.batch(deleteStmts);
+    const delResults=await env.KOMA_DB.batch(deleteStmts);
     let deletedCount=0;
     for(let i=1;i<delResults.length;i+=2)deletedCount+=delResults[i].meta.changes;
 
     await Promise.all(items.map(async entry=>{
-      await env.MOSS_IMAGES.delete(imageKey(entry.provider,entry.name));
+      await env.KOMA_IMAGES.delete(imageKey(entry.provider,entry.name));
       await purgeMediaCache(context,entry.provider,entry.name);
     }));
 
@@ -729,7 +729,7 @@ async function handleGalleryBatch(context){
   }
 
   if(action==='zip'){
-    const selectRes=await env.MOSS_DB.batch(items.map(entry=>env.MOSS_DB.prepare(`SELECT * FROM gallery_images
+    const selectRes=await env.KOMA_DB.batch(items.map(entry=>env.KOMA_DB.prepare(`SELECT * FROM gallery_images
       WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
       .bind(entry.provider,entry.name)));
     const entries=[];
@@ -738,7 +738,7 @@ async function handleGalleryBatch(context){
     for(const res of selectRes){
       const row=res.results[0];
       if(!row)continue;
-      const obj=await env.MOSS_IMAGES.get(row.r2_key);
+      const obj=await env.KOMA_IMAGES.get(row.r2_key);
       if(!obj)continue;
       const pngBytes=new Uint8Array(await obj.arrayBuffer());
       totalBytes+=pngBytes.byteLength;
@@ -756,7 +756,7 @@ async function handleGalleryBatch(context){
       status:200,
       headers:{
         'content-type':'application/zip',
-        'content-disposition':'attachment; filename="moss-gallery-export.zip"',
+        'content-disposition':'attachment; filename="koma-gallery-export.zip"',
         'content-length':String(zipBytes.byteLength),
         'cache-control':'no-store',
         'x-content-type-options':'nosniff',
@@ -767,7 +767,7 @@ async function handleGalleryBatch(context){
   if(action==='cloud_push'){
     const cfg=await loadCloudGalleryConfig(env);
     if(!cfg.endpoint)throw new ApiError('请先配置云端图床地址',400);
-    const selectRes=await env.MOSS_DB.batch(items.map(entry=>env.MOSS_DB.prepare(`SELECT * FROM gallery_images
+    const selectRes=await env.KOMA_DB.batch(items.map(entry=>env.KOMA_DB.prepare(`SELECT * FROM gallery_images
       WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
       .bind(entry.provider,entry.name)));
     const results=[],errors=[];
@@ -776,13 +776,13 @@ async function handleGalleryBatch(context){
       const entry=items[i];
       const row=selectRes[i].results[0];
       if(!row){failed++;errors.push({provider:entry.provider,name:entry.name,error:'图片不存在'});continue;}
-      const obj=await env.MOSS_IMAGES.get(row.r2_key);
+      const obj=await env.KOMA_IMAGES.get(row.r2_key);
       if(!obj){failed++;errors.push({provider:entry.provider,name:entry.name,error:'图片文件不存在'});continue;}
       try{
         const bytes=new Uint8Array(await obj.arrayBuffer());
         const remote=await pushToCloud(cfg,bytes,row.name);
         const syncedAt=Date.now();
-        const updatedRow=await env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE provider=? AND name=? RETURNING *`)
+        const updatedRow=await env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE provider=? AND name=? RETURNING *`)
           .bind(JSON.stringify({cloud_url:remote.url,cloud_provider:remote.provider,cloud_synced_at:syncedAt}),row.provider,row.name).first();
         pushed++;
         results.push({provider:row.provider,name:row.name,ok:true,cloud_url:remote.url,cloud_provider:remote.provider,cloud_synced_at:syncedAt,item:updatedRow?item(context,updatedRow):null});
@@ -832,7 +832,7 @@ function decodeBase64Png(raw){
   return bytes;
 }
 
-const newImageName=()=>`moss_${Math.floor(Date.now()/1000)}_${crypto.randomUUID().replaceAll('-','').slice(0,8)}.png`;
+const newImageName=()=>`koma_${Math.floor(Date.now()/1000)}_${crypto.randomUUID().replaceAll('-','').slice(0,8)}.png`;
 
 async function handleGalleryImport(context){
   const {env,request}=context;
@@ -873,7 +873,7 @@ async function handleGalleryImport(context){
     }
 
     if(importMeta.project){
-      await env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(importMeta.project,Date.now()).run();
+      await env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(importMeta.project,Date.now()).run();
     }
     for(const bytes of prepared){
       const name=newImageName();
@@ -910,7 +910,7 @@ async function handleGalleryImport(context){
     ...(body.tags!==undefined?{tags:body.tags}:{}),
   });
   if(importMeta.project){
-    await env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(importMeta.project,Date.now()).run();
+    await env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_projects(name,created_at) VALUES (?,?)').bind(importMeta.project,Date.now()).run();
   }
   for(const bytes of preparedBytes){
     const name=newImageName();
@@ -943,16 +943,16 @@ async function handleCloudGalleryApi(context,path){
     const source=provider(body.provider||context.provider);
     const name=imageName(body.name);
     if(await deleted(env,source,name))throw new ApiError('作品已删除',404);
-    const row=await env.MOSS_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
+    const row=await env.KOMA_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
     if(!row)throw new ApiError('图片不存在',404);
     const cfg=await loadCloudGalleryConfig(env);
     if(!cfg.endpoint)throw new ApiError('请先配置云端图床地址',400);
-    const object=await env.MOSS_IMAGES.get(row.r2_key);
+    const object=await env.KOMA_IMAGES.get(row.r2_key);
     if(!object)throw new ApiError('图片不存在',404);
     const bytes=new Uint8Array(await object.arrayBuffer());
     const remote=await pushToCloud(cfg,bytes,name);
     const syncedAt=Date.now();
-    const updated=await env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE provider=? AND name=? RETURNING *`)
+    const updated=await env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE provider=? AND name=? RETURNING *`)
       .bind(JSON.stringify({cloud_url:remote.url,cloud_provider:remote.provider,cloud_synced_at:syncedAt}),source,name).first();
     return json({
       ok:true,
@@ -973,8 +973,8 @@ async function handleCloudGalleryApi(context,path){
     if(!cfg.endpoint)throw new ApiError('请先配置云端图床地址',400);
     const result=await deleteFromCloud(cfg,urls);
     const clearPatch='{"cloud_url":"","cloud_provider":"","cloud_synced_at":null}';
-    const clearRes=await env.MOSS_DB.batch(result.deleted.map(u=>
-      env.MOSS_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE json_extract(metadata,'$.cloud_url')=?`).bind(clearPatch,u)
+    const clearRes=await env.KOMA_DB.batch(result.deleted.map(u=>
+      env.KOMA_DB.prepare(`UPDATE gallery_images SET metadata=json_patch(metadata,?) WHERE json_extract(metadata,'$.cloud_url')=?`).bind(clearPatch,u)
     ));
     const cleared=clearRes.reduce((sum,r)=>sum+r.meta.changes,0);
     return json({ok:true,deleted:result.deleted.length,cleared,urls:result.deleted});
@@ -986,24 +986,24 @@ function artistEntries(entries){
   if(!Array.isArray(entries)||entries.length>500)throw new ApiError('画师串库应为数组，最多 500 条');const ids=new Set(),names=new Set();
   return entries.map(row=>{if(!row||typeof row!=='object'||Array.isArray(row))throw new ApiError('每条画师串必须是对象');const result={};for(const [name,max]of Object.entries({id:160,name:120,prompt:10000})){const value=text(row[name],name,max);if(!value)throw new ApiError('画师串 '+name+' 不能为空');result[name]=value.trim();}if(ids.has(result.id)||names.has(result.name))throw new ApiError('画师串名称和标识不能重复');ids.add(result.id);names.add(result.name);return result;});
 }
-export async function getUserSettings(env){return await env.MOSS_CONFIG.get('user-settings:v1','json')||{};}
+export async function getUserSettings(env){return await env.KOMA_CONFIG.get('user-settings:v1','json')||{};}
 export async function saveUserSettings(env,settings){
   if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(x=>!['theme','wallpaper','wall_overlay','wall_blur','gallery_view'].includes(x))||JSON.stringify(settings).length>16384)throw new ApiError('用户设置格式无效');
-  await env.MOSS_CONFIG.put('user-settings:v1',JSON.stringify(settings));return settings;
+  await env.KOMA_CONFIG.put('user-settings:v1',JSON.stringify(settings));return settings;
 }
-export async function getWorkflow(env,name){const row=await env.MOSS_DB.prepare('SELECT * FROM workflows WHERE name=?').bind(safeName(name)).first();return row?{name:row.name,bundle:JSON.parse(row.bundle),workflow_hash:row.workflow_hash,revision:row.revision}:null;}
-export async function getActiveWorkflow(env,source){provider(source);const row=await env.MOSS_DB.prepare('SELECT w.* FROM workflow_selection s JOIN workflows w ON w.name=s.active WHERE s.provider=?').bind(source).first();return row?{name:row.name,bundle:JSON.parse(row.bundle),workflow_hash:row.workflow_hash}:null;}
+export async function getWorkflow(env,name){const row=await env.KOMA_DB.prepare('SELECT * FROM workflows WHERE name=?').bind(safeName(name)).first();return row?{name:row.name,bundle:JSON.parse(row.bundle),workflow_hash:row.workflow_hash,revision:row.revision}:null;}
+export async function getActiveWorkflow(env,source){provider(source);const row=await env.KOMA_DB.prepare('SELECT w.* FROM workflow_selection s JOIN workflows w ON w.name=s.active WHERE s.provider=?').bind(source).first();return row?{name:row.name,bundle:JSON.parse(row.bundle),workflow_hash:row.workflow_hash}:null;}
 export async function putWorkflow(env,name,bundle,{overwrite=false}={}){
   name=safeName(name);if(typeof overwrite!=='boolean')throw new ApiError('overwrite 必须是布尔值');const normalized=normalizeWorkflow(bundle),hash=await workflowHash(normalized);
-  const row=await env.MOSS_DB.prepare(`INSERT INTO workflows(name,bundle,workflow_hash) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM workflow_selection WHERE active=?) AND ((SELECT count(*) FROM workflows)<100 OR EXISTS(SELECT 1 FROM workflows WHERE name=?)) ON CONFLICT(name) DO UPDATE SET bundle=excluded.bundle,workflow_hash=excluded.workflow_hash,revision=workflows.revision+1 WHERE ? RETURNING *`).bind(name,JSON.stringify(normalized),hash,name,name,overwrite?1:0).first();
+  const row=await env.KOMA_DB.prepare(`INSERT INTO workflows(name,bundle,workflow_hash) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM workflow_selection WHERE active=?) AND ((SELECT count(*) FROM workflows)<100 OR EXISTS(SELECT 1 FROM workflows WHERE name=?)) ON CONFLICT(name) DO UPDATE SET bundle=excluded.bundle,workflow_hash=excluded.workflow_hash,revision=workflows.revision+1 WHERE ? RETURNING *`).bind(name,JSON.stringify(normalized),hash,name,name,overwrite?1:0).first();
   if(!row)throw new ApiError('同名、正在使用或已达到数量上限的工作流无法覆盖，请改名保存',409);return {name,bundle:normalized,workflow_hash:hash,revision:row.revision};
 }
-export async function setActiveWorkflow(env,source,name,expectedHash=null){provider(source);if(name===null){await env.MOSS_DB.prepare('UPDATE workflow_selection SET active=NULL WHERE provider=?').bind(source).run();return null;}
-  const row=await env.MOSS_DB.prepare('UPDATE workflow_selection SET active=? WHERE provider=? AND EXISTS(SELECT 1 FROM workflows WHERE name=? AND (? IS NULL OR workflow_hash=?)) RETURNING active').bind(safeName(name),source,safeName(name),expectedHash,expectedHash).first();if(!row)throw new ApiError('工作流在校验期间已改变，请重新检查',409);return row.active;
+export async function setActiveWorkflow(env,source,name,expectedHash=null){provider(source);if(name===null){await env.KOMA_DB.prepare('UPDATE workflow_selection SET active=NULL WHERE provider=?').bind(source).run();return null;}
+  const row=await env.KOMA_DB.prepare('UPDATE workflow_selection SET active=? WHERE provider=? AND EXISTS(SELECT 1 FROM workflows WHERE name=? AND (? IS NULL OR workflow_hash=?)) RETURNING active').bind(safeName(name),source,safeName(name),expectedHash,expectedHash).first();if(!row)throw new ApiError('工作流在校验期间已改变，请重新检查',409);return row.active;
 }
 async function workflowApi(context,path){
   const {env,provider:source,request}=context,action=path.slice('/api/workflows'.length).replace(/^\//,''),method=request.method,body=method==='POST'?await bodyJson(request):{};
-  if(method==='GET'&&!action){const [rows,active]=await Promise.all([env.MOSS_DB.prepare('SELECT name FROM workflows ORDER BY name').all(),getActiveWorkflow(env,source)]);let runtime=null,remote=null,sync_error=null;try{runtime=await runtimeFor(context);if(runtime.phase==='ready')remote=await (await gatewayFetch(context,'/workflow',{runtime})).json();}catch{if(runtime?.phase==='ready')sync_error='GPU 工作流状态尚未确认';}const online=runtime?.phase==='ready',verified=!!remote&&remote.active===(active?.name||null)&&(!active||remote.workflow_hash===active.workflow_hash);return {active:active?.name||null,names:rows.results.map(x=>x.name),persistent:true,online,sync_error,placeholders:['%prompt%','%negative%','%width%','%height%','%seed%','%steps%','%cfg%','%lora_strength%'],workflow_hash:active?.workflow_hash||null,runtime_hash:remote?.workflow_hash||null,runtime_active:remote?.active||null,runtime_verified:verified,sync_state:online?(verified?(active?'active':'builtin'):'pending'):'offline'};}
+  if(method==='GET'&&!action){const [rows,active]=await Promise.all([env.KOMA_DB.prepare('SELECT name FROM workflows ORDER BY name').all(),getActiveWorkflow(env,source)]);let runtime=null,remote=null,sync_error=null;try{runtime=await runtimeFor(context);if(runtime.phase==='ready')remote=await (await gatewayFetch(context,'/workflow',{runtime})).json();}catch{if(runtime?.phase==='ready')sync_error='GPU 工作流状态尚未确认';}const online=runtime?.phase==='ready',verified=!!remote&&remote.active===(active?.name||null)&&(!active||remote.workflow_hash===active.workflow_hash);return {active:active?.name||null,names:rows.results.map(x=>x.name),persistent:true,online,sync_error,placeholders:['%prompt%','%negative%','%width%','%height%','%seed%','%steps%','%cfg%','%lora_strength%'],workflow_hash:active?.workflow_hash||null,runtime_hash:remote?.workflow_hash||null,runtime_active:remote?.active||null,runtime_verified:verified,sync_state:online?(verified?(active?'active':'builtin'):'pending'):'offline'};}
   const existing=async(name)=>{const value=await getWorkflow(env,name||body.name||(await getActiveWorkflow(env,source))?.name||'');if(!value)throw new ApiError('没有这个工作流',404);return value;};
   if(method==='GET'&&action.startsWith('export/'))return (await existing(decodePath(action.slice(7)))).bundle;
   const prepareBundle=async(raw,sources)=>{
@@ -1033,8 +1033,8 @@ async function workflowApi(context,path){
     return {ok:true,active:stored.name,report,persistent:true,online:true,sync_state:'active',runtime_verified:true,workflow_hash:stored.workflow_hash,runtime_hash:report.workflow_hash};
   }
   if(method==='POST'&&action==='off'){let runtime;try{runtime=await runtimeFor(context);}catch{}if(runtime?.phase==='ready')await offRuntimeWorkflow(context);await setActiveWorkflow(env,source,null);return {ok:true,active:null};}
-  if(method==='POST'&&['map','sources'].includes(action)){const stored=await existing(body.name),active=await env.MOSS_DB.prepare('SELECT 1 FROM workflow_selection WHERE active=?').bind(stored.name).first();if(active&&action==='map')throw new ApiError('请先切回内置再修改正在使用的工作流',409);const bundle=action==='map'?applyMappings(stored.bundle,body.mappings):normalizeWorkflow(stored.bundle,body.sources);if(action==='sources'){const result=await env.MOSS_DB.prepare('UPDATE workflows SET bundle=?,revision=revision+1 WHERE name=? AND revision=? RETURNING name').bind(JSON.stringify(bundle),stored.name,stored.revision).first();if(!result)throw new ApiError('工作流在编辑期间已改变，请重新读取',409);return {ok:true,name:stored.name,report:await inspectWorkflow(bundle)};}const saved=await putWorkflow(env,stored.name,bundle,{overwrite:true});return {ok:true,name:saved.name,report:await inspectWorkflow(saved.bundle)};}
-  if(method==='DELETE'&&action&&!action.includes('/')){const stored=await existing(decodePath(action));await env.MOSS_DB.batch([env.MOSS_DB.prepare('UPDATE workflow_selection SET active=NULL WHERE active=?').bind(stored.name),env.MOSS_DB.prepare('DELETE FROM workflows WHERE name=?').bind(stored.name)]);return {ok:true,names:(await env.MOSS_DB.prepare('SELECT name FROM workflows ORDER BY name').all()).results.map(x=>x.name)};}
+  if(method==='POST'&&['map','sources'].includes(action)){const stored=await existing(body.name),active=await env.KOMA_DB.prepare('SELECT 1 FROM workflow_selection WHERE active=?').bind(stored.name).first();if(active&&action==='map')throw new ApiError('请先切回内置再修改正在使用的工作流',409);const bundle=action==='map'?applyMappings(stored.bundle,body.mappings):normalizeWorkflow(stored.bundle,body.sources);if(action==='sources'){const result=await env.KOMA_DB.prepare('UPDATE workflows SET bundle=?,revision=revision+1 WHERE name=? AND revision=? RETURNING name').bind(JSON.stringify(bundle),stored.name,stored.revision).first();if(!result)throw new ApiError('工作流在编辑期间已改变，请重新读取',409);return {ok:true,name:stored.name,report:await inspectWorkflow(bundle)};}const saved=await putWorkflow(env,stored.name,bundle,{overwrite:true});return {ok:true,name:saved.name,report:await inspectWorkflow(saved.bundle)};}
+  if(method==='DELETE'&&action&&!action.includes('/')){const stored=await existing(decodePath(action));await env.KOMA_DB.batch([env.KOMA_DB.prepare('UPDATE workflow_selection SET active=NULL WHERE active=?').bind(stored.name),env.KOMA_DB.prepare('DELETE FROM workflows WHERE name=?').bind(stored.name)]);return {ok:true,names:(await env.KOMA_DB.prepare('SELECT name FROM workflows ORDER BY name').all()).results.map(x=>x.name)};}
   throw new ApiError('没有这个工作流操作',404);
 }
 
@@ -1054,8 +1054,8 @@ export async function handleStorageApi(context,path){
   try{
     if(file){const name=decodePath(path.slice(7));if(['GET','HEAD'].includes(request.method))return await imageResponse(context,name);if(request.method==='PUT'){const result=await cacheImage(context,{name,bytes:await readBytes(request,MAX_IMAGE)});return json({ok:true,item:result});}throw new ApiError('Method not allowed',405);}
     if(path==='/api/artist-library'){
-      if(request.method==='GET'){const row=await env.MOSS_DB.prepare('SELECT revision,entries FROM artist_library WHERE id=1').first();return json({revision:row.revision,entries:JSON.parse(row.entries)});}
-      if(request.method!=='PUT')throw new ApiError('Method not allowed',405);const body=await bodyJson(request),entries=artistEntries(body.entries);if(!Number.isInteger(body.revision)||body.revision<0)throw new ApiError('需要有效的 revision，请先读取画师串库');const row=await env.MOSS_DB.prepare('UPDATE artist_library SET revision=revision+1,entries=? WHERE id=1 AND revision=? RETURNING revision,entries').bind(JSON.stringify(entries),body.revision).first();if(!row)throw new ApiError('画师串库已在另一个面板更新，请重新读取后再保存',409);return json({revision:row.revision,entries:JSON.parse(row.entries)});
+      if(request.method==='GET'){const row=await env.KOMA_DB.prepare('SELECT revision,entries FROM artist_library WHERE id=1').first();return json({revision:row.revision,entries:JSON.parse(row.entries)});}
+      if(request.method!=='PUT')throw new ApiError('Method not allowed',405);const body=await bodyJson(request),entries=artistEntries(body.entries);if(!Number.isInteger(body.revision)||body.revision<0)throw new ApiError('需要有效的 revision，请先读取画师串库');const row=await env.KOMA_DB.prepare('UPDATE artist_library SET revision=revision+1,entries=? WHERE id=1 AND revision=? RETURNING revision,entries').bind(JSON.stringify(entries),body.revision).first();if(!row)throw new ApiError('画师串库已在另一个面板更新，请重新读取后再保存',409);return json({revision:row.revision,entries:JSON.parse(row.entries)});
     }
     if(path==='/api/settings'){if(request.method==='GET')return json({settings:await getUserSettings(env)});if(!['PUT','POST'].includes(request.method))throw new ApiError('Method not allowed',405);const body=await bodyJson(request);return json({ok:true,settings:await saveUserSettings(env,body.settings||body)});}
     if(path==='/api/workflows/credentials'){if(request.method==='GET'){const values=await loadCredentials(env);return json({configured:Object.fromEntries(['huggingface','civitai','github'].map(x=>[x,!!values[x]]))});}if(request.method==='PUT')return json(await saveCredentials(env,await bodyJson(request)));throw new ApiError('Method not allowed',405);}
@@ -1069,13 +1069,13 @@ export async function handleStorageApi(context,path){
       if(!name&&typeof body.url==='string'){let url;try{url=new URL(body.url,request.url);}catch{throw new ApiError('图片 URL 无效');}if(url.origin!==context.origin||!url.pathname.startsWith(context.base+'/files/'))throw new ApiError('请提供当前生成结果的文件名');name=decodePath(url.pathname.split('/').pop());}
       imageName(name);
       if(body.provider&&body.provider!==context.provider)throw new ApiError('图片来源无效');
-      if(!await env.MOSS_IMAGES.head(imageKey(context.provider,name)))throw new ApiError('图片尚未缓存',404);
+      if(!await env.KOMA_IMAGES.head(imageKey(context.provider,name)))throw new ApiError('图片尚未缓存',404);
       let recorded=await recordGenerated(context,{name,metadata:body});
       if(!recorded.cloud_url){
         const cfg=await loadCloudGalleryConfig(env).catch(()=>null);
         if(cfg?.enabled&&cfg?.auto_sync&&cfg?.endpoint){
           try{
-            const obj=await env.MOSS_IMAGES.get(imageKey(context.provider,name));
+            const obj=await env.KOMA_IMAGES.get(imageKey(context.provider,name));
             if(obj){
               const remote=await pushToCloud(cfg,new Uint8Array(await obj.arrayBuffer()),name);
               recorded=await recordGenerated(context,{name,metadata:{cloud_url:remote.url,cloud_provider:remote.provider,cloud_synced_at:Date.now()}});
@@ -1097,12 +1097,12 @@ export async function handleStorageApi(context,path){
       if(parts.length===2&&request.method==='DELETE'){
         const source=provider(parts[0]),name=imageName(decodePath(parts[1]||''));
         if(source!==context.provider)throw new ApiError('图片不存在',404);
-        const existingRow=await env.MOSS_DB.prepare('SELECT metadata FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
-        const result=await env.MOSS_DB.batch([
-          env.MOSS_DB.prepare('INSERT OR IGNORE INTO gallery_deleted(provider,name,deleted_at) VALUES (?,?,?)').bind(source,name,Date.now()),
-          env.MOSS_DB.prepare('DELETE FROM gallery_images WHERE provider=? AND name=?').bind(source,name),
+        const existingRow=await env.KOMA_DB.prepare('SELECT metadata FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
+        const result=await env.KOMA_DB.batch([
+          env.KOMA_DB.prepare('INSERT OR IGNORE INTO gallery_deleted(provider,name,deleted_at) VALUES (?,?,?)').bind(source,name,Date.now()),
+          env.KOMA_DB.prepare('DELETE FROM gallery_images WHERE provider=? AND name=?').bind(source,name),
         ]);
-        await env.MOSS_IMAGES.delete(imageKey(source,name));
+        await env.KOMA_IMAGES.delete(imageKey(source,name));
         await purgeMediaCache(context,source,name);
         let cloudDeleted=false;
         const existingMeta=existingRow?safeParseMeta(existingRow.metadata):null;

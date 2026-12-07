@@ -15,7 +15,7 @@ const info = {
 test('portable workflows retain original graph and GPU-compatible canonical hash', async () => {
   const bundle = normalizeWorkflow({ prompt: graph });
   assert.deepEqual(bundle.workflow, graph);
-  const python = spawnSync(process.env.MOSS_TEST_PYTHON || 'python', ['-c', 'import sys,json,hashlib; print(hashlib.sha256(json.dumps(json.load(sys.stdin),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest())'], { input: JSON.stringify(graph), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, windowsHide: true });
+  const python = spawnSync(process.env.KOMA_TEST_PYTHON || 'python', ['-c', 'import sys,json,hashlib; print(hashlib.sha256(json.dumps(json.load(sys.stdin),sort_keys=True,separators=(",",":"),ensure_ascii=False).encode()).hexdigest())'], { input: JSON.stringify(graph), encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, windowsHide: true });
   assert.equal(python.status, 0, python.stderr);
   assert.equal(await workflowHash(bundle), python.stdout.trim());
   assert.equal(await workflowHash({ ...bundle, sources: { models: { 'loras/artist/style.safetensors': 'https://example.com/style' }, nodes: {} } }), await workflowHash(bundle));

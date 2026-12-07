@@ -230,23 +230,23 @@ def test_queue_wait_expires_before_submitting_job(services, monkeypatch):
 def test_nginx_stripped_subpath_routes_and_image_urls(services, monkeypatch):
     gateway, panel = services
     connect_panel(gateway, panel, monkeypatch)
-    monkeypatch.setattr(panel, "BASE_PATH", "/moss")
+    monkeypatch.setattr(panel, "BASE_PATH", "/koma")
     async def nginx(scope, receive, send):
         scope = dict(scope)
-        scope["path"] = scope["path"].removeprefix("/moss") or "/"
+        scope["path"] = scope["path"].removeprefix("/koma") or "/"
         scope["raw_path"] = scope["path"].encode()
         await panel.app(scope, receive, send)
     client = TestClient(nginx, base_url="https://panel.example")
-    result = client.post("/moss/v1/images/generations", json={"prompt": "x", "response_format": "url"}, headers=CLIENT_AUTH)
+    result = client.post("/koma/v1/images/generations", json={"prompt": "x", "response_format": "url"}, headers=CLIENT_AUTH)
     assert result.status_code == 200
     image_url = result.json()["data"][0]["url"]
-    assert image_url.startswith('https://panel.example/moss/files/')
+    assert image_url.startswith('https://panel.example/koma/files/')
     image = client.get(image_url, headers=CLIENT_AUTH)
     assert image.status_code == 200 and image.content == PNG
     assert image.headers['cache-control'].startswith('private,')
-    session = {"Cookie": "moss_session=" + panel.make_session_token()}
-    assert '<base href="/moss/"' in client.get("/moss/", headers=session).text
-    assert client.get("/moss/", follow_redirects=False).headers["location"] == "/moss/login"
+    session = {"Cookie": "koma_session=" + panel.make_session_token()}
+    assert '<base href="/koma/"' in client.get("/koma/", headers=session).text
+    assert client.get("/koma/", follow_redirects=False).headers["location"] == "/koma/login"
 
 
 def test_sync_restores_missing_file_with_retained_selection(tmp_path):

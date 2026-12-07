@@ -17,7 +17,7 @@ response.raise_for_status()
 kernels = response.json()
 if len(kernels) != 1:
     raise SystemExit('Expected a single existing notebook kernel')
-session = SessionState(name='moss-colab', endpoint=assignment.endpoint, token=info.token,
+session = SessionState(name='koma-colab', endpoint=assignment.endpoint, token=info.token,
                        url=info.url, token_expires_at=info.expires_at(),
                        variant=assignment.variant.name, accelerator=assignment.accelerator.value,
                        machine_shape=assignment.machine_shape.name, kernel_id=kernels[0]['id'])

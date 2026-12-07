@@ -23,7 +23,7 @@ def sign_discovery(url: str, kernel: str, instance: str, key: str, now: int | No
         raise ValueError("invalid discovery configuration")
     payload = {"version": 1, "url": url, "kernel": kernel, "instance": instance,
                "issued_at": int(time.time() if now is None else now), "nonce": secrets.token_hex(16)}
-    return {**payload, "signature": _mac(key, "moss-discovery-v1", payload)}
+    return {**payload, "signature": _mac(key, "koma-discovery-v1", payload)}
 
 
 def verify_discovery(message: object, kernel: str, key: str, now: int | None = None) -> dict | None:
@@ -48,7 +48,7 @@ def verify_discovery(message: object, kernel: str, key: str, now: int | None = N
     if age < -300 or age > MAX_AGE or not isinstance(signature, str):
         return None
     try:
-        valid = hmac.compare_digest(signature, _mac(key, "moss-discovery-v1", payload))
+        valid = hmac.compare_digest(signature, _mac(key, "koma-discovery-v1", payload))
     except (TypeError, ValueError):
         return None
     return payload if valid else None
@@ -58,7 +58,7 @@ def identity_proof(challenge: str, instance: str, kernel: str, key: str) -> dict
     if not key or not HEX_ID.fullmatch(challenge):
         raise ValueError("invalid identity challenge")
     payload = {"challenge": challenge, "instance": instance, "kernel": kernel}
-    return {**payload, "proof": _mac(key, "moss-identity-v1", payload)}
+    return {**payload, "proof": _mac(key, "koma-identity-v1", payload)}
 
 
 def verify_identity(response: object, challenge: str, kernel: str, key: str,

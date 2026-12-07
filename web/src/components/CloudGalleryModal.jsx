@@ -96,7 +96,7 @@ export default function CloudGalleryModal({
 
   const sampleShare = useMemo(() => {
     const base = endpoint.trim().replace(/\/+$/, '') || 'https://img.example.com';
-    return formatShareLink(`${base}/file/moss_sample.png`, linkFormat, 'MOSS 作品');
+    return formatShareLink(`${base}/file/koma_sample.png`, linkFormat, 'MOSS 作品');
   }, [endpoint, linkFormat]);
 
   if (!open) return null;

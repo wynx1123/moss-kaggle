@@ -44,27 +44,27 @@ export function publicRuntime(state) {
 export function bootstrapCode({ provider, controlUrl, requestId, ticket, background = false, marker = '' }) {
   // The notebook stores a single-use ticket, never the long-lived OAuth/API key.
   const code = `import json,pathlib,urllib.request,hashlib,tarfile,subprocess,sys,runpy,os
-_moss_request_id=${JSON.stringify(requestId)}
-_moss_control=${JSON.stringify(controlUrl)}
-_moss_body=json.dumps({'ticket':${JSON.stringify(ticket)},'request_id':_moss_request_id,'provider':${JSON.stringify(provider)}}).encode()
-_moss_req=urllib.request.Request(_moss_control+'/api/runtime-bootstrap',data=_moss_body,headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0'})
-with urllib.request.urlopen(_moss_req,timeout=30) as _moss_response: _moss_config=json.loads(_moss_response.read())
-_moss_work=pathlib.Path('/content/moss-edge' if ${JSON.stringify(provider)}=='colab' else '/kaggle/working/moss-edge')
-_moss_work.mkdir(parents=True,exist_ok=True)
-_moss_archive=_moss_work/'source.tar.gz'
-_moss_source_req=urllib.request.Request(_moss_config['source_url'],headers={'User-Agent':'Mozilla/5.0'})
-with urllib.request.urlopen(_moss_source_req,timeout=120) as _moss_source_response, _moss_archive.open('wb') as _moss_source_file:
- import shutil as _moss_shutil; _moss_shutil.copyfileobj(_moss_source_response,_moss_source_file)
-if hashlib.sha256(_moss_archive.read_bytes()).hexdigest()!=_moss_config['source_sha256']: raise RuntimeError('MOSS source checksum mismatch')
-_moss_root=_moss_work/'source'; _moss_root.mkdir(exist_ok=True)
-with tarfile.open(_moss_archive) as _moss_tar: _moss_tar.extractall(_moss_root,filter='data')
-_moss_config_path=_moss_work/'runtime.json'; _moss_config_path.write_text(json.dumps(_moss_config)); _moss_config_path.chmod(0o600)
+_koma_request_id=${JSON.stringify(requestId)}
+_koma_control=${JSON.stringify(controlUrl)}
+_koma_body=json.dumps({'ticket':${JSON.stringify(ticket)},'request_id':_koma_request_id,'provider':${JSON.stringify(provider)}}).encode()
+_koma_req=urllib.request.Request(_koma_control+'/api/runtime-bootstrap',data=_koma_body,headers={'Content-Type':'application/json','User-Agent':'Mozilla/5.0'})
+with urllib.request.urlopen(_koma_req,timeout=30) as _koma_response: _koma_config=json.loads(_koma_response.read())
+_koma_work=pathlib.Path('/content/koma-edge' if ${JSON.stringify(provider)}=='colab' else '/kaggle/working/koma-edge')
+_koma_work.mkdir(parents=True,exist_ok=True)
+_koma_archive=_koma_work/'source.tar.gz'
+_koma_source_req=urllib.request.Request(_koma_config['source_url'],headers={'User-Agent':'Mozilla/5.0'})
+with urllib.request.urlopen(_koma_source_req,timeout=120) as _koma_source_response, _koma_archive.open('wb') as _koma_source_file:
+ import shutil as _koma_shutil; _koma_shutil.copyfileobj(_koma_source_response,_koma_source_file)
+if hashlib.sha256(_koma_archive.read_bytes()).hexdigest()!=_koma_config['source_sha256']: raise RuntimeError('MOSS source checksum mismatch')
+_koma_root=_koma_work/'source'; _koma_root.mkdir(exist_ok=True)
+with tarfile.open(_koma_archive) as _koma_tar: _koma_tar.extractall(_koma_root,filter='data')
+_koma_config_path=_koma_work/'runtime.json'; _koma_config_path.write_text(json.dumps(_koma_config)); _koma_config_path.chmod(0o600)
 `;
-  if (background) return code + `with (_moss_work/'runtime.log').open('ab') as _moss_log:
- _moss_process=subprocess.Popen([sys.executable,'-u',str(_moss_root/'cloudflare/runtime-bootstrap/main.py'),str(_moss_config_path)],stdout=_moss_log,stderr=subprocess.STDOUT,start_new_session=True)
+  if (background) return code + `with (_koma_work/'runtime.log').open('ab') as _koma_log:
+ _koma_process=subprocess.Popen([sys.executable,'-u',str(_koma_root/'cloudflare/runtime-bootstrap/main.py'),str(_koma_config_path)],stdout=_koma_log,stderr=subprocess.STDOUT,start_new_session=True)
 print(${JSON.stringify(marker)})
 `;
-  return code + `sys.argv=[str(_moss_root/'cloudflare/runtime-bootstrap/main.py'),str(_moss_config_path)]
+  return code + `sys.argv=[str(_koma_root/'cloudflare/runtime-bootstrap/main.py'),str(_koma_config_path)]
 runpy.run_path(sys.argv[0],run_name='__main__')
 `;
 }
@@ -140,25 +140,25 @@ export class RuntimeController {
     if (state.phase !== 'off' && state.phase !== 'error') return { ok: true, confirmed: state.phase === 'ready', action, message: '当前开机请求已记录' };
     if (state.endpoint || state.pending_allocation || state.submit_uncertain) throw new RuntimeApiError('previous ownership unresolved', 409);
     const configured = { ...this.env, ...await this.configLoader() };
-    const keys = ['MOSS_COLAB_OAUTH', 'MOSS_KAGGLE_CREDENTIALS', 'MOSS_KAGGLE_USERNAME', 'MOSS_KAGGLE_KEY', 'MOSS_KAGGLE_API_TOKEN',
-      'MOSS_KAGGLE_KERNEL', 'MOSS_MODEL_DATASET', 'MOSS_COLAB_ACCELERATOR', 'MOSS_RUNTIME_SOURCE_URL', 'MOSS_RUNTIME_SOURCE_SHA256'];
+    const keys = ['KOMA_COLAB_OAUTH', 'KOMA_KAGGLE_CREDENTIALS', 'KOMA_KAGGLE_USERNAME', 'KOMA_KAGGLE_KEY', 'KOMA_KAGGLE_API_TOKEN',
+      'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET', 'KOMA_COLAB_ACCELERATOR', 'KOMA_RUNTIME_SOURCE_URL', 'KOMA_RUNTIME_SOURCE_SHA256'];
     const config = Object.fromEntries(keys.filter(key => configured[key] !== undefined).map(key => [key, configured[key]]));
     // Validate source and essential credentials before applying any GPU request.
-    config.MOSS_RUNTIME_SOURCE_URL ||= new URL('/api/runtime-source', origin).href;
-    if (!config.MOSS_RUNTIME_SOURCE_SHA256 && this.env.MOSS_IMAGES) {
-      const source = await this.env.MOSS_IMAGES.head('runtime/source.tar.gz');
-      config.MOSS_RUNTIME_SOURCE_SHA256 = source?.customMetadata?.sha256;
+    config.KOMA_RUNTIME_SOURCE_URL ||= new URL('/api/runtime-source', origin).href;
+    if (!config.KOMA_RUNTIME_SOURCE_SHA256 && this.env.KOMA_IMAGES) {
+      const source = await this.env.KOMA_IMAGES.head('runtime/source.tar.gz');
+      config.KOMA_RUNTIME_SOURCE_SHA256 = source?.customMetadata?.sha256;
     }
-    if (!/^https:\/\//.test(config.MOSS_RUNTIME_SOURCE_URL || '') || !/^[a-f0-9]{64}$/.test(config.MOSS_RUNTIME_SOURCE_SHA256 || ''))
+    if (!/^https:\/\//.test(config.KOMA_RUNTIME_SOURCE_URL || '') || !/^[a-f0-9]{64}$/.test(config.KOMA_RUNTIME_SOURCE_SHA256 || ''))
       throw new RuntimeApiError('runtime source is not published', 503);
     const credentials = kaggleCredentials(config);
-    const workflowMode = config.MOSS_MODEL_DATASET === '';
+    const workflowMode = config.KOMA_MODEL_DATASET === '';
     // Dataset models do not include every custom node/model in the selected
     // workflow. Freeze that selection in both modes so bootstrap installs it.
     const active = await this.workflowLoader(provider);
     if (workflowMode && !active) throw new RuntimeApiError('请先导入并选择工作流，或在配置页指定模型数据集', 409);
     if ((!workflowMode || provider === 'kaggle') && (!credentials.username || !credentials.key)) throw new RuntimeApiError('模型数据集不可访问，请授权或在配置页更换', 401);
-    if (provider === 'colab' && !config.MOSS_COLAB_OAUTH) throw new RuntimeApiError('Colab OAuth configuration required', 401);
+    if (provider === 'colab' && !config.KOMA_COLAB_OAUTH) throw new RuntimeApiError('Colab OAuth configuration required', 401);
     const source = new URL(origin);
     if (source.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(source.hostname)) throw new RuntimeApiError('HTTPS controller required', 400);
     const requestId = randomId(), ticket = randomId() + randomId();
@@ -204,14 +204,14 @@ export class RuntimeController {
         deployment_uncertain: false, source_ticket_hash: sourceHash, source_ticket_expires: this.now() / 1000 + 20 * 60,
         updated_at: this.now() / 1000 });
     });
-    const sourceUrl = new URL(config.MOSS_RUNTIME_SOURCE_URL);
+    const sourceUrl = new URL(config.KOMA_RUNTIME_SOURCE_URL);
     sourceUrl.searchParams.set('provider', state.provider);
     sourceUrl.searchParams.set('request_id', state.request_id);
     sourceUrl.searchParams.set('source_token', sourceTicket);
-    return { provider: state.provider, request_id: state.request_id, instance: state.instance, kernel: state.provider === 'colab' ? 'colab:moss-cloudflare' : new KaggleClient(config).ref(),
+    return { provider: state.provider, request_id: state.request_id, instance: state.instance, kernel: state.provider === 'colab' ? 'colab:koma-cloudflare' : new KaggleClient(config).ref(),
       control_url: state.control_url, gateway_key: state.gateway_key, policy: state.policy,
-      source_url: sourceUrl.href, source_sha256: config.MOSS_RUNTIME_SOURCE_SHA256,
-      model_dataset: config.MOSS_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
+      source_url: sourceUrl.href, source_sha256: config.KOMA_RUNTIME_SOURCE_SHA256,
+      model_dataset: config.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
       setup_mode: state.setup_mode || 'dataset', workflow_bundle: workflow?.bundle,
       download_credentials: downloadCredentials,
       kaggle_credentials: state.provider === 'colab' && state.setup_mode !== 'workflow' ? kaggleCredentials(config) : undefined };
@@ -223,10 +223,10 @@ export class RuntimeController {
   }
   async policyProof(challenge, kernel, kind = 'policy') {
     const state = await this.read();
-    const expected = state.provider === 'colab' ? 'colab:moss-cloudflare' : this.clients(state).kaggle.ref();
+    const expected = state.provider === 'colab' ? 'colab:koma-cloudflare' : this.clients(state).kaggle.ref();
     if (kernel !== expected || !/^[a-f0-9]{32}$/.test(challenge)) throw new RuntimeApiError('power challenge', 404);
     const payload = { challenge, kernel, desired: state.desired, ...(kind === 'policy' ? { policy: state.policy } : {}) };
-    return { ...payload, proof: await signed(state.gateway_key, 'moss-power-v1', payload) };
+    return { ...payload, proof: await signed(state.gateway_key, 'koma-power-v1', payload) };
   }
   async runtimeReport(body, authorization) {
     const state = await this.read();
@@ -249,11 +249,11 @@ export class RuntimeController {
       'Content-Type': 'application/json', Accept: 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, timeout);
   }
   async checkIdentity(state) {
-    const challenge = randomId(), kernel = state.provider === 'colab' ? 'colab:moss-cloudflare' : this.clients(state).kaggle.ref();
+    const challenge = randomId(), kernel = state.provider === 'colab' ? 'colab:koma-cloudflare' : this.clients(state).kaggle.ref();
     const identity = await this.gateway(state, '/identity?challenge=' + challenge);
     const payload = { challenge, instance: state.instance, kernel };
     if (identity.challenge !== challenge || identity.instance !== state.instance || identity.kernel !== kernel ||
-        !await equalSecret(identity.proof, await signed(state.gateway_key, 'moss-identity-v1', payload))) throw new RuntimeApiError('gateway ownership proof', 403);
+        !await equalSecret(identity.proof, await signed(state.gateway_key, 'koma-identity-v1', payload))) throw new RuntimeApiError('gateway ownership proof', 403);
     const health = await this.gateway(state, '/health');
     if (!health.comfy_ready) throw new RuntimeApiError('ComfyUI not ready', 503);
     return health;
@@ -329,14 +329,14 @@ export class RuntimeController {
     const kernel = await colab.kernel(assignment, state.kernel_id);
     stage = 'colab-persist-dispatch';
     await this.update({ kernel_id: kernel.id, deploy_dispatched: true, deployment_uncertain: true, phase: 'deploying', detail: '正在下载源码并启动 Colab 部署' });
-    const marker = 'MOSS_BOOTSTRAP_ACCEPTED_' + state.request_id;
+    const marker = 'KOMA_BOOTSTRAP_ACCEPTED_' + state.request_id;
     stage = 'colab-bootstrap-prepare';
     const code = bootstrapCode({ provider: 'colab', controlUrl: state.control_url,
       requestId: state.request_id, ticket: state.bootstrap_ticket, background: true, marker });
     stage = 'colab-execute';
     await colab.execute(assignment, kernel.id, code, marker);
     await this.update({ deployment_uncertain: false });
-    } catch (error) { error.moss_stage ||= stage; throw error; }
+    } catch (error) { error.koma_stage ||= stage; throw error; }
   }
   async bootKaggle(state) {
     const { kaggle } = this.clients(state);
@@ -408,8 +408,8 @@ export class RuntimeController {
       }
     } catch (error) {
       const state = await this.read();
-      console.error('MOSS_COLAB_DIAGNOSTIC', JSON.stringify({ provider: state.provider,
-        stage: error.moss_stage || 'runtime-advance', type: error.name || 'Error', status: error.status || 0,
+      console.error('KOMA_COLAB_DIAGNOSTIC', JSON.stringify({ provider: state.provider,
+        stage: error.koma_stage || 'runtime-advance', type: error.name || 'Error', status: error.status || 0,
         message: safeRuntimeError(error, state.start_config) }));
       const permanent = error instanceof RuntimeApiError && [400, 401, 403, 412, 429].includes(error.status);
       // Publish only controlled service/status/class fields, never response text.
@@ -426,7 +426,7 @@ export class RuntimeController {
     }
   }
   context(state) { return { env: this.env, provider: state.provider, origin: state.origin, base: state.base,
-    request: new Request(state.control_url + '/', { headers: { Authorization: 'Bearer ' + this.env.MOSS_API_KEY } }) }; }
+    request: new Request(state.control_url + '/', { headers: { Authorization: 'Bearer ' + this.env.KOMA_API_KEY } }) }; }
   async submitGeneration(input) {
     if (!input || !['openai', 'nai'].includes(input.protocol) || !input.body || typeof input.body !== 'object') throw new RuntimeApiError('generation request', 400);
     const id = input.id || randomId();
@@ -482,10 +482,10 @@ export class RuntimeController {
       if (!claimed) return;
     }
     let result;
-    try { result = await this.gateway(state, '/moss-jobs/' + job.id); }
+    try { result = await this.gateway(state, '/koma-jobs/' + job.id); }
     catch (error) {
       if (!(error instanceof RuntimeApiError) || error.status !== 404) throw error;
-      result = await this.gateway(state, '/moss-jobs', 'POST', { id: job.id, body: job.gateway_body, protocol: job.protocol });
+      result = await this.gateway(state, '/koma-jobs', 'POST', { id: job.id, body: job.gateway_body, protocol: job.protocol });
     }
     if (result.phase === 'complete') {
       const saved = await this.persistResult(context, result.result, job.body);

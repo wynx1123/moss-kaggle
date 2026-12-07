@@ -44,30 +44,30 @@ class Comfy(H):
 comfy = HTTPServer(('127.0.0.1', args.comfy_port), Comfy)
 threading.Thread(target=comfy.serve_forever, daemon=True).start()
 os.environ.update(COMFY_URL=f'http://127.0.0.1:{args.comfy_port}',
-                  MOSS_API_KEY='standalone-fixture-gateway-key', MOSS_LORA='',
-                  MOSS_OUT_DIR=str(args.workspace / 'images'), MOSS_WF_DIR=str(args.workspace / 'workflows'),
-                  MOSS_KERNEL='test/direct-gpu', MOSS_DEFAULT_STEPS='8', MOSS_TIMEOUT='20')
-import moss_api
+                  KOMA_API_KEY='standalone-fixture-gateway-key', KOMA_LORA='',
+                  KOMA_OUT_DIR=str(args.workspace / 'images'), KOMA_WF_DIR=str(args.workspace / 'workflows'),
+                  KOMA_KERNEL='test/direct-gpu', KOMA_DEFAULT_STEPS='8', KOMA_TIMEOUT='20')
+import koma_api
 from fastapi import Request
 import importlib.util
 
-os.environ['MOSS_EDGE_JOBS_DIR'] = str(args.workspace / 'jobs')
+os.environ['KOMA_EDGE_JOBS_DIR'] = str(args.workspace / 'jobs')
 jobs_spec = importlib.util.spec_from_file_location('fixture_edge_jobs', ROOT / 'cloudflare/runtime-bootstrap/jobs.py')
 edge_jobs = importlib.util.module_from_spec(jobs_spec)
 jobs_spec.loader.exec_module(edge_jobs)
-edge_jobs.attach_jobs(moss_api)
+edge_jobs.attach_jobs(koma_api)
 
 
-@moss_api.app.get('/__fixture/stats')
+@koma_api.app.get('/__fixture/stats')
 async def fixture_stats():
     return {**stats, 'prompt': SEEN['prompt']}
 
 
-@moss_api.app.middleware('http')
+@koma_api.app.middleware('http')
 async def count_install(request: Request, call_next):
     if request.url.path == '/workflow/install' and request.method == 'POST':
         stats['installations'] += 1
     return await call_next(request)
 
 
-uvicorn.run(moss_api.app, host='127.0.0.1', port=args.port, log_level='error')
+uvicorn.run(koma_api.app, host='127.0.0.1', port=args.port, log_level='error')

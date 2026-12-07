@@ -8,18 +8,18 @@ import {
 } from './recentResults.js';
 
 test('extractRecentFilename parses both explicit name and moss image URL', () => {
-  assert.equal(extractRecentFilename({ name: 'moss_1700000000_aaaaaaaa.png' }), 'moss_1700000000_aaaaaaaa.png');
+  assert.equal(extractRecentFilename({ name: 'koma_1700000000_aaaaaaaa.png' }), 'koma_1700000000_aaaaaaaa.png');
   assert.equal(
-    extractRecentFilename({ url: 'https://panel.example/moss/files/moss_1700000001_bbbbbbbb.png?x=1' }),
-    'moss_1700000001_bbbbbbbb.png',
+    extractRecentFilename({ url: 'https://panel.example/koma/files/koma_1700000001_bbbbbbbb.png?x=1' }),
+    'koma_1700000001_bbbbbbbb.png',
   );
   assert.equal(extractRecentFilename({ url: '/other/foo.png' }), '');
 });
 
 test('mergeRecentItemsIntoHistory respects skipJob and deletedIds', () => {
-  const a = 'moss_1700000000_aaaaaaaa.png';
-  const b = 'moss_1700000001_bbbbbbbb.png';
-  const c = 'moss_1700000002_cccccccc.png';
+  const a = 'koma_1700000000_aaaaaaaa.png';
+  const b = 'koma_1700000001_bbbbbbbb.png';
+  const c = 'koma_1700000002_cccccccc.png';
   const deletedIds = new Set(['kaggle:' + b]);
   const res = mergeRecentItemsIntoHistory(
     [],
@@ -35,7 +35,7 @@ test('mergeRecentItemsIntoHistory respects skipJob and deletedIds', () => {
 });
 
 test('mergeSingleResultIntoHistory upgrades existing entry in place without duplicating', () => {
-  const name = 'moss_1700000004_eeeeeeee.png';
+  const name = 'koma_1700000004_eeeeeeee.png';
   const prev = [{ name, url: '/files/' + name, galleryOnly: true, prompt: 'raw' }];
   const next = mergeSingleResultIntoHistory(prev, { name, url: '/files/' + name, basePrompt: 'base', wf: 'wf1' });
   assert.equal(next.length, 1);

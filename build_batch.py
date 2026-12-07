@@ -6,17 +6,17 @@ import pathlib
 import textwrap
 
 HERE = pathlib.Path(__file__).parent
-API_SRC = (HERE / "moss_api.py").read_text(encoding="utf-8")
-SECURITY_SRC = (HERE / "moss_security.py").read_text(encoding="utf-8")
+API_SRC = (HERE / "koma_api.py").read_text(encoding="utf-8")
+SECURITY_SRC = (HERE / "koma_security.py").read_text(encoding="utf-8")
 WORKFLOW_SRC = (HERE / "workflow_support.py").read_text(encoding="utf-8")
 INSTALL_SRC = (HERE / "workflow_install.py").read_text(encoding="utf-8")
-CLEANUP_SRC = (HERE / "moss_cleanup_guard.py").read_text(encoding="utf-8")
-PROGRESS_SRC = (HERE / "moss_progress.py").read_text(encoding="utf-8")
-POWER_SRC = (HERE / "moss_power.py").read_text(encoding="utf-8")
-OUT = HERE / "batch" / "moss_batch.ipynb"
+CLEANUP_SRC = (HERE / "koma_cleanup_guard.py").read_text(encoding="utf-8")
+PROGRESS_SRC = (HERE / "koma_progress.py").read_text(encoding="utf-8")
+POWER_SRC = (HERE / "koma_power.py").read_text(encoding="utf-8")
+OUT = HERE / "batch" / "koma_batch.ipynb"
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
-NTFY = "moss-img-7f3a91"
+NTFY = "koma-img-7f3a91"
 DATASET_SLUG = "parklijie/moss-image-6lora-8step-dmd-models"   # API/metadata 用，带用户名
 DATASET_MOUNT = "moss-image-6lora-8step-dmd-models"           # /kaggle/input 下的挂载目录名，不带用户名
 
@@ -78,18 +78,18 @@ def record_startup(**values):
     pathlib.Path('/kaggle/working/startup_metrics.json').write_text(json.dumps(STARTUP_METRICS))
 KERNEL_ID = "parklijie/moss-anime-api2"
 INSTANCE_ID = uuid.uuid4().hex
-CONTROL_URL = os.environ.get("MOSS_CONTROL_URL", "https://wynx1123.cc.cd/moss")
+CONTROL_URL = os.environ.get("KOMA_CONTROL_URL", "https://wynx1123.cc.cd/koma")
 # 面板推送时替换为一次性凭证；源码不保存长期网关密钥。
-BOOTSTRAP_TICKET = "__MOSS_BOOTSTRAP_TICKET__"
-API_KEY = os.environ.get("MOSS_GATEWAY_KEY", "").strip()
-if BOOTSTRAP_TICKET != "__MOSS_" + "BOOTSTRAP_TICKET__":
-    from moss_power import fetch_bootstrap_key
+BOOTSTRAP_TICKET = "__KOMA_BOOTSTRAP_TICKET__"
+API_KEY = os.environ.get("KOMA_GATEWAY_KEY", "").strip()
+if BOOTSTRAP_TICKET != "__KOMA_" + "BOOTSTRAP_TICKET__":
+    from koma_power import fetch_bootstrap_key
     API_KEY = fetch_bootstrap_key(CONTROL_URL, KERNEL_ID, BOOTSTRAP_TICKET)
 if not API_KEY:
     from kaggle_secrets import UserSecretsClient
-    API_KEY = UserSecretsClient().get_secret("MOSS_GATEWAY_KEY").strip()
+    API_KEY = UserSecretsClient().get_secret("KOMA_GATEWAY_KEY").strip()
 if not API_KEY:
-    raise RuntimeError("Configure MOSS_GATEWAY_KEY in Kaggle Secrets before starting")
+    raise RuntimeError("Configure KOMA_GATEWAY_KEY in Kaggle Secrets before starting")
 NTFY_TOPIC = "{NTFY}"
 
 WORK = "/kaggle/working"
@@ -97,7 +97,7 @@ COMFY_DIR = f"{{WORK}}/ComfyUI"
 GATEWAY_PORT = 8000
 COMFY_PORT = 8188
 USE_TURBO = False
-from moss_power import start_lifecycle_guard
+from koma_power import start_lifecycle_guard
 # 控制台必须先部署支持 /api/power-state 的版本，再启动此 notebook。
 POWER_GUARD = start_lifecycle_guard(CONTROL_URL, KERNEL_ID, API_KEY,
     f"http://127.0.0.1:{{GATEWAY_PORT}}")
@@ -130,7 +130,7 @@ for sub in ("diffusion_models", "text_encoders", "vae", "loras", "loras/moss", "
     (MODELS / sub).mkdir(parents=True, exist_ok=True)
 
 # ---------- 1. 从持久化数据集挂载（开关机不丢，秒级就位） ----------
-from moss_power import locate_model_dataset
+from koma_power import locate_model_dataset
 SRC = locate_model_dataset('/kaggle/input', DATASET_MOUNT)
 DS = SRC.parent
 USED_DATASET = SRC.is_dir()
@@ -372,22 +372,22 @@ import os, subprocess, sys, time, urllib.request
 env = dict(os.environ)
 env.update({
     "COMFY_URL": f"http://127.0.0.1:{COMFY_PORT}",
-    "MOSS_COMFY_ROOT": COMFY_DIR, "MOSS_COMFY_LOG": f"{WORK}/comfy.log",
-    "MOSS_COMFY_PID_FILE": f"{WORK}/comfy.pid",
-    "MOSS_UNET": UNET_FILE, "MOSS_CLIP": CLIP_FILE, "MOSS_VAE": VAE_FILE,
-    "MOSS_LORA": LORA_FILE, "MOSS_LORA_STRENGTH": str(LORA_STRENGTH),
-    "MOSS_LORA_CLIP": str(LORA_CLIP_STRENGTH),
-    "MOSS_TURBO_LORA": DMD_USED if USE_TURBO else "",
-    "MOSS_TURBO_STRENGTH": "1.0",
-    "MOSS_UPSCALE_MODEL": UPSCALE_MODEL,
-    "MOSS_UPSCALE": "1" if UPSCALE_DEFAULT else "0",
-    "MOSS_DEFAULT_STEPS": "8" if USE_TURBO else "16",
-    "MOSS_DEFAULT_CFG": "1.0" if USE_TURBO else "2.5",
-    "MOSS_SAMPLER": "euler" if USE_TURBO else "er_sde",
-    "MOSS_SCHEDULER": "simple",
-    "MOSS_API_KEY": API_KEY,
-    "MOSS_INSTANCE_ID": INSTANCE_ID, "MOSS_KERNEL": KERNEL_ID,
-    "MOSS_OUT_DIR": f"{WORK}/api_out",
+    "KOMA_COMFY_ROOT": COMFY_DIR, "KOMA_COMFY_LOG": f"{WORK}/comfy.log",
+    "KOMA_COMFY_PID_FILE": f"{WORK}/comfy.pid",
+    "KOMA_UNET": UNET_FILE, "KOMA_CLIP": CLIP_FILE, "KOMA_VAE": VAE_FILE,
+    "KOMA_LORA": LORA_FILE, "KOMA_LORA_STRENGTH": str(LORA_STRENGTH),
+    "KOMA_LORA_CLIP": str(LORA_CLIP_STRENGTH),
+    "KOMA_TURBO_LORA": DMD_USED if USE_TURBO else "",
+    "KOMA_TURBO_STRENGTH": "1.0",
+    "KOMA_UPSCALE_MODEL": UPSCALE_MODEL,
+    "KOMA_UPSCALE": "1" if UPSCALE_DEFAULT else "0",
+    "KOMA_DEFAULT_STEPS": "8" if USE_TURBO else "16",
+    "KOMA_DEFAULT_CFG": "1.0" if USE_TURBO else "2.5",
+    "KOMA_SAMPLER": "euler" if USE_TURBO else "er_sde",
+    "KOMA_SCHEDULER": "simple",
+    "KOMA_API_KEY": API_KEY,
+    "KOMA_INSTANCE_ID": INSTANCE_ID, "KOMA_KERNEL": KERNEL_ID,
+    "KOMA_OUT_DIR": f"{WORK}/api_out",
 })
 
 def up(u, t=2):
@@ -404,7 +404,7 @@ else:
     subprocess.run(["bash", "-lc", f"fuser -k {GATEWAY_PORT}/tcp 2>/dev/null || true"], check=False)
     time.sleep(1)
     log = open(f"{WORK}/gateway.log", "wb")
-    subprocess.Popen([sys.executable, "-m", "uvicorn", "moss_api:app", "--host", "0.0.0.0",
+    subprocess.Popen([sys.executable, "-m", "uvicorn", "koma_api:app", "--host", "0.0.0.0",
                       "--port", str(GATEWAY_PORT), "--log-level", "warning"],
                      cwd=WORK, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
     for _ in range(90):
@@ -473,13 +473,13 @@ if not url:
 print("BASE_URL", url)
 open(f"{WORK}/BASE_URL.txt", "w").write(url)
 
-from moss_security import sign_discovery
+from koma_security import sign_discovery
 message = json.dumps(sign_discovery(url, KERNEL_ID, INSTANCE_ID, API_KEY))
 def publish(msg):
     for host in [f"https://ntfy.sh/{NTFY_TOPIC}"]:
         try:
             req = urllib.request.Request(host, data=msg.encode(), method="POST",
-                                         headers={"Title": "moss-url", "Tags": "rocket"})
+                                         headers={"Title": "koma-url", "Tags": "rocket"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 print("published:", host, r.status, r.read()[:80])
         except Exception as e:
@@ -512,7 +512,7 @@ print("KEEPALIVE exit - cell done, kernel will stop")
 cells = [
     md("# MOSS-Image 动漫生图 · OpenAI/NovelAI 双协议 API\n\n批处理版：由 `kaggle kernels push` 启动，"
        "URL 会发布到 ntfy topic `" + NTFY + "`。"),
-    code("%%writefile /kaggle/working/moss_power.py\n" + POWER_SRC),
+    code("%%writefile /kaggle/working/koma_power.py\n" + POWER_SRC),
     code(CONFIG),
     md("## 1 环境"),
     code(SETUP),
@@ -523,16 +523,16 @@ cells = [
     md("## 4 启动 ComfyUI"),
     code(START_COMFY),
     md("## 5 写入网关"),
-    code("%%writefile /kaggle/working/moss_security.py\n" + SECURITY_SRC),
+    code("%%writefile /kaggle/working/koma_security.py\n" + SECURITY_SRC),
     code("%%writefile /kaggle/working/workflow_support.py\n" + WORKFLOW_SRC),
     code("%%writefile /kaggle/working/workflow_install.py\n" + INSTALL_SRC),
-    code("%%writefile /kaggle/working/moss_cleanup_guard.py\n" + CLEANUP_SRC),
-    code("%%writefile /kaggle/working/moss_progress.py\n" + PROGRESS_SRC),
-    code("%%writefile /kaggle/working/moss_api.py\n" + API_SRC),
+    code("%%writefile /kaggle/working/koma_cleanup_guard.py\n" + CLEANUP_SRC),
+    code("%%writefile /kaggle/working/koma_progress.py\n" + PROGRESS_SRC),
+    code("%%writefile /kaggle/working/koma_api.py\n" + API_SRC),
     md("## 6 启动网关"),
     code(GATEWAY),
     md("## 7 可选热身自测（默认跳过，首次用户任务再加载模型）"),
-    code("if os.environ.get('MOSS_WARMUP', '0') == '1':\n" + textwrap.indent(SELFTEST.strip(), '    ') + "\nelse:\n    print('跳过自动生图热身：首次用户生成时读取模型')\n"),
+    code("if os.environ.get('KOMA_WARMUP', '0') == '1':\n" + textwrap.indent(SELFTEST.strip(), '    ') + "\nelse:\n    print('跳过自动生图热身：首次用户生成时读取模型')\n"),
     md("## 8 公网隧道"),
     code(TUNNEL),
     md("## 9 保活"),
@@ -550,7 +550,7 @@ OUT.write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
 meta = {
     "id": "parklijie/moss-anime-api2",
     "title": "moss-anime-api2",
-    "code_file": "moss_batch.ipynb",
+    "code_file": "koma_batch.ipynb",
     "language": "python",
     "kernel_type": "notebook",
     "is_private": True,

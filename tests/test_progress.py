@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from support.mock_comfy import PNG
-from moss_progress import ComfyProgress
+from koma_progress import ComfyProgress
 from test_regressions import KEY, services
 
 
@@ -66,7 +66,7 @@ def test_stream_validates_auth_and_one_image(services):
     for body in [{'prompt': 'x', 'n': 2}, {'prompt': ' '}, {'prompt': 'x', 'steps': 0}]:
         assert client.post('/generate-stream', json=body, headers={'Authorization': 'Bearer ' + KEY}).status_code == 422
     assert TestClient(panel.app).get('/progress.js', follow_redirects=False).status_code == 302
-    assert TestClient(panel.app).get('/progress.js', headers={'Cookie': 'moss_session=' + panel.make_session_token()}).status_code == 200
+    assert TestClient(panel.app).get('/progress.js', headers={'Cookie': 'koma_session=' + panel.make_session_token()}).status_code == 200
 
 
 def test_stream_final_and_error(services, monkeypatch):

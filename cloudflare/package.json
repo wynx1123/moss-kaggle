@@ -1,9 +1,9 @@
 {
-  "name": "moss-cloudflare-panel",
+  "name": "koma-cloudflare-panel",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Standalone Cloudflare MOSS Studio with Colab and Kaggle GPU runtimes",
+  "description": "Standalone Cloudflare Koma Studio with Colab and Kaggle GPU runtimes",
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "node scripts/build.mjs",

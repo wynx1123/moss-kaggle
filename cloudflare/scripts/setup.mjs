@@ -9,7 +9,7 @@ import { buildRuntimeBundle } from './runtime-bundle.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const wrangler = path.join(root, 'node_modules/wrangler/bin/wrangler.js');
 const configPath = path.join(root, 'wrangler.deploy.jsonc');
-const secretsPath = path.resolve(process.env.MOSS_SECRETS_FILE || path.join(root, '.deploy.secrets.json'));
+const secretsPath = path.resolve(process.env.KOMA_SECRETS_FILE || path.join(root, '.deploy.secrets.json'));
 
 function run(args, { capture = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -25,7 +25,7 @@ function run(args, { capture = false } = {}) {
 }
 async function optionalRead(filename) { try { return JSON.parse(await readFile(filename, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } }
 async function hiddenPassword(prompt) {
-  if (!process.stdin.isTTY) throw new Error('非交互部署请提供 MOSS_SECRETS_FILE JSON');
+  if (!process.stdin.isTTY) throw new Error('非交互部署请提供 KOMA_SECRETS_FILE JSON');
   process.stdout.write(prompt); process.stdin.setRawMode(true); process.stdin.resume();
   return new Promise((resolve, reject) => {
     let value = '';
@@ -59,9 +59,9 @@ export function mergeDeploymentConfig(template, existing) {
   return config;
 }
 export function prepareSecrets(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !['MOSS_PANEL_PASSWORD', 'MOSS_SECRET'].every(key => typeof value[key] === 'string' && value[key].trim())) throw new Error('Secrets JSON 缺少有效 MOSS_PANEL_PASSWORD 或 MOSS_SECRET');
-  if (Object.hasOwn(value, 'MOSS_API_KEY') && (typeof value.MOSS_API_KEY !== 'string' || !value.MOSS_API_KEY.trim())) throw new Error('MOSS_API_KEY 必须为非空字符串');
-  return { ...value, MOSS_API_KEY: value.MOSS_API_KEY ?? randomBytes(32).toString('base64url') };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !['KOMA_PANEL_PASSWORD', 'KOMA_SECRET'].every(key => typeof value[key] === 'string' && value[key].trim())) throw new Error('Secrets JSON 缺少有效 KOMA_PANEL_PASSWORD 或 KOMA_SECRET');
+  if (Object.hasOwn(value, 'KOMA_API_KEY') && (typeof value.KOMA_API_KEY !== 'string' || !value.KOMA_API_KEY.trim())) throw new Error('KOMA_API_KEY 必须为非空字符串');
+  return { ...value, KOMA_API_KEY: value.KOMA_API_KEY ?? randomBytes(32).toString('base64url') };
 }
 export function parseWhoami(value) {
   let result;
@@ -113,11 +113,11 @@ async function main() {
   if (config) config = mergeDeploymentConfig(template, config);
   if (!config) {
     if (update) throw new Error('尚未部署，请先运行 npm run setup');
-    if (!process.stdin.isTTY && !process.env.MOSS_WORKER_NAME) throw new Error('非交互部署需设置 MOSS_WORKER_NAME 和 MOSS_SECRETS_FILE');
+    if (!process.stdin.isTTY && !process.env.KOMA_WORKER_NAME) throw new Error('非交互部署需设置 KOMA_WORKER_NAME 和 KOMA_SECRETS_FILE');
     const input = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      const name = process.env.MOSS_WORKER_NAME || (await input.question('你的 Cloudflare 项目名 [moss-studio]：')).trim() || 'moss-studio';
-      const domain = process.env.MOSS_CUSTOM_DOMAIN || (process.stdin.isTTY ? (await input.question('自定义域名 [回车使用免费的 workers.dev 地址]：')).trim() : '');
+      const name = process.env.KOMA_WORKER_NAME || (await input.question('你的 Cloudflare 项目名 [koma-studio]：')).trim() || 'koma-studio';
+      const domain = process.env.KOMA_CUSTOM_DOMAIN || (process.stdin.isTTY ? (await input.question('自定义域名 [回车使用免费的 workers.dev 地址]：')).trim() : '');
       config = deploymentConfig(template, name, domain);
     } finally { input.close(); }
   }
@@ -125,23 +125,23 @@ async function main() {
     const value = await hiddenPassword('设置工作台登录密码（输入隐藏）：');
     if (value.length < 8) throw new Error('登录密码至少 8 个字符');
     if (value !== await hiddenPassword('再次输入登录密码：')) throw new Error('两次密码不一致');
-    secrets = { MOSS_PANEL_PASSWORD: value, MOSS_SECRET: randomBytes(32).toString('base64url'), MOSS_API_KEY: randomBytes(32).toString('base64url') };
+    secrets = { KOMA_PANEL_PASSWORD: value, KOMA_SECRET: randomBytes(32).toString('base64url'), KOMA_API_KEY: randomBytes(32).toString('base64url') };
     await writeFile(secretsPath, JSON.stringify(secrets, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); await chmod(secretsPath, 0o600);
   }
   const prepared = prepareSecrets(secrets);
-  if (prepared.MOSS_API_KEY !== secrets.MOSS_API_KEY) { await writeFile(secretsPath, JSON.stringify(prepared, null, 2) + '\n', { mode: 0o600 }); await chmod(secretsPath, 0o600); }
+  if (prepared.KOMA_API_KEY !== secrets.KOMA_API_KEY) { await writeFile(secretsPath, JSON.stringify(prepared, null, 2) + '\n', { mode: 0o600 }); await chmod(secretsPath, 0o600); }
   secrets = prepared;
   await writeFile(configPath, JSON.stringify(config, null, 2) + '\n');
   await access(wrangler);
   await ensureWranglerAuth();
   const bundle = await buildRuntimeBundle();
-  config.vars.MOSS_RUNTIME_SOURCE_SHA256 = bundle.sha256;
+  config.vars.KOMA_RUNTIME_SOURCE_SHA256 = bundle.sha256;
   await writeFile(configPath, JSON.stringify(config, null, 2) + '\n');
   console.log('正在部署独立控制台，并自动准备 D1、KV、R2 和 GPU 管理…');
   await run(['deploy', '--config', configPath, '--secrets-file', secretsPath, '--keep-vars']);
   config = JSON.parse(await readFile(configPath, 'utf8'));
   config = await recoverProvisionedConfig(config, configPath);
-  const bucket = config.r2_buckets.find(item => item.binding === 'MOSS_IMAGES')?.bucket_name;
+  const bucket = config.r2_buckets.find(item => item.binding === 'KOMA_IMAGES')?.bucket_name;
   if (!bucket) throw new Error('R2 尚未创建，按 Cloudflare 提示启用 R2 后再次运行 npm run setup');
   await run(['r2', 'object', 'put', bucket + '/runtime/source.tar.gz', '--file', bundle.path, '--content-type', 'application/gzip', '--remote', '--config', configPath]);
   console.log('部署完成。打开上方工作台地址并登录，在“配置引擎”页导入 Colab 或 Kaggle 凭据。');

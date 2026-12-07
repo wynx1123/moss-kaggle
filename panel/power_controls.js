@@ -1,12 +1,12 @@
 (function(root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
-  if (root) root.MossRuntimeStatus = api;
+  if (root) root.KomaRuntimeStatus = api;
 })(typeof window === 'undefined' ? null : window, () => {
   'use strict';
   function edgeConfig() {
     if (typeof document === 'undefined') return {};
-    try { return JSON.parse(document.getElementById('moss-edge-config')?.textContent || '{}'); }
+    try { return JSON.parse(document.getElementById('koma-edge-config')?.textContent || '{}'); }
     catch { return {}; }
   }
   function providerOf(state = {}, config = edgeConfig()) {
@@ -114,23 +114,23 @@
   const q = s => box.querySelector(s);
   let dirty = false, pending = false, settings;
   const render = data => {
-    const view = window.MossRuntimeStatus.presentation(data);
+    const view = window.KomaRuntimeStatus.presentation(data);
     if (view.provider === 'colab' && !data.runtime_managed) {
       box.hidden = true;
-      window.MossPowerPolicy = {auto_start:false,idle_minutes:0};
+      window.KomaPowerPolicy = {auto_start:false,idle_minutes:0};
       return;
     }
     settings = data.settings;
     if (!settings) return;
     box.querySelectorAll('p')[1].textContent = view.policyHint;
-    window.MossPowerPolicy = settings;
+    window.KomaPowerPolicy = settings;
     if (!dirty) {
       q('#powerAutoStart').checked = settings.auto_start;
       q('#powerIdle').value = settings.idle_minutes;
       q('#powerStartup').value = settings.startup_minutes;
       q('#powerMax').value = settings.max_runtime_minutes;
     }
-    q('#powerPolicyBadge').textContent = window.MossRuntimeStatus.powerBadge(data);
+    q('#powerPolicyBadge').textContent = window.KomaRuntimeStatus.powerBadge(data);
     const m = data.startup || {};
     q('#powerStartupMetrics').textContent = Number.isFinite(m.mount_link_seconds) ? `本次挂载链接 ${m.mount_link_seconds.toFixed(2)} 秒${Number.isFinite(m.sample_read_mib_s) ? ` · 实读 ${m.sample_read_mib_s.toFixed(1)} MiB/s（${m.sample_read_mib} MiB 样本）` : ''}${Number.isFinite(m.service_ready_seconds) ? ` · 服务启动 ${m.service_ready_seconds.toFixed(1)} 秒（不含平台排队、首图加载）` : ''}` : '';
   };
@@ -147,7 +147,7 @@
     const button = q('button'); button.disabled = true;
     try {
       const r = await fetch('api/power-settings', {method:'POST',headers:{'content-type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({idle_minutes:Number(q('#powerIdle').value),auto_start:q('#powerAutoStart').checked,startup_minutes:Number(q('#powerStartup').value),max_runtime_minutes:Number(q('#powerMax').value)})});
-      const data = await r.json(); if (!r.ok) throw new Error(window.MossRuntimeStatus.errorMessage(data.detail || data.error) || '保存失败');
+      const data = await r.json(); if (!r.ok) throw new Error(window.KomaRuntimeStatus.errorMessage(data.detail || data.error) || '保存失败');
       dirty = false; render(data); q('#powerPolicyMessage').textContent = '已保存，关闭网页后仍然生效';
     } catch(e) { q('#powerPolicyMessage').textContent = e.message; }
     finally { button.disabled = false; }

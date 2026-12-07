@@ -5,7 +5,7 @@ import threading
 import pytest
 from fastapi.testclient import TestClient
 
-from moss_power import PowerStore, power_proof, verify_power, start_power_guard
+from koma_power import PowerStore, power_proof, verify_power, start_power_guard
 from test_regressions import KEY, KERNEL, services
 
 
@@ -153,7 +153,7 @@ def test_push_uses_private_temporary_ticket_and_platform_runtime_limit(services,
     panel.POWER.update(desired='on', max_runtime_minutes=120)
     metadata={'id':KERNEL, 'is_private':True, 'code_file':'main.ipynb'}
     (tmp_path/'kernel-metadata.json').write_text(json.dumps(metadata))
-    (tmp_path/'main.ipynb').write_text('__MOSS_BOOTSTRAP_TICKET__')
+    (tmp_path/'main.ipynb').write_text('__KOMA_BOOTSTRAP_TICKET__')
     monkeypatch.setitem(panel.CFG, 'batch_dir', str(tmp_path))
     monkeypatch.setattr(panel, 'kaggle_quota', lambda: {'time_used':0, 'time_reserved':0, 'total_time_allowed':108000})
     captured=[]
@@ -169,7 +169,7 @@ def test_push_uses_private_temporary_ticket_and_platform_runtime_limit(services,
     monkeypatch.setattr(panel.subprocess,'run',run)
     assert panel.push_kernel()[0]
     assert not captured[0].exists()
-    assert (tmp_path/'main.ipynb').read_text()=='__MOSS_BOOTSTRAP_TICKET__'
+    assert (tmp_path/'main.ipynb').read_text()=='__KOMA_BOOTSTRAP_TICKET__'
     metadata['is_private']=False
     (tmp_path/'kernel-metadata.json').write_text(json.dumps(metadata))
     assert panel.push_kernel()[0] is False
@@ -199,7 +199,7 @@ def test_push_clamps_runtime_to_real_available_quota(services, monkeypatch, tmp_
     _, panel=services
     panel.POWER.update(desired='on')
     (tmp_path/'kernel-metadata.json').write_text(json.dumps({'id':KERNEL,'is_private':True,'code_file':'main.ipynb'}))
-    (tmp_path/'main.ipynb').write_text('__MOSS_BOOTSTRAP_TICKET__')
+    (tmp_path/'main.ipynb').write_text('__KOMA_BOOTSTRAP_TICKET__')
     monkeypatch.setitem(panel.CFG,'batch_dir',str(tmp_path))
     monkeypatch.setattr(panel,'kaggle_quota',lambda: {'time_used':105300,'time_reserved':0,'total_time_allowed':108000})
     calls=[]

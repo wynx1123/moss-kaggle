@@ -8,7 +8,7 @@
  * resubmitting.
  */
 
-const MOSS_IMAGE_RE = /(moss_\d{1,13}_[0-9a-f]{8}\.png)$/;
+const KOMA_IMAGE_RE = /(koma_\d{1,13}_[0-9a-f]{8}\.png)$/;
 
 export function extractRecentFilename(item) {
   if (!item || typeof item !== 'object') return '';
@@ -16,7 +16,7 @@ export function extractRecentFilename(item) {
   try {
     const base = typeof document !== 'undefined' && document.baseURI ? document.baseURI : 'https://panel.example/';
     const pathname = new URL(item.url || '', base).pathname;
-    return (MOSS_IMAGE_RE.exec(pathname) || [])[1] || '';
+    return (KOMA_IMAGE_RE.exec(pathname) || [])[1] || '';
   } catch {
     return '';
   }

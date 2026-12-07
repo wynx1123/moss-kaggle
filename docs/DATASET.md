@@ -87,7 +87,7 @@ for f in (SRC / "loras").iterdir():
             shutil.copy2(f, dst)     # 只读挂载跨盘时退回复制
 ```
 
-`moss_api.py` 里已经加了 `_fix_model_paths()`，会把上传工作流里的 `\` 自动换成 `/`，
+`koma_api.py` 里已经加了 `_fix_model_paths()`，会把上传工作流里的 `\` 自动换成 `/`，
 所以走控制台导入的工作流无需手工改。**只有直接丢给 ComfyUI 原生界面时才需要上面的 `loras/moss/` 副本。**
 
 ## 主模型说明
