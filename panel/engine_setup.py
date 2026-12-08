@@ -301,6 +301,11 @@ class EngineSetupStore:
         google_path = self.google_json_path()
         colab_cli = self.find_colab_cli()
         kaggle_cli = self.find_kaggle_cli()
+        try:
+            from panel.colab_oauth import probe_oauth_client_availability
+        except ImportError:
+            from colab_oauth import probe_oauth_client_availability
+        oauth_avail, oauth_source = probe_oauth_client_availability()
         return {
             'editable': bool(editable),
             'runtime_provider': cfg.get('runtime_provider', 'kaggle'),
@@ -319,5 +324,7 @@ class EngineSetupStore:
                 'cli_available': bool(colab_cli),
                 'accelerator': saved.get('colab_accelerator') or os.environ.get('KOMA_COLAB_ACCELERATOR') or 'T4',
                 'managed_ready': bool(colab_control is not None),
+                'oauth_client_available': bool(oauth_avail),
+                'oauth_client_source': oauth_source,
             },
         }

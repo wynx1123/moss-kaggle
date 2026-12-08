@@ -20,7 +20,7 @@ export async function saveCredentials(env,update){
   return {configured:Object.fromEntries(['huggingface','civitai','github'].map(name=>[name,!!next[name]]))};
 }
 const DEPLOY_KEY='deployment-credentials:v1',DEPLOY_DOMAIN='koma-deployment-credentials:v1';
-const DEPLOY_FIELDS=['KOMA_COLAB_OAUTH','KOMA_KAGGLE_CREDENTIALS','KOMA_KAGGLE_KERNEL','KOMA_MODEL_DATASET'];
+const DEPLOY_FIELDS=['KOMA_COLAB_OAUTH','KOMA_COLAB_OAUTH_CLIENT','KOMA_KAGGLE_CREDENTIALS','KOMA_KAGGLE_KERNEL','KOMA_MODEL_DATASET'];
 export async function loadDeploymentCredentials(env){
   const value=await env.KOMA_CONFIG.get(DEPLOY_KEY);if(!value)return {};
   try{const packet=JSON.parse(value);if(packet.version!==1)throw new Error();const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(packet.iv),additionalData:encoder.encode(DEPLOY_DOMAIN)},await encryptionKey(env,DEPLOY_DOMAIN),decode(packet.ciphertext));return JSON.parse(new TextDecoder().decode(bytes));}catch{throw new Error('部署凭据无法解密，请重新配置');}

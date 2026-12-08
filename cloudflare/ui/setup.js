@@ -3,10 +3,33 @@
   const q = id => document.getElementById(id);
   if (!q('setupForm')) return;
   const pending = {};
+  let activeFlowId = '';
+  let lastExportedCreds = null;
+
+  function triggerDownload(filename, jsonText) {
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function render(info) {
     for (const provider of ['colab', 'kaggle']) {
       q(provider + 'State').textContent = info.providers[provider].configured ? '已配置' : '尚未配置';
       q(provider + 'State').classList.toggle('ready', info.providers[provider].configured);
+    }
+    const hasClient = Boolean(info.providers?.colab?.oauth_client_available);
+    if (q('colabOAuthClientState')) {
+      q('colabOAuthClientState').textContent = hasClient ? 'Client 已就绪' : '需填入 Client JSON';
+      q('colabOAuthClientState').classList.toggle('ready', hasClient);
+    }
+    if (q('colabClientDetails') && !hasClient) {
+      q('colabClientDetails').open = true;
     }
     q('kaggleKernel').value = info.providers.kaggle.kernel || '';
     q('modelDataset').value = info.model_dataset;
@@ -15,6 +38,7 @@
     const ready = Object.values(info.storage).every(Boolean);
     q('storageState').textContent = ready ? '图片、图库和设置存储已就绪。GPU 关机后，已保存的作品仍可查看。' : '图片或设置存储未完成，请重新运行部署向导。';
   }
+
   async function readFile(provider) {
     const file = q(provider + 'File').files[0];
     delete pending[provider];
@@ -29,8 +53,120 @@
       if (provider === 'kaggle' && !q('kaggleKernel').value) q('kaggleKernel').value = value.username + '/koma-cloudflare';
     } catch (error) { q(provider + 'FileStatus').textContent = error instanceof SyntaxError ? '文件不是有效 JSON' : error.message; q(provider + 'File').value = ''; }
   }
+
   for (const provider of ['colab', 'kaggle']) q(provider + 'File').addEventListener('change', () => readFile(provider));
   q('workflowModels').addEventListener('change', () => { q('modelDataset').disabled = q('workflowModels').checked; });
+
+  if (q('colabOAuthStart')) {
+    q('colabOAuthStart').addEventListener('click', async () => {
+      const btn = q('colabOAuthStart');
+      btn.disabled = true;
+      q('colabOAuthMessage').textContent = '正在生成 PKCE 授权链接…';
+      try {
+        const payload = {};
+        const rawClient = q('colabClientJson')?.value?.trim();
+        if (rawClient) {
+          payload.client_config = rawClient;
+          payload.save_client = Boolean(q('colabSaveClient')?.checked);
+        }
+        const response = await fetch('api/colab-oauth/start', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (response.status === 401) { location.assign(new URL('login', document.baseURI)); return; }
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || '生成授权链接失败');
+        activeFlowId = data.flow_id;
+        q('colabOAuthLink').href = data.auth_url;
+        q('colabOAuthLink').hidden = false;
+        q('colabOAuthStep2').hidden = false;
+        q('colabOAuthDownload').hidden = true;
+        lastExportedCreds = null;
+        q('colabOAuthMessage').textContent = '授权链接已就绪（10 分钟内有效）。请打开链接完成 Google 登录，再将授权码粘贴到下方。';
+      } catch (error) {
+        q('colabOAuthMessage').textContent = error.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if (q('colabOAuthExchange')) {
+    q('colabOAuthExchange').addEventListener('click', async () => {
+      const btn = q('colabOAuthExchange');
+      const code = q('colabOAuthCode')?.value?.trim() || '';
+      if (!activeFlowId) { q('colabOAuthMessage').textContent = '请先生成 Google 授权链接'; return; }
+      if (!code) { q('colabOAuthMessage').textContent = '请先粘贴 Google 页面显示的授权码'; return; }
+      btn.disabled = true;
+      q('colabOAuthMessage').textContent = '正在向 Google 换取可刷新凭据并加密保存…';
+      try {
+        const response = await fetch('api/colab-oauth/exchange', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ flow_id: activeFlowId, code, save: true, return_credentials: true }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (response.status === 401) { location.assign(new URL('login', document.baseURI)); return; }
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || '授权码换取失败');
+        activeFlowId = '';
+        q('colabOAuthCode').value = '';
+        if (data.providers) render(data);
+        if (data.credentials) {
+          lastExportedCreds = data.credentials;
+          q('colabOAuthDownload').hidden = false;
+        }
+        q('colabOAuthMessage').textContent = 'Colab 授权完成并已加密保存！如需同步给 VPS / Docker，可直接点击「下载便携 colab-credentials.json」。';
+      } catch (error) {
+        q('colabOAuthMessage').textContent = error.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  if (q('colabOAuthDownload')) {
+    q('colabOAuthDownload').addEventListener('click', () => {
+      if (!lastExportedCreds) return;
+      triggerDownload('colab-credentials.json', JSON.stringify(lastExportedCreds, null, 2));
+      q('colabOAuthMessage').textContent = '已下载便携 colab-credentials.json，请妥善保管勿上传至公开仓库。';
+    });
+  }
+
+  if (q('colabExportBtn')) {
+    q('colabExportBtn').addEventListener('click', async () => {
+      const btn = q('colabExportBtn');
+      const password = q('colabExportPassword')?.value || '';
+      if (!password) { q('colabExportMessage').textContent = '请先输入面板登录密码以复验身份'; return; }
+      btn.disabled = true;
+      q('colabExportMessage').textContent = '正在校验密码并准备导出…';
+      try {
+        const response = await fetch('api/colab-oauth/export', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ password }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (response.status === 401) { location.assign(new URL('login', document.baseURI)); return; }
+        const text = await response.text();
+        if (!response.ok) {
+          let errMsg = '导出失败';
+          try { errMsg = JSON.parse(text).error || errMsg; } catch {}
+          throw new Error(errMsg);
+        }
+        q('colabExportPassword').value = '';
+        triggerDownload('colab-credentials.json', text);
+        q('colabExportMessage').textContent = '密码验证通过，已下载便携 colab-credentials.json。';
+      } catch (error) {
+        q('colabExportMessage').textContent = error.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
   q('setupForm').addEventListener('submit', async event => {
     event.preventDefault(); q('saveSetup').disabled = true; q('setupMessage').textContent = '正在保存…';
     try {

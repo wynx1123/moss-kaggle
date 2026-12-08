@@ -1224,6 +1224,9 @@ export default function App() {
             switchingProvider={switchingProvider}
             onSwitchProvider={handleSwitchProvider}
             onSaveEngineSetup={handleSaveEngineSetup}
+            onRefreshEngine={async () => {
+              await Promise.all([refreshStatus(), refreshEngineSetup()]);
+            }}
             onPowerAction={handlePowerAction}
             onSavePolicy={async (nextPolicy) => {
               const saved = await StudioApi.savePowerSettings(nextPolicy);

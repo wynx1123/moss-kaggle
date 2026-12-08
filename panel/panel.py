@@ -62,6 +62,7 @@ if __package__:
         _metadata as _gallery_metadata,
     )
     from .cloud_gallery import CloudGalleryStore, CloudGalleryError
+    from .colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
     from .engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
@@ -83,6 +84,7 @@ else:
         _metadata as _gallery_metadata,
     )
     from cloud_gallery import CloudGalleryStore, CloudGalleryError
+    from colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
     from engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
@@ -880,6 +882,7 @@ CLOUD_GALLERY = CloudGalleryStore(
 _ENGINE_DATA_DIR = pathlib.Path(os.environ.get('KOMA_DATA_DIR') or _GALLERY_DB_PATH.parent)
 _ENGINE_SETUP_FILE = pathlib.Path(os.environ['KOMA_ENGINE_SETUP_FILE']) if os.environ.get('KOMA_ENGINE_SETUP_FILE') else None
 ENGINE_SETUP = EngineSetupStore(_ENGINE_DATA_DIR, _ENGINE_SETUP_FILE)
+COLAB_OAUTH_FLOWS = ColabOAuthFlowStore()
 
 COLAB_CONTROL = None
 
@@ -1377,6 +1380,9 @@ async def api_engine_setup_put(req: Request):
 
         if body.get('clear_colab_creds') is True:
             ENGINE_SETUP.clear_colab_credentials()
+            gac = os.environ.get('GOOGLE_APPLICATION_CREDENTIALS', '')
+            if gac and pathlib.Path(gac).resolve().is_relative_to(ENGINE_SETUP.creds_dir.resolve()):
+                os.environ.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
             COLAB_CONTROL = None
         elif body.get('colab_json') is not None and str(body.get('colab_json')).strip():
             cvals = validate_colab_credentials(body['colab_json'])
@@ -1432,6 +1438,117 @@ async def api_engine_setup_put(req: Request):
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
     except OSError:
         return JSONResponse({'ok': False, 'error': '引擎配置写入失败，请检查数据目录权限'}, status_code=503)
+
+
+@app.get('/api/colab-oauth/status')
+def api_colab_oauth_status():
+    avail, source = probe_oauth_client_availability()
+    return JSONResponse(
+        {
+            'oauth_client_available': avail,
+            'client_source': source,
+            'configured': ENGINE_SETUP.google_json_path() is not None,
+            'editable': _is_single_panel_editable(),
+        },
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.post('/api/colab-oauth/start')
+async def api_colab_oauth_start(req: Request):
+    try:
+        _verify_same_origin(req)
+        raw = await req.body()
+        body = {}
+        if raw and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except (ValueError, UnicodeError):
+                return JSONResponse({'ok': False, 'error': '请求体必须是合法 JSON 对象'}, status_code=422)
+            if not isinstance(parsed, dict):
+                return JSONResponse({'ok': False, 'error': '请求体必须是 JSON 对象'}, status_code=422)
+            body = parsed
+        started = await asyncio.to_thread(COLAB_OAUTH_FLOWS.start, body.get('client_config'))
+        return JSONResponse({'ok': True, **started}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, ColabOAuthError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/colab-oauth/exchange')
+async def api_colab_oauth_exchange(req: Request):
+    global COLAB_CONTROL
+    try:
+        _verify_same_origin(req)
+        body = await _read_json(req)
+        flow_id = body.get('flow_id')
+        code = body.get('code')
+        save_flag = body.get('save', True) is not False
+        return_creds = body.get('return_credentials') is True
+
+        credentials = await asyncio.to_thread(COLAB_OAUTH_FLOWS.exchange, flow_id, code)
+        saved = False
+        warnings: list[str] = []
+        if save_flag and _is_single_panel_editable():
+            ENGINE_SETUP.save_colab_credentials(credentials)
+            COLAB_CONTROL = None
+            saved = True
+            activated = _activate_colab_control()
+            if not activated:
+                warnings.append('已保存 Colab OAuth 凭据，但未检测到 google-colab-cli（可下载便携凭据用于 VPS / Cloudflare）')
+            if CFG.get('runtime_provider') == 'colab':
+                await asyncio.to_thread(poll_colab)
+            log.info('已通过网页 OAuth2 PKCE 完成 Colab 凭据授权并保存')
+        else:
+            log.info('已通过网页 OAuth2 PKCE 生成便携 Colab 凭据（未覆盖当前运行配置）')
+
+        payload: dict = {
+            'ok': True,
+            'saved': saved,
+            'warnings': warnings,
+            'status': api_status(),
+            'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=_is_single_panel_editable()),
+        }
+        if return_creds:
+            payload['credentials'] = credentials
+        return JSONResponse(payload, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
+    except (EngineSetupError, ColabOAuthError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+    except OSError:
+        return JSONResponse({'ok': False, 'error': 'Colab 凭据保存失败，请检查数据目录权限'}, status_code=503)
+
+
+@app.post('/api/colab-oauth/export')
+async def api_colab_oauth_export(req: Request):
+    try:
+        _verify_same_origin(req)
+        ip = _client_ip(req)
+        wait = _login_locked_for(ip)
+        if wait:
+            return JSONResponse({'ok': False, 'error': f'密码尝试次数过多，请 {wait} 秒后再试'}, status_code=429)
+        body = await _read_json(req)
+        password = body.get('password')
+        if not isinstance(password, str) or not password or not hmac.compare_digest(password.encode('utf-8'), PASSWORD.encode('utf-8')):
+            _login_failed(ip)
+            return JSONResponse({'ok': False, 'error': '面板密码不正确，拒绝导出凭据'}, status_code=403)
+        _login_ok(ip)
+        google_path = ENGINE_SETUP.google_json_path()
+        if google_path is None:
+            return JSONResponse({'ok': False, 'error': '当前尚未配置 Colab OAuth 凭据，请先完成授权'}, status_code=404)
+        creds = validate_colab_credentials(google_path.read_text(encoding='utf-8-sig'))
+        log.info('已通过密码复验导出便携 Colab 凭据：%s', ip)
+        return Response(
+            json.dumps(creds, ensure_ascii=False, indent=2).encode('utf-8'),
+            media_type='application/json',
+            headers={
+                'Content-Disposition': 'attachment; filename="colab-credentials.json"',
+                'Cache-Control': 'no-store',
+                'X-Content-Type-Options': 'nosniff',
+            },
+        )
+    except (EngineSetupError, ColabOAuthError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+    except OSError:
+        return JSONResponse({'ok': False, 'error': '无法读取已保存的 Colab 凭据文件'}, status_code=503)
 
 
 @app.get('/api/power-state')

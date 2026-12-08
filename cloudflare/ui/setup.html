@@ -17,12 +17,52 @@
     <div class="setup-storage" id="storageState" role="status">正在检查图片与设置存储…</div>
     <form id="setupForm">
       <div class="setup-providers">
-        <section class="setup-card" aria-labelledby="colabTitle"><div class="setup-card-heading"><h2 id="colabTitle">Colab</h2><span id="colabState" class="setup-state">读取中</span></div><p>使用你的 Google 账户申请运行时，支持自动开关机。</p><label class="setup-file">导入 Colab 凭据 JSON<input id="colabFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="colabFileStatus" role="status">尚未选择文件</p><details><summary>如何获取凭据？</summary><p>在本地安装 <code>google-colab-cli</code>，运行项目的授权导出工具。它会复用已有登录，未登录时打开 Google 授权页。</p><code class="setup-command">python scripts/authorize_colab.py</code><p>导入导出的 <code>colab-credentials.json</code>。自动管理需要可刷新的账户凭据，临时访问令牌和服务账户不能使用。</p></details></section>
-        <section class="setup-card" aria-labelledby="kaggleTitle"><div class="setup-card-heading"><h2 id="kaggleTitle">Kaggle</h2><span id="kaggleState" class="setup-state">读取中</span></div><p>使用你的 Kaggle GPU 额度；也用于读取你授权访问的模型数据集。</p><label class="setup-file">导入 kaggle.json<input id="kaggleFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="kaggleFileStatus" role="status">尚未选择文件</p><label class="setup-field">用于运行的项目名<input id="kaggleKernel" placeholder="用户名/koma-cloudflare" autocomplete="off"></label><details><summary>如何获取凭据？</summary><p>打开 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a>，在 API 中创建 Legacy API Key，下载 <code>kaggle.json</code>。先在 Kaggle 完成手机验证并确认可用 GPU 额度。</p><p>项目名默认使用“你的用户名/koma-cloudflare”。请给此部署独立的名字，避免覆盖其他运行中的项目。</p></details></section>
+        <section class="setup-card" aria-labelledby="colabTitle">
+          <div class="setup-card-heading"><h2 id="colabTitle">Colab</h2><span id="colabState" class="setup-state">读取中</span></div>
+          <p>使用你的 Google 账户申请运行时，支持自动开关机；支持网页端直接 OAuth2 PKCE 授权，也支持跨部署统一导入/导出便携凭据。</p>
+
+          <div class="setup-oauth-box">
+            <div class="setup-oauth-head"><strong>网页直接授权（OAuth2 PKCE）</strong><span id="colabOAuthClientState" class="setup-mini-tag">检测中</span></div>
+            <details id="colabClientDetails">
+              <summary>自定义 / 注入 OAuth Client JSON（若未配置 Worker Secret）</summary>
+              <textarea id="colabClientJson" rows="3" placeholder='粘贴 google-colab-cli 的 oauth_config.json（{"installed":{"client_id":"...","client_secret":"..."}}）'></textarea>
+              <label class="setup-inline-check"><input id="colabSaveClient" type="checkbox" checked> 加密保存 Client 配置以供后续一键生成链接</label>
+            </details>
+            <div class="setup-btn-row">
+              <button type="button" id="colabOAuthStart" class="setup-btn-secondary">1. 生成 Google 授权链接</button>
+              <a id="colabOAuthLink" class="setup-btn-link" target="_blank" rel="noreferrer" hidden>打开 Google 授权页 ↗</a>
+            </div>
+            <div id="colabOAuthStep2" hidden>
+              <label class="setup-field">2. 粘贴 Google 返回的授权码（支持完整链接或 Code）<input id="colabOAuthCode" placeholder="4/0A... 或 https://sdk.cloud.google.com/..." autocomplete="off"></label>
+              <div class="setup-btn-row">
+                <button type="button" id="colabOAuthExchange" class="setup-btn-primary">完成授权并保存</button>
+                <button type="button" id="colabOAuthDownload" class="setup-btn-secondary" hidden>下载便携 colab-credentials.json</button>
+              </div>
+            </div>
+            <p class="setup-file-status" id="colabOAuthMessage" role="status" aria-live="polite"></p>
+          </div>
+
+          <label class="setup-file">或导入已有便携凭据（colab-credentials.json）<input id="colabFile" type="file" accept=".json,application/json"></label>
+          <p class="setup-file-status" id="colabFileStatus" role="status">尚未选择文件</p>
+
+          <details id="colabExportDetails">
+            <summary>导出当前便携凭据（同步到 VPS / Docker，需验证面板密码）</summary>
+            <p>导出最小化 4 字段 <code>colab-credentials.json</code>，可直接导入到任意 Koma Studio 部署中。</p>
+            <div class="setup-btn-row">
+              <input id="colabExportPassword" type="password" class="setup-inline-input" placeholder="输入面板登录密码复验" autocomplete="current-password">
+              <button type="button" id="colabExportBtn" class="setup-btn-secondary">验证并下载 JSON</button>
+            </div>
+            <p class="setup-file-status" id="colabExportMessage" role="status" aria-live="polite"></p>
+          </details>
+
+          <details><summary>命令行导出方式（备用）</summary><p>在任意安装 Python 的机器上运行（无 keyring 依赖，VPS/SSH 同样适用）：</p><code class="setup-command">python scripts/authorize_colab.py --no-keyring</code><p>导入导出的 <code>colab-credentials.json</code> 即可。自动管理需要可刷新的账户凭据，临时访问令牌和服务账户不能使用。</p></details>
+        </section>
+
+        <section class="setup-card" aria-labelledby="kaggleTitle"><div class="setup-card-heading"><h2 id="kaggleTitle">Kaggle</h2><span id="kaggleState" class="setup-state">读取中</span></div><p>使用你的 Kaggle GPU 额度；也用于读取你授权访问的模型数据集。</p><label class="setup-file">导入 kaggle.json<input id="kaggleFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="kaggleFileStatus" role="status">尚未选择文件</p><label class="setup-field">用于运行的项目名<input id="kaggleKernel" placeholder="用户名/koma-cloudflare" autocomplete="off"></label><details><summary>如何获取凭据？</summary><p>打开 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a>，在 API 中创建 API Token（KGAT_...）或下载 <code>kaggle.json</code>。先在 Kaggle 完成手机验证并确认可用 GPU 额度。</p><p>项目名默认使用“你的用户名/koma-cloudflare”。请给此部署独立的名字，避免覆盖其他运行中的项目。</p></details></section>
       </div>
       <section class="setup-models"><div><h2>模型来源</h2><p>内置流程需要授权访问模型数据集，也可填写自己的“用户名/数据集名”。使用自定义工作流时，可选择只下载流程需要的模型。模型在 GPU 上运行，图片保存在 Cloudflare。</p></div><div><label class="setup-field">Kaggle 模型数据集<input id="modelDataset" placeholder="用户名/数据集名" autocomplete="off"></label><label class="setup-field"><input id="workflowModels" type="checkbox"> 只下载当前工作流的依赖</label></div></section>
       <div class="setup-save"><button type="submit" id="saveSetup">保存配置</button><a href="./">返回工作台 ↗</a><span id="setupMessage" role="status" aria-live="polite"></span></div>
-      <p class="setup-note">凭据加密保存，页面只显示配置状态。重新导入可更新凭据；本页保存不会自动申请 GPU。</p>
+      <p class="setup-note">凭据加密保存，页面只显示配置状态。重新导入或网页重新授权可更新凭据；本页保存不会自动申请 GPU。</p>
     </form>
   </main>
 </body>

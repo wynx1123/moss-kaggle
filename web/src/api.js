@@ -283,6 +283,31 @@ export const StudioApi = {
   saveEngineSetup: (payload) =>
     apiRequest('api/engine-setup', { method: 'PUT', json: payload, timeoutMs: 60000 }),
 
+  startColabOAuth: (payload = {}) =>
+    apiRequest('api/colab-oauth/start', { method: 'POST', json: payload, timeoutMs: 15000 }),
+  exchangeColabOAuth: (payload) =>
+    apiRequest('api/colab-oauth/exchange', { method: 'POST', json: payload, timeoutMs: 25000 }),
+  exportColabCredentials: async (password) => {
+    const response = await fetch('api/colab-oauth/export', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (response.status === 401) {
+      if (typeof window !== 'undefined') window.location.assign('login');
+      throw new Error('登录已失效，请重新登录');
+    }
+    const text = await response.text();
+    if (!response.ok) {
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = { raw: text }; }
+      throw new Error(extractErrorMessage(data?.error ?? data?.detail ?? data, `HTTP ${response.status}`));
+    }
+    return text;
+  },
+
   getPromptCatalog: () => apiRequest('api/prompt-library', { timeoutMs: 20000 }),
 
   listWorkflows: () => apiRequest('api/workflows', { timeoutMs: 15000 }),

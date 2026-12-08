@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Power, Cpu, ExternalLink, ShieldCheck, Copy, Sliders, Cloud,
-  KeyRound, Upload, CheckCircle2, AlertTriangle, Link2, Trash2,
+  KeyRound, Upload, CheckCircle2, AlertTriangle, Link2, Trash2, Download, Lock,
 } from 'lucide-react';
+import { StudioApi } from '../api.js';
 
 const PHASE_NAMES = {
   off: '已关机',
@@ -22,6 +23,7 @@ export default function EnginePage({
   switchingProvider = false,
   onSwitchProvider,
   onSaveEngineSetup,
+  onRefreshEngine,
   onPowerAction,
   onSavePolicy,
   onToast,
@@ -59,8 +61,96 @@ export default function EnginePage({
   const [forceUrl, setForceUrl] = useState('');
   const [savingSetup, setSavingSetup] = useState(false);
 
+  // Web-native Colab OAuth2 PKCE wizard + password-gated portable export
+  const [oauthFlow, setOauthFlow] = useState(null);
+  const [oauthCode, setOauthCode] = useState('');
+  const [oauthCustomClient, setOauthCustomClient] = useState('');
+  const [oauthBusy, setOauthBusy] = useState(false);
+  const [freshCreds, setFreshCreds] = useState(null);
+  const [exportPassword, setExportPassword] = useState('');
+  const [exportBusy, setExportBusy] = useState(false);
+
   const kaggleFileRef = useRef(null);
   const colabFileRef = useRef(null);
+
+  const downloadJsonText = (filename, jsonText) => {
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleStartColabOAuth = async () => {
+    setOauthBusy(true);
+    try {
+      const payload = oauthCustomClient.trim() ? { client_config: oauthCustomClient.trim() } : {};
+      const res = await StudioApi.startColabOAuth(payload);
+      setOauthFlow(res);
+      setOauthCode('');
+      setFreshCreds(null);
+      onToast?.('Google OAuth2 授权链接已生成（10 分钟内有效）', 'good');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
+  const handleExchangeColabOAuth = async () => {
+    if (!oauthFlow?.flow_id) {
+      onToast?.('请先点击「生成 Google 授权链接」', 'bad');
+      return;
+    }
+    if (!oauthCode.trim()) {
+      onToast?.('请先粘贴 Google 页面显示的授权码', 'bad');
+      return;
+    }
+    setOauthBusy(true);
+    try {
+      const res = await StudioApi.exchangeColabOAuth({
+        flow_id: oauthFlow.flow_id,
+        code: oauthCode.trim(),
+        save: true,
+        return_credentials: true,
+      });
+      setOauthFlow(null);
+      setOauthCode('');
+      if (res?.credentials) setFreshCreds(res.credentials);
+      await onRefreshEngine?.();
+      if (res?.warnings?.length) {
+        onToast?.(res.warnings[0], 'normal');
+      } else {
+        onToast?.('Colab OAuth2 授权成功并已生效，可直接下载便携凭据用于 VPS / Cloudflare', 'good');
+      }
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setOauthBusy(false);
+    }
+  };
+
+  const handleExportColabCreds = async () => {
+    if (!exportPassword) {
+      onToast?.('请输入当前控制台登录密码以复验身份', 'bad');
+      return;
+    }
+    setExportBusy(true);
+    try {
+      const jsonText = await StudioApi.exportColabCredentials(exportPassword);
+      setExportPassword('');
+      downloadJsonText('colab-credentials.json', jsonText);
+      onToast?.('身份验证通过，已下载便携 colab-credentials.json', 'good');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setExportBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (powerData?.settings) {
@@ -538,10 +628,159 @@ export default function EnginePage({
               </div>
             </div>
           ) : (
-            <div className="ms-stack" style={{ gap: 12 }}>
+            <div className="ms-stack" style={{ gap: 14 }}>
+              {/* Unified Web-Native OAuth2 PKCE Wizard */}
+              <div
+                className="ms-stack"
+                style={{
+                  gap: 10,
+                  padding: 14,
+                  borderRadius: 12,
+                  border: '1px solid var(--ms-border)',
+                  background: 'var(--ms-surface-2, rgba(0,0,0,0.02))',
+                }}
+              >
+                <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <strong style={{ fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <KeyRound size={15} /> 网页端一键授权 Colab（OAuth2 PKCE · 零 CLI · 本地/VPS/CF 通用）
+                  </strong>
+                  <span className={`ms-tag ${engineSetup.colab?.oauth_client_available ? 'good' : 'warn'}`}>
+                    {engineSetup.colab?.oauth_client_available
+                      ? `OAuth Client 已就绪 (${engineSetup.colab.oauth_client_source || 'auto'})`
+                      : '需粘贴自定义 Client JSON'}
+                  </span>
+                </div>
+
+                <p className="ms-hint" style={{ margin: 0 }}>
+                  采用 Google 官方远程授权码模式（无需 localhost 回调、无需 OS keyring）：生成链接 → 任意浏览器登录 Google 复制授权码 → 粘贴换取可刷新凭据并自动保存，同时可下载便携 <span className="ms-mono">colab-credentials.json</span> 同步到 VPS / Docker / Cloudflare。
+                </p>
+
+                {!engineSetup.colab?.oauth_client_available && (
+                  <div>
+                    <label className="ms-label">自定义 Google OAuth Client JSON（高级选项）</label>
+                    <textarea
+                      className="ms-textarea ms-mono"
+                      rows={2}
+                      value={oauthCustomClient}
+                      onChange={(e) => setOauthCustomClient(e.target.value)}
+                      placeholder='粘贴 oauth_config.json（{"installed":{"client_id":"...","client_secret":"..."}}）'
+                    />
+                  </div>
+                )}
+
+                <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="ms-btn ms-btn-primary ms-btn-sm"
+                    disabled={oauthBusy}
+                    onClick={() => void handleStartColabOAuth()}
+                  >
+                    {oauthBusy && !oauthFlow ? '生成中…' : '1. 生成 Google 授权链接'}
+                  </button>
+                  {oauthFlow?.auth_url && (
+                    <>
+                      <a
+                        href={oauthFlow.auth_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ms-btn ms-btn-sm"
+                      >
+                        打开 Google 授权页 <ExternalLink size={12} />
+                      </a>
+                      <button
+                        type="button"
+                        className="ms-btn ms-btn-ghost ms-btn-sm"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(oauthFlow.auth_url);
+                          onToast?.('已复制 Google 授权链接');
+                        }}
+                      >
+                        <Copy size={12} /> 复制链接
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {oauthFlow?.flow_id && (
+                  <div className="ms-stack" style={{ gap: 8 }}>
+                    <label className="ms-label">2. 粘贴 Google 页面显示的授权码（支持裸 Code 或完整跳转链接）</label>
+                    <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <input
+                        className="ms-input ms-mono"
+                        style={{ flex: 1, minWidth: 220 }}
+                        value={oauthCode}
+                        onChange={(e) => setOauthCode(e.target.value)}
+                        placeholder="粘贴 4/0A... 或 https://sdk.cloud.google.com/applicationdefaultauthcode.html?code=..."
+                      />
+                      <button
+                        type="button"
+                        className="ms-btn ms-btn-primary ms-btn-sm"
+                        disabled={oauthBusy}
+                        onClick={() => void handleExchangeColabOAuth()}
+                      >
+                        {oauthBusy ? '换取中…' : '完成授权并启用 Colab'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {freshCreds && (
+                  <div className="ms-alert info" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <span style={{ fontSize: '0.84rem' }}>授权成功！可立即下载统一便携凭据，用于同步导入至 VPS / Docker / Cloudflare。</span>
+                    <button
+                      type="button"
+                      className="ms-btn ms-btn-sm"
+                      onClick={() => {
+                        downloadJsonText('colab-credentials.json', JSON.stringify(freshCreds, null, 2));
+                        onToast?.('已下载便携 colab-credentials.json，请妥善保管', 'good');
+                      }}
+                    >
+                      <Download size={13} /> 下载 colab-credentials.json
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Password-Gated Unified Portable Export (when already configured) */}
+              {engineSetup.colab?.configured && (
+                <div
+                  className="ms-stack"
+                  style={{
+                    gap: 8,
+                    padding: 12,
+                    borderRadius: 10,
+                    border: '1px solid var(--ms-border)',
+                  }}
+                >
+                  <strong style={{ fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Lock size={14} /> 导出当前便携凭据（同步到 VPS / Docker / Cloudflare，需验证面板密码）
+                  </strong>
+                  <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    <input
+                      type="password"
+                      className="ms-input ms-mono"
+                      style={{ flex: 1, minWidth: 180 }}
+                      value={exportPassword}
+                      onChange={(e) => setExportPassword(e.target.value)}
+                      placeholder="输入当前面板登录密码复验"
+                      autoComplete="current-password"
+                    />
+                    <button
+                      type="button"
+                      className="ms-btn ms-btn-sm"
+                      disabled={exportBusy}
+                      onClick={() => void handleExportColabCreds()}
+                    >
+                      <Download size={13} /> {exportBusy ? '验证中…' : '验证并下载 JSON'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Manual Import / Migration Fallback */}
               <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <span className="ms-hint" style={{ margin: 0 }}>
-                  在终端运行 <span className="ms-mono">python scripts/authorize_colab.py</span> 完成 Google 授权并导出 <span className="ms-mono">colab-credentials.json</span>（不申请 GPU），然后导入或粘贴到下方。
+                  或直接导入从其他部署导出的 <span className="ms-mono">colab-credentials.json</span>（命令行备用：<span className="ms-mono">python scripts/authorize_colab.py --no-keyring</span>）。
                 </span>
                 <div className="ms-row" style={{ gap: 6 }}>
                   <input ref={colabFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleImportColabFile} />
@@ -558,7 +797,7 @@ export default function EnginePage({
 
               <div className="ms-grid-2">
                 <div>
-                  <label className="ms-label">Colab OAuth 凭据（authorized_user JSON）</label>
+                  <label className="ms-label">手动粘贴 Colab OAuth 凭据（authorized_user JSON）</label>
                   <textarea
                     className="ms-textarea ms-mono"
                     rows={4}
