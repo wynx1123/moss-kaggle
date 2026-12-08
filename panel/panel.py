@@ -62,6 +62,18 @@ if __package__:
         _metadata as _gallery_metadata,
     )
     from .cloud_gallery import CloudGalleryStore, CloudGalleryError
+    from .engine_setup import (
+        ACCELERATORS as _ENGINE_ACCELERATORS,
+        DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
+        EngineSetupError,
+        EngineSetupStore,
+        PROVIDERS as _ENGINE_PROVIDERS,
+        validate_colab_credentials,
+        validate_force_url,
+        validate_kaggle_credentials,
+        validate_public_url,
+        validate_slug,
+    )
 else:
     from workflow_library import WorkflowLibrary, LibraryError
     from artist_library import ArtistLibrary, ArtistLibraryConflict
@@ -71,6 +83,18 @@ else:
         _metadata as _gallery_metadata,
     )
     from cloud_gallery import CloudGalleryStore, CloudGalleryError
+    from engine_setup import (
+        ACCELERATORS as _ENGINE_ACCELERATORS,
+        DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
+        EngineSetupError,
+        EngineSetupStore,
+        PROVIDERS as _ENGINE_PROVIDERS,
+        validate_colab_credentials,
+        validate_force_url,
+        validate_kaggle_credentials,
+        validate_public_url,
+        validate_slug,
+    )
 
 PANEL_VERSION = "3.0.0"
 PROXY_TIMEOUT = float(os.environ.get("KOMA_PROXY_TIMEOUT", "3700"))
@@ -541,10 +565,14 @@ def kaggle_status() -> str:
         if m:
             return m.group(1).split(".")[-1].upper()
         if r.returncode and not re.search(r'\b404\b|not found', output, re.IGNORECASE):
+            if re.search(r'could not find kaggle\.json|follow the instructions to authenticate', output, re.IGNORECASE):
+                return "ERR:未配置 Kaggle 凭据（kaggle.json），请在 GPU 引擎页配置"
             # 认证失败、限流、网络错误等：不能当作「没有运行记录」。
             lines = [line.strip() for line in output.splitlines() if line.strip()]
             return "ERR:" + (lines[-1] if lines else f"kaggle CLI 退出码 {r.returncode}")[:60]
         return "UNKNOWN"   # 例如从未推送过的 kernel（404）
+    except FileNotFoundError:
+        return "ERR:未安装 kaggle CLI，请先安装 kaggle 包"
     except Exception as e:
         return "ERR:" + str(e)[:60]
 
@@ -575,7 +603,12 @@ def push_kernel() -> tuple[bool, str]:
     ticket = secrets.token_hex(32)
     try:
         batch = pathlib.Path(CFG['batch_dir'])
-        metadata = json.loads((batch / 'kernel-metadata.json').read_text())
+        meta_path = batch / 'kernel-metadata.json'
+        if not meta_path.is_file():
+            if not ENGINE_SETUP.has_kaggle_credentials(CFG.get('kaggle_cfg')):
+                raise ValueError('尚未配置 Kaggle 凭据（kaggle.json），请先在「GPU 引擎 → 凭据与连接配置」保存凭据')
+            raise ValueError('尚未生成启动 Notebook（kernel-metadata.json），请在「GPU 引擎 → 凭据与连接配置」填写 Kernel 与公网回连地址并保存')
+        metadata = json.loads(meta_path.read_text(encoding='utf-8'))
         if metadata.get('id') != CFG['kernel'] or metadata.get('is_private') is not True:
             raise ValueError('启动 notebook 必须匹配当前 kernel 并保持私有')
         filename = metadata['code_file']
@@ -760,12 +793,81 @@ _GALLERY_DB_PATH = pathlib.Path(os.environ.get('KOMA_GALLERY_DB', str(BASE / 'wo
 GALLERY_LIBRARY = GalleryLibrary(_GALLERY_DB_PATH)
 CLOUD_GALLERY = CloudGalleryStore(
     os.environ.get('KOMA_CLOUD_GALLERY_CONFIG', str(_GALLERY_DB_PATH.parent / 'cloud_gallery.json')))
+_ENGINE_DATA_DIR = pathlib.Path(os.environ.get('KOMA_DATA_DIR') or _GALLERY_DB_PATH.parent)
+_ENGINE_SETUP_FILE = pathlib.Path(os.environ['KOMA_ENGINE_SETUP_FILE']) if os.environ.get('KOMA_ENGINE_SETUP_FILE') else None
+ENGINE_SETUP = EngineSetupStore(_ENGINE_DATA_DIR, _ENGINE_SETUP_FILE)
 
 COLAB_CONTROL = None
+
+
+def _is_single_panel_editable() -> bool:
+    try:
+        links = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
+    except ValueError:
+        links = {}
+    return not bool(links)
+
+
+def _activate_colab_control() -> bool:
+    global COLAB_CONTROL
+    if COLAB_CONTROL is not None:
+        return True
+    google_path = ENGINE_SETUP.google_json_path()
+    colab_cli = ENGINE_SETUP.find_colab_cli()
+    if google_path is None or not colab_cli:
+        return False
+    colab_dir = ENGINE_SETUP.data_dir / 'colab'
+    colab_dir.mkdir(parents=True, exist_ok=True)
+    saved = ENGINE_SETUP.load_state()
+    os.environ['GOOGLE_APPLICATION_CREDENTIALS'] = str(google_path)
+    os.environ.setdefault('KOMA_COLAB_STATE', str(colab_dir / 'state.json'))
+    os.environ.setdefault('KOMA_COLAB_PYTHON', sys.executable)
+    os.environ['KOMA_COLAB_CLI'] = colab_cli
+    os.environ.setdefault('KOMA_COLAB_CLI_CONFIG', str(colab_dir / 'cli-config'))
+    os.environ.setdefault('KOMA_COLAB_OUTPUT_DIR', str(colab_dir / 'deployment'))
+    os.environ['KOMA_COLAB_MODEL_DATASET'] = (
+        saved.get('model_dataset') or os.environ.get('KOMA_MODEL_DATASET') or _DEFAULT_MODEL_DATASET
+    )
+    if saved.get('colab_accelerator'):
+        os.environ['KOMA_COLAB_ACCELERATOR'] = saved['colab_accelerator']
+    os.environ.setdefault('KOMA_POWER_STATE_FILE', str(POWER.path))
+    os.environ['KOMA_GATEWAY_KEY'] = GATEWAY_KEY
+    from panel.colab_control import ColabControl
+    COLAB_CONTROL = ColabControl(
+        os.environ['KOMA_COLAB_STATE'],
+        os.environ['KOMA_COLAB_PYTHON'],
+        pathlib.Path(__file__).resolve().parents[1],
+        POWER,
+    )
+    return True
+
+
+def _restore_engine_setup_on_boot() -> None:
+    if not _is_single_panel_editable():
+        return
+    saved = ENGINE_SETUP.load_state()
+    saved_kaggle = ENGINE_SETUP.creds_dir / 'kaggle.json'
+    if saved_kaggle.is_file():
+        CFG['kaggle_cfg'] = str(saved_kaggle.parent)
+    if not saved:
+        return
+    provider = saved.get('runtime_provider')
+    if provider in _ENGINE_PROVIDERS and not os.environ.get('KOMA_FORCE_PROVIDER'):
+        CFG['runtime_provider'] = provider
+    if isinstance(saved.get('kernel'), str) and saved['kernel'].strip():
+        CFG['kernel'] = saved['kernel'].strip()
+    if isinstance(saved.get('force_url'), str) and not os.environ.get('KOMA_FORCE_URL'):
+        CFG['force_url'] = saved['force_url'].strip()
+    if CFG.get('runtime_provider') == 'colab':
+        _activate_colab_control()
+
+
 if CFG.get('runtime_provider') == 'colab' and os.environ.get('KOMA_COLAB_STATE'):
     from panel.colab_control import ColabControl
     COLAB_CONTROL = ColabControl(os.environ['KOMA_COLAB_STATE'], os.environ['KOMA_COLAB_PYTHON'],
                                  pathlib.Path(__file__).resolve().parents[1], POWER)
+else:
+    _restore_engine_setup_on_boot()
 
 
 # ------------------------------------------------------------------- tunables
@@ -790,15 +892,19 @@ def poll_colab():
     ready = is_ready(data) and (managed is None or (managed_phase == 'ready' and intent == 'on'))
     if url:
         _note_health(ready, url, 'Colab 引擎就绪' if ready else 'Colab 引擎尚未就绪')
-    phase = ('ready' if ready else ('deploying' if managed_phase == 'ready' else managed_phase)) if managed is not None else ('ready' if ready else 'deploying')
+    phase = ('ready' if ready else ('deploying' if managed_phase == 'ready' else managed_phase)) if managed is not None else ('ready' if ready else ('deploying' if url else 'off'))
     if managed is not None:
         if phase == 'off' and intent == 'off':
             POWER.update(confirmed_at=managed.get('confirmed_at', 0))
         if POWER.snapshot()['desired'] == 'on': PUSH_CANCEL.clear()
         else: PUSH_CANCEL.set()
+    observer_detail = (
+        'Colab 引擎在线；运行时由 Colab 管理' if ready
+        else ('等待 Colab 引擎启动' if url else '尚未配置 Colab OAuth 凭据或直连网关地址；请在下方「凭据与连接配置」导入凭据或填写网关 URL')
+    )
     _set(kaggle='COLAB', phase=phase, runtime_phase=managed.get('phase') if managed is not None else None, url=url,
          steps=data.get('steps', 8) if data else 8,
-         detail=('Colab GPU 在线；ComfyUI 引擎尚未恢复' if managed is not None and managed.get('phase') == 'ready' and not ready else managed.get('detail', '等待 Colab 管理器启动')) if managed is not None else ('Colab 引擎在线；运行时由 Colab 管理' if ready else '等待 Colab 引擎启动'))
+         detail=('Colab GPU 在线；ComfyUI 引擎尚未恢复' if managed is not None and managed.get('phase') == 'ready' and not ready else managed.get('detail', '等待 Colab 管理器启动')) if managed is not None else observer_detail)
     if ready:
         if COLAB_CONTROL:
             WORKFLOW_LIBRARY.sync(url, data.get('instance'))
@@ -1020,9 +1126,195 @@ def api_status():
     s['runtime_url'] = CFG.get('runtime_url', '')
     s['runtime_managed'] = bool(COLAB_CONTROL) if s['runtime_provider'] == 'colab' else True
     s['provider_links'] = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
+    s['single_panel_switch'] = _is_single_panel_editable()
     if s['runtime_provider'] == 'colab' and not COLAB_CONTROL:
         s['power_policy'].update(auto_start=False, idle_minutes=0)
     return s
+
+
+def _verify_same_origin(req: Request) -> None:
+    origin = (req.headers.get('origin') or '').strip()
+    if not origin:
+        return
+    host = (req.headers.get('host') or '').strip().lower()
+    parsed = urllib.parse.urlsplit(origin)
+    if parsed.scheme not in ('http', 'https') or not host or parsed.netloc.lower() != host:
+        raise EngineSetupError(403, '跨站来源请求被拒绝，请在当前控制台页面操作')
+
+
+@app.get('/api/engine-setup')
+def api_engine_setup_get():
+    return ENGINE_SETUP.public_snapshot(
+        CFG,
+        colab_control=COLAB_CONTROL,
+        editable=_is_single_panel_editable(),
+    )
+
+
+@app.post('/api/engine-setup/provider')
+async def api_engine_setup_switch_provider(req: Request):
+    global COLAB_CONTROL
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为双平台独立部署模式，请通过顶部平台链接直接切换')
+        body = await _read_json(req)
+        provider = str(body.get('provider') or '').strip().lower()
+        if provider not in _ENGINE_PROVIDERS:
+            raise EngineSetupError(400, '不支持的 GPU 平台，仅支持 kaggle 或 colab')
+        with LOCK:
+            current = CFG.get('runtime_provider', 'kaggle')
+            cur_phase = STATE.get('phase', 'checking')
+            active_managed = (current == 'kaggle' or COLAB_CONTROL is not None)
+            if provider != current and active_managed and (PUSH_RUNNING or cur_phase in ('booting', 'deploying', 'ready', 'stopping')):
+                raise EngineSetupError(409, f'当前 {current.upper()} 引擎处于「{cur_phase}」状态，请先关机后再切换平台')
+            CFG['runtime_provider'] = provider
+            STATE.update(
+                phase='checking',
+                kaggle='COLAB' if provider == 'colab' else 'UNKNOWN',
+                url=CFG.get('force_url') or None,
+                detail='正在切换至 Colab 引擎…' if provider == 'colab' else '正在切换至 Kaggle 引擎…',
+                last_error='',
+                kaggle_failures=0,
+                since=time.time(),
+            )
+            STATE['kaggle_epoch'] = STATE.get('kaggle_epoch', 0) + 1
+        ENGINE_SETUP.save_state({'runtime_provider': provider})
+        if provider == 'colab':
+            _activate_colab_control()
+            await asyncio.to_thread(poll_colab)
+        log.info('已切换当前 GPU 引擎平台：%s', provider)
+        return {
+            'ok': True,
+            'status': api_status(),
+            'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+        }
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.put('/api/engine-setup')
+async def api_engine_setup_put(req: Request):
+    global COLAB_CONTROL
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为多平台托管配置，请通过 server.json 或启动环境变量管理凭据')
+        body = await _read_json(req)
+        saved_patch: dict = {}
+        warnings: list[str] = []
+        batch_rebuilt = False
+
+        if 'runtime_provider' in body and body['runtime_provider'] is not None:
+            provider = str(body['runtime_provider']).strip().lower()
+            if provider not in _ENGINE_PROVIDERS:
+                raise EngineSetupError(400, 'runtime_provider 仅支持 kaggle 或 colab')
+            CFG['runtime_provider'] = provider
+            saved_patch['runtime_provider'] = provider
+
+        if body.get('clear_kaggle_creds') is True:
+            ENGINE_SETUP.clear_kaggle_credentials()
+        elif body.get('kaggle_json') is not None and str(body.get('kaggle_json')).strip():
+            vals = validate_kaggle_credentials(body['kaggle_json'])
+            target = ENGINE_SETUP.save_kaggle_credentials(vals)
+            CFG['kaggle_cfg'] = str(target.parent)
+            if not body.get('kernel') and CFG.get('kernel') == 'parklijie/moss-anime-api2':
+                CFG['kernel'] = f"{vals['username']}/koma-studio"
+                saved_patch['kernel'] = CFG['kernel']
+        elif body.get('kaggle_username') or body.get('kaggle_key'):
+            vals = validate_kaggle_credentials({
+                'username': body.get('kaggle_username', ''),
+                'key': body.get('kaggle_key', ''),
+            })
+            target = ENGINE_SETUP.save_kaggle_credentials(vals)
+            CFG['kaggle_cfg'] = str(target.parent)
+            if not body.get('kernel') and CFG.get('kernel') == 'parklijie/moss-anime-api2':
+                CFG['kernel'] = f"{vals['username']}/koma-studio"
+                saved_patch['kernel'] = CFG['kernel']
+
+        if 'kernel' in body and body['kernel'] is not None and str(body['kernel']).strip():
+            kernel = validate_slug(body['kernel'], 'Kaggle Kernel')
+            CFG['kernel'] = kernel
+            saved_patch['kernel'] = kernel
+
+        if 'model_dataset' in body and body['model_dataset'] is not None and str(body['model_dataset']).strip():
+            dataset = validate_slug(body['model_dataset'], '模型数据集')
+            saved_patch['model_dataset'] = dataset
+
+        if 'public_url' in body and body['public_url'] is not None:
+            pub = validate_public_url(body['public_url'])
+            saved_patch['public_url'] = pub
+
+        if 'force_url' in body and body['force_url'] is not None:
+            furl = validate_force_url(body['force_url'])
+            CFG['force_url'] = furl
+            saved_patch['force_url'] = furl
+
+        if 'colab_accelerator' in body and body['colab_accelerator'] is not None:
+            accel = str(body['colab_accelerator']).strip().upper()
+            if accel not in _ENGINE_ACCELERATORS:
+                raise EngineSetupError(400, 'Colab 加速卡仅支持 T4 / L4 / A100 / V100')
+            saved_patch['colab_accelerator'] = accel
+            if accel:
+                os.environ['KOMA_COLAB_ACCELERATOR'] = accel
+
+        if body.get('clear_colab_creds') is True:
+            ENGINE_SETUP.clear_colab_credentials()
+            COLAB_CONTROL = None
+        elif body.get('colab_json') is not None and str(body.get('colab_json')).strip():
+            cvals = validate_colab_credentials(body['colab_json'])
+            ENGINE_SETUP.save_colab_credentials(cvals)
+            COLAB_CONTROL = None  # Force re-activation with fresh credentials.
+
+        state_after = ENGINE_SETUP.save_state(saved_patch) if saved_patch else ENGINE_SETUP.load_state()
+
+        # Rebuild Kaggle batch notebook automatically when credentials + kernel + public URL are ready.
+        effective_public_url = state_after.get('public_url') or os.environ.get('KOMA_PUBLIC_URL') or ''
+        effective_dataset = state_after.get('model_dataset') or os.environ.get('KOMA_MODEL_DATASET') or _DEFAULT_MODEL_DATASET
+        if ENGINE_SETUP.has_kaggle_credentials(CFG.get('kaggle_cfg')) and CFG.get('kernel'):
+            if effective_public_url:
+                await asyncio.to_thread(
+                    ENGINE_SETUP.rebuild_kaggle_batch,
+                    pathlib.Path(__file__).resolve().parents[1],
+                    pathlib.Path(CFG['batch_dir']),
+                    kernel=CFG['kernel'],
+                    model_dataset=effective_dataset,
+                    public_url=effective_public_url,
+                    ntfy=CFG['ntfy'],
+                )
+                batch_rebuilt = True
+            else:
+                warnings.append('已保存 Kaggle 凭据，但尚未填写公网回连地址（https://...），暂未生成自动开机 Notebook')
+
+        if ENGINE_SETUP.google_json_path() is not None:
+            activated = _activate_colab_control()
+            if not activated:
+                warnings.append('已保存 Colab 凭据，但未检测到 google-colab-cli（请运行 pip install google-colab-cli==0.8.0）')
+
+        with LOCK:
+            STATE.update(
+                phase='checking',
+                url=CFG.get('force_url') or None,
+                last_error='',
+                kaggle_failures=0,
+                since=time.time(),
+            )
+            STATE['kaggle_epoch'] = STATE.get('kaggle_epoch', 0) + 1
+        if CFG.get('runtime_provider') == 'colab':
+            await asyncio.to_thread(poll_colab)
+
+        log.info('已更新单面板引擎配置：provider=%s batch_rebuilt=%s', CFG.get('runtime_provider'), batch_rebuilt)
+        return {
+            'ok': True,
+            'batch_rebuilt': batch_rebuilt,
+            'warnings': warnings,
+            'status': api_status(),
+            'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+        }
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+    except OSError:
+        return JSONResponse({'ok': False, 'error': '引擎配置写入失败，请检查数据目录权限'}, status_code=503)
 
 
 @app.get('/api/power-state')

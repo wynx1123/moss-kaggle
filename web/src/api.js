@@ -277,6 +277,12 @@ export const StudioApi = {
   saveArtistLibrary: (entries, revision) =>
     apiRequest('api/artist-library', { method: 'PUT', json: { entries, revision }, timeoutMs: 15000 }),
 
+  getEngineSetup: () => apiRequest('api/engine-setup', { timeoutMs: 12000 }),
+  switchProvider: (provider) =>
+    apiRequest('api/engine-setup/provider', { method: 'POST', json: { provider }, timeoutMs: 15000 }),
+  saveEngineSetup: (payload) =>
+    apiRequest('api/engine-setup', { method: 'PUT', json: payload, timeoutMs: 60000 }),
+
   getPromptCatalog: () => apiRequest('api/prompt-library', { timeoutMs: 20000 }),
 
   listWorkflows: () => apiRequest('api/workflows', { timeoutMs: 15000 }),

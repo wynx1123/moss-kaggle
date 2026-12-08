@@ -1,0 +1,171 @@
+"""Tests for single-panel Kaggle/Colab switching, credential setup API, and actionable errors."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from panel.engine_setup import EngineSetupStore
+from test_regressions import services  # noqa: F401
+
+
+def _authed_client(panel) -> TestClient:
+    client = TestClient(panel.app)
+    client.cookies.set('koma_session', panel.make_session_token())
+    return client
+
+
+def test_engine_setup_requires_session_cookie_and_blocks_cross_origin(services, monkeypatch, tmp_path):
+    _, panel = services
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', EngineSetupStore(tmp_path))
+    monkeypatch.delenv('KOMA_PROVIDER_LINKS', raising=False)
+
+    anon = TestClient(panel.app)
+    assert anon.get('/api/engine-setup').status_code == 401
+    assert anon.post('/api/engine-setup/provider', json={'provider': 'colab'}).status_code == 401
+    assert anon.put('/api/engine-setup', json={'force_url': 'http://127.0.0.1:8000'}).status_code == 401
+
+    # Bearer token must NOT be accepted for engine setup mutations.
+    monkeypatch.setattr(panel, 'KOMA_API_KEY', 'bearer-secret-token')
+    assert anon.get('/api/engine-setup', headers={'Authorization': 'Bearer bearer-secret-token'}).status_code == 401
+
+    client = _authed_client(panel)
+    cross = client.post(
+        '/api/engine-setup/provider',
+        json={'provider': 'colab'},
+        headers={'Origin': 'https://evil.example'},
+    )
+    assert cross.status_code == 403
+
+
+def test_single_panel_provider_switch_roundtrip_and_guards(services, monkeypatch, tmp_path):
+    _, panel = services
+    store = EngineSetupStore(tmp_path)
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', store)
+    monkeypatch.delenv('KOMA_PROVIDER_LINKS', raising=False)
+    monkeypatch.setattr(panel, 'COLAB_CONTROL', None)
+    monkeypatch.setitem(panel.CFG, 'force_url', '')
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
+    panel.STATE.update(phase='error', kaggle='ERR:missing', last_error='old error')
+
+    client = _authed_client(panel)
+
+    # Switch Kaggle -> Colab
+    res = client.post('/api/engine-setup/provider', json={'provider': 'colab'})
+    assert res.status_code == 200
+    body = res.json()
+    assert body['ok'] is True
+    assert body['status']['runtime_provider'] == 'colab'
+    assert body['status']['phase'] == 'off'
+    assert '尚未配置 Colab OAuth' in body['status']['detail']
+    assert store.load_state()['runtime_provider'] == 'colab'
+
+    # Switch Colab -> Kaggle
+    res2 = client.post('/api/engine-setup/provider', json={'provider': 'kaggle'})
+    assert res2.status_code == 200
+    assert res2.json()['status']['runtime_provider'] == 'kaggle'
+    assert store.load_state()['runtime_provider'] == 'kaggle'
+
+    # Refuse switching while active managed GPU is ready
+    panel.STATE.update(phase='ready')
+    blocked = client.post('/api/engine-setup/provider', json={'provider': 'colab'})
+    assert blocked.status_code == 409
+
+    # Refuse switching in multi-provider mode (KOMA_PROVIDER_LINKS configured)
+    panel.STATE.update(phase='off')
+    monkeypatch.setenv('KOMA_PROVIDER_LINKS', json.dumps({'kaggle': '/koma/', 'colab': '/koma-colab/'}))
+    multi = client.post('/api/engine-setup/provider', json={'provider': 'colab'})
+    assert multi.status_code == 409
+    assert client.get('/api/engine-setup').json()['editable'] is False
+
+
+def test_engine_setup_saves_credentials_without_leaking_secrets_and_validates_urls(services, monkeypatch, tmp_path):
+    _, panel = services
+    store = EngineSetupStore(tmp_path)
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', store)
+    monkeypatch.delenv('KOMA_PROVIDER_LINKS', raising=False)
+    monkeypatch.setattr(panel, 'COLAB_CONTROL', None)
+    monkeypatch.setitem(panel.CFG, 'batch_dir', str(tmp_path / 'batch'))
+    monkeypatch.setitem(panel.CFG, 'kernel', 'parklijie/moss-anime-api2')
+    monkeypatch.setitem(panel.CFG, 'force_url', '')
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', 'kaggle')
+
+    client = _authed_client(panel)
+
+    # Reject metadata SSRF force_url
+    bad_url = client.put('/api/engine-setup', json={'force_url': 'http://169.254.169.254/latest'})
+    assert bad_url.status_code == 400
+
+    # Save Kaggle credentials + direct force_url
+    res = client.put('/api/engine-setup', json={
+        'kaggle_username': 'alice',
+        'kaggle_key': 'super-secret-kaggle-key-999',
+        'force_url': 'https://gpu-demo.example.com/',
+    })
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload['ok'] is True
+    assert 'super-secret-kaggle-key-999' not in json.dumps(payload)
+    assert payload['setup']['kaggle']['configured'] is True
+    assert payload['setup']['kaggle']['username'] == 'alice'
+    assert payload['setup']['kaggle']['kernel'] == 'alice/koma-studio'
+    assert payload['setup']['force_url'] == 'https://gpu-demo.example.com'
+    assert (tmp_path / 'credentials/kaggle.json').is_file()
+
+    # Save Colab credentials (authorized_user) and verify secrets never leak
+    bad_colab = client.put('/api/engine-setup', json={'colab_json': '{"type":"service_account"}'})
+    assert bad_colab.status_code == 400
+
+    res_colab = client.put('/api/engine-setup', json={
+        'runtime_provider': 'colab',
+        'colab_json': json.dumps({
+            'type': 'authorized_user',
+            'client_id': 'cid-123',
+            'client_secret': 'csec-secret-456',
+            'refresh_token': 'rtok-secret-789',
+            'extra_ignored': 'drop-me',
+        }),
+        'colab_accelerator': 'L4',
+    })
+    assert res_colab.status_code == 200
+    cpayload = res_colab.json()
+    assert 'csec-secret-456' not in json.dumps(cpayload)
+    assert 'rtok-secret-789' not in json.dumps(cpayload)
+    assert cpayload['setup']['colab']['configured'] is True
+    assert cpayload['setup']['colab']['accelerator'] == 'L4'
+    saved_google = json.loads((tmp_path / 'credentials/google-authorized-user.json').read_text(encoding='utf-8'))
+    assert set(saved_google) == {'type', 'client_id', 'client_secret', 'refresh_token'}
+
+    # Clear saved credentials
+    cleared = client.put('/api/engine-setup', json={'clear_kaggle_creds': True, 'clear_colab_creds': True})
+    assert cleared.status_code == 200
+    assert not (tmp_path / 'credentials/kaggle.json').exists()
+    assert not (tmp_path / 'credentials/google-authorized-user.json').exists()
+
+
+def test_kaggle_missing_credentials_produces_actionable_chinese_errors(services, monkeypatch, tmp_path):
+    _, panel = services
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', EngineSetupStore(tmp_path))
+    monkeypatch.setitem(panel.CFG, 'kaggle_cfg', str(tmp_path / 'missing-kaggle'))
+    monkeypatch.setitem(panel.CFG, 'batch_dir', str(tmp_path / 'missing-batch'))
+    monkeypatch.delenv('KAGGLE_USERNAME', raising=False)
+    monkeypatch.delenv('KAGGLE_KEY', raising=False)
+    monkeypatch.delenv('KAGGLE_API_TOKEN', raising=False)
+
+    monkeypatch.setattr(
+        panel.subprocess,
+        'run',
+        lambda *a, **k: SimpleNamespace(
+            returncode=1,
+            stdout='',
+            stderr='Could not find kaggle.json. Make sure it is located in ~/.kaggle.\nFollow the instructions to authenticate at: https://github.com/Kaggle/kaggle-api',
+        ),
+    )
+    status = panel.kaggle_status()
+    assert status.startswith('ERR:未配置 Kaggle 凭据')
+    assert 'https://github.c' not in status
+
+    ok, msg = panel.push_kernel()
+    assert ok is False
+    assert '尚未配置 Kaggle 凭据' in msg

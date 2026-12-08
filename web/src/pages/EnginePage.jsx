@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Power, Cpu, ExternalLink, ShieldCheck, Copy, Sliders, Cloud } from 'lucide-react';
-import { StudioApi } from '../api.js';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Power, Cpu, ExternalLink, ShieldCheck, Copy, Sliders, Cloud,
+  KeyRound, Upload, CheckCircle2, AlertTriangle, Link2, Trash2,
+} from 'lucide-react';
 
 const PHASE_NAMES = {
   off: '已关机',
@@ -16,6 +18,10 @@ export default function EnginePage({
   status,
   powerData,
   edgeConfig,
+  engineSetup,
+  switchingProvider = false,
+  onSwitchProvider,
+  onSaveEngineSetup,
   onPowerAction,
   onSavePolicy,
   onToast,
@@ -42,6 +48,20 @@ export default function EnginePage({
   });
   const [saving, setSaving] = useState(false);
 
+  // Single-panel credential & engine setup state
+  const [kaggleUsername, setKaggleUsername] = useState('');
+  const [kaggleKey, setKaggleKey] = useState('');
+  const [kernel, setKernel] = useState('');
+  const [modelDataset, setModelDataset] = useState('');
+  const [publicUrl, setPublicUrl] = useState('');
+  const [colabJson, setColabJson] = useState('');
+  const [colabAccel, setColabAccel] = useState('T4');
+  const [forceUrl, setForceUrl] = useState('');
+  const [savingSetup, setSavingSetup] = useState(false);
+
+  const kaggleFileRef = useRef(null);
+  const colabFileRef = useRef(null);
+
   useEffect(() => {
     if (powerData?.settings) {
       setPolicy({
@@ -53,12 +73,25 @@ export default function EnginePage({
     }
   }, [powerData?.settings]);
 
+  useEffect(() => {
+    if (!engineSetup) return;
+    setKaggleUsername(engineSetup.kaggle?.username || '');
+    setKernel(engineSetup.kaggle?.kernel || '');
+    setModelDataset(engineSetup.kaggle?.model_dataset || 'parklijie/moss-image-6lora-8step-dmd-models');
+    setPublicUrl(engineSetup.kaggle?.public_url || '');
+    setColabAccel(engineSetup.colab?.accelerator || 'T4');
+    setForceUrl(engineSetup.force_url || '');
+  }, [engineSetup]);
+
   const baseHref = typeof document !== 'undefined' ? new URL('.', document.baseURI).href.replace(/\/$/, '') : '';
   const isCloudflare = edgeConfig?.deployment === 'cloudflare';
   const managed = status?.runtime_managed !== false;
+  const provider = status?.runtime_provider || edgeConfig?.currentProvider || 'kaggle';
+  const isColab = provider === 'colab';
   const phase = status?.phase || 'checking';
   const activity = powerData?.activity;
   const startup = powerData?.startup || {};
+  const editableSetup = Boolean(engineSetup?.editable && !isCloudflare);
 
   const idleLabel = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.powerBadge && powerData)
     ? window.KomaRuntimeStatus.powerBadge(powerData, edgeConfig)
@@ -84,6 +117,91 @@ export default function EnginePage({
     }
   };
 
+  const handleImportKaggleFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (!parsed.username || !parsed.key) {
+        throw new Error('文件中缺少 username 或 key 字段');
+      }
+      setKaggleUsername(String(parsed.username));
+      setKaggleKey(String(parsed.key));
+      if (!kernel || kernel === 'parklijie/moss-anime-api2') {
+        setKernel(`${parsed.username}/koma-studio`);
+      }
+      onToast?.(`已读取 kaggle.json（账户：${parsed.username}），请点击「保存配置」生效`, 'good');
+    } catch (err) {
+      onToast?.(`读取 kaggle.json 失败：${err.message}`, 'bad');
+    }
+  };
+
+  const handleImportColabFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed.type !== 'authorized_user' || !parsed.refresh_token) {
+        throw new Error('请选择 authorized_user 格式的 colab-credentials.json');
+      }
+      setColabJson(text);
+      onToast?.('已读取 Colab OAuth 凭据文件，请点击「保存配置」生效', 'good');
+    } catch (err) {
+      onToast?.(`读取 Colab 凭据失败：${err.message}`, 'bad');
+    }
+  };
+
+  const handleSubmitSetup = async (e) => {
+    e.preventDefault();
+    if (!onSaveEngineSetup) return;
+    setSavingSetup(true);
+    try {
+      const payload = {
+        runtime_provider: provider,
+        force_url: forceUrl.trim(),
+      };
+      if (!isColab) {
+        if (kaggleUsername.trim() && kaggleKey.trim()) {
+          payload.kaggle_username = kaggleUsername.trim();
+          payload.kaggle_key = kaggleKey.trim();
+        }
+        if (kernel.trim()) payload.kernel = kernel.trim();
+        if (modelDataset.trim()) payload.model_dataset = modelDataset.trim();
+        payload.public_url = publicUrl.trim();
+      } else {
+        if (colabJson.trim()) payload.colab_json = colabJson.trim();
+        payload.colab_accelerator = colabAccel;
+      }
+      await onSaveEngineSetup(payload);
+      setKaggleKey('');
+      setColabJson('');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
+  const handleClearCreds = async (which) => {
+    if (!onSaveEngineSetup) return;
+    setSavingSetup(true);
+    try {
+      await onSaveEngineSetup(which === 'colab' ? { clear_colab_creds: true } : { clear_kaggle_creds: true });
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setSavingSetup(false);
+    }
+  };
+
+  const canStartKaggle = !isColab
+    ? Boolean(managed && (!editableSetup || (engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready)))
+    : Boolean(managed);
+
   return (
     <div className="ms-stack">
       <div className="ms-page-head">
@@ -91,6 +209,22 @@ export default function EnginePage({
           <h1>GPU 引擎与电源策略</h1>
         </div>
         <div className="ms-row">
+          {editableSetup && onSwitchProvider && (
+            <div className="ms-provider-switch" style={{ padding: 2 }}>
+              {['kaggle', 'colab'].map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`ms-provider-btn ${provider === key ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                  disabled={switchingProvider}
+                  onClick={() => void onSwitchProvider(key)}
+                >
+                  {key === 'colab' ? 'Colab' : 'Kaggle'}
+                </button>
+              ))}
+            </div>
+          )}
           {isCloudflare && (
             <>
               <a className="ms-btn ms-btn-sm" href="setup"><Sliders size={13} /> 配置引擎</a>
@@ -126,11 +260,33 @@ export default function EnginePage({
             </div>
           )}
 
+          {editableSetup && !isColab && (!engineSetup?.kaggle?.configured || !engineSetup?.kaggle?.batch_ready) && (
+            <div className="ms-alert warn" style={{ fontSize: '0.84rem' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              <span>
+                {!engineSetup?.kaggle?.configured
+                  ? '尚未配置 Kaggle API 凭据（kaggle.json），请先在下方「凭据与连接配置」填写或导入后再启动 Kaggle GPU。'
+                  : '已读取 Kaggle 凭据，但尚未填写公网回连地址（https://...）生成自动开机 Notebook；或可直接在下方填写已有 GPU 网关 URL 直连。'}
+              </span>
+            </div>
+          )}
+
+          {editableSetup && isColab && !engineSetup?.colab?.managed_ready && !engineSetup?.force_url && (
+            <div className="ms-alert info" style={{ fontSize: '0.84rem' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              <span>
+                {!engineSetup?.colab?.configured
+                  ? '尚未导入 Colab OAuth 凭据（colab-credentials.json）。导入后即可一键申请并托管 Colab GPU，也可在下方填写已有网关 URL 直连。'
+                  : '已保存 Colab 凭据，但本机未检测到 google-colab-cli，请执行 pip install google-colab-cli==0.8.0。'}
+              </span>
+            </div>
+          )}
+
           <div className="ms-row">
             <button
               type="button"
               className="ms-btn ms-btn-primary"
-              disabled={!managed || ['booting', 'deploying', 'ready'].includes(phase)}
+              disabled={!canStartKaggle || ['booting', 'deploying', 'ready'].includes(phase)}
               onClick={() => onPowerAction('on')}
             >
               <Power size={15} /> 启动 {view.label} GPU
@@ -183,7 +339,11 @@ export default function EnginePage({
           </div>
 
           {!managed ? (
-            <p className="ms-hint">当前为观察模式（observer），不控制远程运行时开关机。</p>
+            <p className="ms-hint">
+              {isColab
+                ? '当前 Colab 处于观察 / 未托管状态；导入 Colab OAuth 凭据并启用管理器后即可配置自动开关机策略。'
+                : '当前为观察模式（observer），不控制远程运行时开关机。'}
+            </p>
           ) : (
             <>
               <label className="ms-row" style={{ cursor: 'pointer', fontWeight: 600, fontSize: '0.88rem' }}>
@@ -242,6 +402,176 @@ export default function EnginePage({
           )}
         </form>
       </div>
+
+      {/* Single-Panel Credential & Connection Setup Card */}
+      {editableSetup && (
+        <form className="ms-card ms-stack" onSubmit={handleSubmitSetup}>
+          <div className="ms-card-head">
+            <h3><KeyRound size={17} /> {isColab ? 'Colab 凭据与连接配置' : 'Kaggle 凭据与连接配置'}</h3>
+            <div className="ms-row" style={{ gap: 6 }}>
+              {!isColab ? (
+                <>
+                  <span className={`ms-tag ${engineSetup.kaggle?.configured ? 'good' : 'warn'}`}>
+                    {engineSetup.kaggle?.configured ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                    {engineSetup.kaggle?.configured ? `kaggle.json (${engineSetup.kaggle.username || '已就绪'})` : '未配置 kaggle.json'}
+                  </span>
+                  <span className={`ms-tag ${engineSetup.kaggle?.batch_ready ? 'good' : 'warn'}`}>
+                    {engineSetup.kaggle?.batch_ready ? '启动包已就绪' : '未生成启动包'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className={`ms-tag ${engineSetup.colab?.configured ? 'good' : 'warn'}`}>
+                    {engineSetup.colab?.configured ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                    {engineSetup.colab?.configured ? 'Colab OAuth 已配置' : '未配置 Colab OAuth'}
+                  </span>
+                  <span className={`ms-tag ${engineSetup.colab?.cli_available ? 'good' : 'warn'}`}>
+                    {engineSetup.colab?.cli_available ? 'colab CLI 已安装' : '未安装 colab CLI'}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {!isColab ? (
+            <div className="ms-stack" style={{ gap: 12 }}>
+              <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span className="ms-hint" style={{ margin: 0 }}>
+                  在 Kaggle 官网「Settings → API → Create New Token」下载 <span className="ms-mono">kaggle.json</span>，导入或手填下方字段（凭据以 0600 权限保存在本地数据目录，绝不会回传给前端）。
+                </span>
+                <div className="ms-row" style={{ gap: 6 }}>
+                  <input ref={kaggleFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleImportKaggleFile} />
+                  <button type="button" className="ms-btn ms-btn-sm" onClick={() => kaggleFileRef.current?.click()}>
+                    <Upload size={13} /> 导入 kaggle.json
+                  </button>
+                  {engineSetup.kaggle?.configured && (
+                    <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" disabled={savingSetup} onClick={() => void handleClearCreds('kaggle')}>
+                      <Trash2 size={13} /> 清除凭据
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="ms-grid-2">
+                <div>
+                  <label className="ms-label">Kaggle 用户名</label>
+                  <input
+                    className="ms-input ms-mono"
+                    value={kaggleUsername}
+                    onChange={(e) => setKaggleUsername(e.target.value)}
+                    placeholder="例如：yourname"
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">Kaggle API Key{engineSetup.kaggle?.configured ? '（留空保持现有密钥）' : ''}</label>
+                  <input
+                    type="password"
+                    className="ms-input ms-mono"
+                    value={kaggleKey}
+                    onChange={(e) => setKaggleKey(e.target.value)}
+                    placeholder={engineSetup.kaggle?.configured ? '已配置（如需替换请重新输入）' : '粘贴 kaggle.json 中的 key'}
+                  />
+                </div>
+              </div>
+
+              <div className="ms-grid-3">
+                <div>
+                  <label className="ms-label">Kaggle Kernel ID（用户名/名称）</label>
+                  <input
+                    className="ms-input ms-mono"
+                    value={kernel}
+                    onChange={(e) => setKernel(e.target.value)}
+                    placeholder="yourname/koma-studio"
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">公网回连地址（自动开机必填）</label>
+                  <input
+                    className="ms-input ms-mono"
+                    value={publicUrl}
+                    onChange={(e) => setPublicUrl(e.target.value)}
+                    placeholder="https://studio.example.com"
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">模型数据集（Slug）</label>
+                  <input
+                    className="ms-input ms-mono"
+                    value={modelDataset}
+                    onChange={(e) => setModelDataset(e.target.value)}
+                    placeholder="parklijie/moss-image-6lora-8step-dmd-models"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="ms-stack" style={{ gap: 12 }}>
+              <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <span className="ms-hint" style={{ margin: 0 }}>
+                  在终端运行 <span className="ms-mono">python scripts/authorize_colab.py</span> 完成 Google 授权并导出 <span className="ms-mono">colab-credentials.json</span>（不申请 GPU），然后导入或粘贴到下方。
+                </span>
+                <div className="ms-row" style={{ gap: 6 }}>
+                  <input ref={colabFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleImportColabFile} />
+                  <button type="button" className="ms-btn ms-btn-sm" onClick={() => colabFileRef.current?.click()}>
+                    <Upload size={13} /> 导入 colab-credentials.json
+                  </button>
+                  {engineSetup.colab?.configured && (
+                    <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" disabled={savingSetup} onClick={() => void handleClearCreds('colab')}>
+                      <Trash2 size={13} /> 清除凭据
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="ms-grid-2">
+                <div>
+                  <label className="ms-label">Colab OAuth 凭据（authorized_user JSON）</label>
+                  <textarea
+                    className="ms-textarea ms-mono"
+                    rows={4}
+                    value={colabJson}
+                    onChange={(e) => setColabJson(e.target.value)}
+                    placeholder={engineSetup.colab?.configured
+                      ? '已配置 Colab OAuth 凭据（留空保持不变，或粘贴新 JSON 覆盖）'
+                      : '{"type":"authorized_user","client_id":"...","client_secret":"...","refresh_token":"..."}'}
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">Colab GPU 加速卡偏好</label>
+                  <select className="ms-select" value={colabAccel} onChange={(e) => setColabAccel(e.target.value)}>
+                    <option value="T4">NVIDIA T4（免费版默认）</option>
+                    <option value="L4">NVIDIA L4（Pro 推荐）</option>
+                    <option value="V100">NVIDIA V100</option>
+                    <option value="A100">NVIDIA A100（Pro+ 旗舰）</option>
+                  </select>
+                  <p className="ms-hint" style={{ marginTop: 8 }}>
+                    提示：免费账户推荐使用 T4；如果你已在 Colab Notebook 中手动启动了网关，也可以直接填写下方「直连 GPU 网关地址」立即生图。
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Universal Direct Gateway Override */}
+          <div className="ms-stack" style={{ paddingTop: 10, borderTop: '1px solid var(--ms-border)', gap: 6 }}>
+            <label className="ms-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 6 }}>
+              <Link2 size={13} /> <span>直连已有 GPU 网关 URL（可选，适合手动运行的 Kaggle / Colab / 本地 ComfyUI 网关）</span>
+            </label>
+            <input
+              className="ms-input ms-mono"
+              value={forceUrl}
+              onChange={(e) => setForceUrl(e.target.value)}
+              placeholder="例如：https://xxxx.trycloudflare.com 或 http://127.0.0.1:8000（留空为自动发现）"
+            />
+          </div>
+
+          <div className="ms-row" style={{ justifyContent: 'flex-end' }}>
+            <button type="submit" className="ms-btn ms-btn-primary" disabled={savingSetup}>
+              {savingSetup ? '保存并应用配置…' : (isColab ? '保存 Colab 配置' : '保存 Kaggle 配置')}
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

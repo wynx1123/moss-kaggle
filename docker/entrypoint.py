@@ -240,6 +240,7 @@ def prepare_panel_env(
     env.update(
         PYTHONUTF8='1',
         PYTHONUNBUFFERED='1',
+        KOMA_DATA_DIR=str(data_dir),
         KOMA_PANEL_PASSWORD=password,
         KOMA_SECRET=secret_value,
         KOMA_SECRET_FILE=str(secret_file),
@@ -247,19 +248,30 @@ def prepare_panel_env(
         KOMA_GALLERY_DB=env.get('KOMA_GALLERY_DB') or str(data_dir / 'shared/gallery.sqlite3'),
         ARTIST_LIBRARY_DB=env.get('ARTIST_LIBRARY_DB') or str(data_dir / 'shared/artist-library.sqlite3'),
         KOMA_CLOUD_GALLERY_CONFIG=env.get('KOMA_CLOUD_GALLERY_CONFIG') or str(data_dir / 'shared/cloud-gallery.json'),
+        KOMA_ENGINE_SETUP_FILE=env.get('KOMA_ENGINE_SETUP_FILE') or str(data_dir / 'shared/engine-setup.json'),
         KOMA_IMAGE_CACHE=env.get('KOMA_IMAGE_CACHE') or str(data_dir / 'images'),
         KOMA_WORKFLOW_LIBRARY=env.get('KOMA_WORKFLOW_LIBRARY') or str(data_dir / 'library.json'),
         KOMA_POWER_STATE_FILE=env.get('KOMA_POWER_STATE_FILE') or str(data_dir / 'power.json'),
         KOMA_BATCH_DIR=env.get('KOMA_BATCH_DIR') or str(data_dir / 'batch'),
         KOMA_RUNTIME_PROVIDER=(env.get('KOMA_RUNTIME_PROVIDER') or 'kaggle').strip() or 'kaggle',
+        KOMA_COLAB_PYTHON=env.get('KOMA_COLAB_PYTHON') or sys.executable,
     )
-    kaggle_file, _ = discover_credentials(data_dir, creds_dir, environ)
+    colab_cli = shutil.which('colab')
+    if colab_cli and not env.get('KOMA_COLAB_CLI'):
+        env['KOMA_COLAB_CLI'] = colab_cli
+    kaggle_file, google_file = discover_credentials(data_dir, creds_dir, environ)
     if kaggle_file is not None:
         kaggle_target = data_dir / 'credentials/kaggle.json'
         if kaggle_file.resolve() != kaggle_target.resolve():
             values = setup_server.credential_values(kaggle_file, 'kaggle')
             setup_server.write_json(kaggle_target, values)
         env['KAGGLE_CONFIG_DIR'] = str(kaggle_target.parent)
+    if google_file is not None:
+        google_target = data_dir / 'credentials/google-authorized-user.json'
+        if google_file.resolve() != google_target.resolve():
+            values = setup_server.credential_values(google_file, 'google')
+            setup_server.write_json(google_target, values)
+        env['GOOGLE_APPLICATION_CREDENTIALS'] = str(google_target)
     return env, host, port
 
 

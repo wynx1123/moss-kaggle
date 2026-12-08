@@ -79,6 +79,8 @@ export default function App() {
 
   const [status, setStatus] = useState({ phase: 'checking', runtime_provider: edgeConfig.currentProvider || 'kaggle' });
   const [powerData, setPowerData] = useState(null);
+  const [engineSetup, setEngineSetup] = useState(null);
+  const [switchingProvider, setSwitchingProvider] = useState(false);
   const [workflowState, setWorkflowState] = useState({ names: [], active: null, online: false, runtime_verified: false, sync_state: 'builtin' });
 
   const [artistEntries, setArtistEntries] = useState([]);
@@ -283,8 +285,75 @@ export default function App() {
     prevPhaseRef.current = phase;
   }, [status?.phase, syncRecentResults]);
 
+  const refreshEngineSetup = useCallback(async () => {
+    if (isCloudflare) return;
+    try {
+      const cfg = await StudioApi.getEngineSetup();
+      if (cfg && typeof cfg === 'object') {
+        setEngineSetup(cfg);
+      }
+    } catch {}
+  }, [isCloudflare]);
+
+  const handleSwitchProvider = useCallback(async (targetProvider) => {
+    if (targetProvider === currentProvider) {
+      setTab('engine');
+      return;
+    }
+    const href = providerLinks[targetProvider];
+    if (href) {
+      window.location.assign(href);
+      return;
+    }
+    if (!status?.single_panel_switch && !engineSetup?.editable) {
+      addToast(`当前部署仅启用了 ${currentProvider === 'colab' ? 'Colab' : 'Kaggle'}，请前往引擎配置页启用双平台`, 'bad');
+      setTab('engine');
+      return;
+    }
+    if (switchingProvider) return;
+    setSwitchingProvider(true);
+    try {
+      const res = await StudioApi.switchProvider(targetProvider);
+      if (res?.status) setStatus(res.status);
+      if (res?.setup) setEngineSetup(res.setup);
+      await refreshStatus();
+      const label = targetProvider === 'colab' ? 'Colab' : 'Kaggle';
+      const configured = targetProvider === 'colab' ? res?.setup?.colab?.configured : res?.setup?.kaggle?.configured;
+      const hasForceUrl = Boolean(res?.setup?.force_url);
+      addToast(
+        configured || hasForceUrl
+          ? `已切换至 ${label} GPU 引擎`
+          : `已切换至 ${label}（请配置凭据或直连网关地址）`,
+        'good',
+      );
+      if (!configured && !hasForceUrl) {
+        setTab('engine');
+      }
+    } catch (err) {
+      addToast(`切换平台失败：${err.message}`, 'bad');
+    } finally {
+      setSwitchingProvider(false);
+    }
+  }, [currentProvider, providerLinks, status?.single_panel_switch, engineSetup?.editable, switchingProvider, refreshStatus, addToast]);
+
+  const handleSaveEngineSetup = useCallback(async (payload) => {
+    const res = await StudioApi.saveEngineSetup(payload);
+    if (res?.status) setStatus(res.status);
+    if (res?.setup) setEngineSetup(res.setup);
+    await refreshStatus();
+    if (res?.warnings?.length) {
+      addToast(res.warnings[0], 'normal');
+    } else if (res?.batch_rebuilt) {
+      addToast('引擎凭据已保存，Kaggle 自动开机 Notebook 已生成', 'good');
+    } else {
+      addToast('引擎配置已保存并生效', 'good');
+    }
+    return res;
+  }, [refreshStatus, addToast]);
+
   useEffect(() => {
     void refreshStatus();
+    void refreshEngineSetup();
     void refreshWorkflows();
     void refreshArtists();
     void refreshGallery();
@@ -305,7 +374,7 @@ export default function App() {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshStatus, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig, syncRecentResults]);
+  }, [refreshStatus, refreshEngineSetup, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig, syncRecentResults]);
 
   // Profile selection
   const handleSelectProfile = (id) => {
@@ -952,7 +1021,13 @@ export default function App() {
             return href && !active ? (
               <a key={key} href={href} className="ms-provider-btn">{label}</a>
             ) : (
-              <button key={key} type="button" className={`ms-provider-btn ${active ? 'active' : ''}`} onClick={() => setTab('engine')}>
+              <button
+                key={key}
+                type="button"
+                className={`ms-provider-btn ${active ? 'active' : ''}`}
+                disabled={switchingProvider}
+                onClick={() => void handleSwitchProvider(key)}
+              >
                 {label}
               </button>
             );
@@ -1022,7 +1097,14 @@ export default function App() {
               return href && !active ? (
                 <a key={key} href={href} className="ms-provider-btn" style={{ padding: '3px 7px', fontSize: '0.72rem' }}>{label}</a>
               ) : (
-                <button key={key} type="button" className={`ms-provider-btn ${active ? 'active' : ''}`} style={{ padding: '3px 7px', fontSize: '0.72rem' }} onClick={() => setTab('engine')}>
+                <button
+                  key={key}
+                  type="button"
+                  className={`ms-provider-btn ${active ? 'active' : ''}`}
+                  style={{ padding: '3px 7px', fontSize: '0.72rem' }}
+                  disabled={switchingProvider}
+                  onClick={() => void handleSwitchProvider(key)}
+                >
                   {label}
                 </button>
               );
@@ -1135,6 +1217,10 @@ export default function App() {
             status={status}
             powerData={powerData}
             edgeConfig={edgeConfig}
+            engineSetup={engineSetup}
+            switchingProvider={switchingProvider}
+            onSwitchProvider={handleSwitchProvider}
+            onSaveEngineSetup={handleSaveEngineSetup}
             onPowerAction={handlePowerAction}
             onSavePolicy={async (nextPolicy) => {
               const saved = await StudioApi.savePowerSettings(nextPolicy);
