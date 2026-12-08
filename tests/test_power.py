@@ -229,3 +229,66 @@ def test_old_cancel_ack_does_not_override_a_new_on_request(services, monkeypatch
     monkeypatch.setattr(panel.time,'sleep',lambda n:(_ for _ in ()).throw(End()))
     with pytest.raises(End): panel.poller()
     assert panel.STATE['phase']=='booting' and panel.POWER.snapshot()['desired']=='on'
+
+
+def test_cancel_queued_kernel_pushes_cpu_only_placeholder_and_requires_zero_reserved_quota(services, monkeypatch):
+    import json
+    import pathlib
+    from types import SimpleNamespace
+    _, panel = services
+    monkeypatch.setattr(panel, 'kaggle_quota', lambda: {'time_used': 0.0, 'time_reserved': 600.0, 'total_time_allowed': 108000.0})
+    ok, msg = panel.cancel_queued_kernel()
+    assert ok is False and '预留 GPU 额度' in msg
+
+    pushed_meta = []
+    monkeypatch.setattr(panel, 'kaggle_quota', lambda: {'time_used': 0.0, 'time_reserved': 0.0, 'total_time_allowed': 108000.0})
+    def fake_run(cmd, **kwargs):
+        d = pathlib.Path(cmd[cmd.index('-p') + 1])
+        pushed_meta.append(json.loads((d / 'kernel-metadata.json').read_text(encoding='utf-8')))
+        return SimpleNamespace(returncode=0, stdout='Kernel version 15 successfully pushed', stderr='')
+    monkeypatch.setattr(panel.subprocess, 'run', fake_run)
+    ok, _ = panel.cancel_queued_kernel()
+    assert ok is True
+    assert len(pushed_meta) == 1
+    meta = pushed_meta[0]
+    assert meta['id'] == KERNEL and meta['is_private'] is True
+    assert meta['enable_gpu'] is False and meta['enable_tpu'] is False and meta['enable_internet'] is False
+    assert meta['dataset_sources'] == []
+
+
+def test_cancel_queue_power_action_and_reserved_quota_guard_on_complete(services, monkeypatch):
+    _, panel = services
+    client = TestClient(panel.app)
+    client.cookies.set('koma_session', panel.make_session_token())
+
+    # Reject when not QUEUED
+    panel.STATE.update(phase='stopping', kaggle='RUNNING', url=None)
+    assert client.post('/api/power', json={'action': 'cancel-queue'}).status_code == 409
+
+    # Accept when QUEUED with no live gateway URL
+    panel.STATE.update(phase='stopping', kaggle='QUEUED', url=None, queue_cancel_active=False)
+    called = []
+    monkeypatch.setattr(panel, '_do_cancel_queue', lambda: (called.append(True), setattr(panel, 'CANCEL_QUEUE_RUNNING', False)))
+    res = client.post('/api/power', json={'action': 'cancel-queue'})
+    assert res.status_code == 200 and res.json()['ok'] is True and res.json()['confirmed'] is False
+    assert panel.STATE['queue_cancel_active'] is True
+
+    # COMPLETE with non-zero reserved quota must stay stopping
+    panel.POWER.update(desired='off', awaiting_run=False, confirmed_at=0.0)
+    panel.PUSH_CANCEL.set()
+    monkeypatch.setattr(panel, 'kaggle_status', lambda: 'COMPLETE')
+    monkeypatch.setattr(panel, 'ntfy_urls', lambda: [])
+    class End(BaseException): pass
+    monkeypatch.setattr(panel.time, 'sleep', lambda n: (_ for _ in ()).throw(End()))
+    monkeypatch.setattr(panel, 'kaggle_quota', lambda: {'time_used': 0.0, 'time_reserved': 120.0, 'total_time_allowed': 108000.0})
+    with pytest.raises(End): panel.poller()
+    assert panel.STATE['phase'] == 'stopping'
+
+    # COMPLETE with reserved quota == 0 confirms off and clears queue_cancel_active
+    monkeypatch.setattr(panel, 'kaggle_quota', lambda: {'time_used': 0.0, 'time_reserved': 0.0, 'total_time_allowed': 108000.0})
+    with pytest.raises(End): panel.poller()
+    assert panel.STATE['phase'] == 'off'
+    assert panel.STATE['queue_cancel_active'] is False
+    assert panel.POWER.snapshot()['confirmed_at'] > 0
+    assert '无 GPU 占位任务撤销' in panel.STATE['detail']
+

@@ -77,7 +77,7 @@
       stopLink: platformLink(state, provider), showStopLink: state.phase !== 'off' && (state.stop_requested || state.phase === 'stopping'),
       stopLabel: colab ? '到 Colab 确认运行时 ↗' : '到 Kaggle 确认 / Cancel Run ↗',
       stopHint: colab ? '停止请求已保存。只有 Google 确认当前 Colab 运行时已释放，才显示已关机；可到 Colab 核实运行时。'
-        : '停止请求已保存。只有 Kaggle 返回结束状态才确认停止；旧 notebook 需到平台点 Cancel Run。',
+        : '停止请求已保存。只有 Kaggle 返回结束状态且 GPU 预留额度归零才确认关机；Kaggle 主页默认展示上一个成功版本，正在排队的新任务在页面右侧「版本 X/Y」里。',
       phaseHint: state.phase === 'checking' ? `正在获取 ${colab ? 'Colab' : 'Kaggle'} 的实际状态`
         : queued ? (state.phase === 'ready' ? '新实例在 Kaggle 排队，当前实例仍可出图' : 'Kaggle 队列中，等待分配 GPU')
         : state.phase === 'booting' ? (colab ? '正在申请 Colab GPU 并准备运行环境' : '正在提交 Kaggle 任务') : '',

@@ -251,12 +251,36 @@ export default function EnginePage({
           </p>
 
           {view.error && <div className="ms-alert error">最近错误：{view.error}</div>}
+          {!isColab && status?.quota && Number.isFinite(Number(status.quota.total_time_allowed)) && (
+            <div className="ms-alert info ms-mono" style={{ fontSize: '0.8rem', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+              <span>
+                Kaggle GPU 额度：本周已用 {Math.round(Number(status.quota.time_used || 0) / 60)} 分钟 ·
+                当前预留 {Math.round(Number(status.quota.time_reserved || 0) / 60)} 分钟
+                {Number(status.quota.time_reserved || 0) === 0 ? '（未占用 GPU）' : '（GPU 运行/预留中）'}
+              </span>
+              <span>
+                剩余约 {((Math.max(0, Number(status.quota.total_time_allowed) - Number(status.quota.time_used || 0) - Number(status.quota.time_reserved || 0))) / 3600).toFixed(1)} 小时
+              </span>
+            </div>
+          )}
           {view.showStopLink && (
-            <div className="ms-alert warn">
+            <div className="ms-alert warn" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
               <span>{view.stopHint}</span>
-              <a href={view.stopLink} target="_blank" rel="noreferrer" className="ms-btn ms-btn-sm">
-                {view.stopLabel} <ExternalLink size={12} />
-              </a>
+              <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                {!isColab && !isCloudflare && status?.kaggle === 'QUEUED' && !status?.url && (
+                  <button
+                    type="button"
+                    className="ms-btn ms-btn-primary ms-btn-sm"
+                    disabled={Boolean(status?.queue_cancel_active)}
+                    onClick={() => onPowerAction('cancel-queue')}
+                  >
+                    {status?.queue_cancel_active ? '正在撤销排队（约 15–30 秒）…' : '一键撤销排队（0 GPU 占位）'}
+                  </button>
+                )}
+                <a href={view.stopLink} target="_blank" rel="noreferrer" className="ms-btn ms-btn-sm">
+                  {view.stopLabel} <ExternalLink size={12} />
+                </a>
+              </div>
             </div>
           )}
 

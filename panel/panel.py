@@ -261,6 +261,7 @@ def _html(name: str) -> str:
 
 LOCK = threading.Lock()
 PUSH_RUNNING = False
+CANCEL_QUEUE_RUNNING = False
 PUSH_OLD_URL = None
 PUSH_CANCEL = threading.Event()
 POWER = PowerStore(os.environ.get('KOMA_POWER_STATE_FILE', str(BASE / 'workflow_data' / 'power.json')), CFG['kernel'])
@@ -276,6 +277,7 @@ STATE = {
     "last_error": "",
     "steps": 8,
     "kaggle_failures": 0,    # 连续 UNKNOWN / ERR:* 次数
+    "queue_cancel_active": False,
 }
 
 _HEALTH_LOCK = threading.Lock()
@@ -621,6 +623,64 @@ print(json.dumps({name:getattr(q,name).total_seconds() for name in ['time_used',
         return data
     except Exception:
         return None
+
+
+def cancel_queued_kernel() -> tuple[bool, str]:
+    """Supersede a stuck QUEUED Kaggle GPU run with a private CPU-only no-op notebook (0s GPU)."""
+    try:
+        slug = CFG['kernel']
+        if '/' not in slug:
+            raise ValueError('Kaggle Kernel 格式无效')
+        title = slug.split('/', 1)[1]
+        quota = kaggle_quota()
+        if quota is None:
+            raise ValueError('无法核实 Kaggle GPU 额度，为防误操作已取消占位推送')
+        if quota.get('time_reserved', 0) > 0:
+            raise ValueError('Kaggle 已预留 GPU 额度（实例可能已开始运行），请等待实例退出或到 Kaggle 点 Cancel Run')
+        placeholder_nb = {
+            'cells': [
+                {
+                    'cell_type': 'code',
+                    'execution_count': None,
+                    'metadata': {},
+                    'outputs': [],
+                    'source': ['print("Koma Studio: queued GPU run cancelled by CPU placeholder")\n'],
+                }
+            ],
+            'metadata': {
+                'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'},
+                'language_info': {'name': 'python'},
+            },
+            'nbformat': 4,
+            'nbformat_minor': 5,
+        }
+        metadata = {
+            'id': slug,
+            'title': title,
+            'code_file': 'cancel_placeholder.ipynb',
+            'language': 'python',
+            'kernel_type': 'notebook',
+            'is_private': True,
+            'enable_gpu': False,
+            'enable_tpu': False,
+            'enable_internet': False,
+            'keywords': [],
+            'dataset_sources': [],
+            'kernel_sources': [],
+            'competition_sources': [],
+            'model_sources': [],
+        }
+        with tempfile.TemporaryDirectory(prefix='koma-cancel-') as tmp:
+            temp = pathlib.Path(tmp)
+            (temp / 'kernel-metadata.json').write_text(json.dumps(metadata), encoding='utf-8')
+            (temp / 'cancel_placeholder.ipynb').write_text(json.dumps(placeholder_nb), encoding='utf-8')
+            r = subprocess.run(['kaggle', 'kernels', 'push', '-p', tmp],
+                               capture_output=True, text=True, timeout=120, env=_env())
+        out = ((r.stdout or '') + (r.stderr or '')).strip()
+        ok = r.returncode == 0 and 'successfully pushed' in out.lower()
+        return ok, out[-300:]
+    except Exception as exc:
+        return False, str(exc)[:300]
 
 
 def push_kernel() -> tuple[bool, str]:
@@ -991,6 +1051,7 @@ def _kaggle_poll_interval() -> int:
 def poller():
     last_kaggle = 0.0
     last_ntfy = 0.0
+    last_quota = 0.0
     while True:
         try:
             if CFG.get('runtime_provider') == 'colab':
@@ -1044,7 +1105,10 @@ def poller():
                     _note_health(is_ready(h), url,
                                  f"steps={h.get('steps')}" if h else "无法连接上游 /health")
                 if PUSH_CANCEL.is_set() or STATE["phase"] == "stopping":
-                    _set(phase="stopping", detail="已请求关机，等待实例退出")
+                    if STATE.get("queue_cancel_active"):
+                        _set(phase="stopping", detail="无 GPU 占位版本正在收尾（约 15 秒，不消耗 GPU 额度），完成后自动确认关机")
+                    else:
+                        _set(phase="stopping", detail="已请求关机，等待实例退出")
                     if h is not None:
                         _shutdown_sync(url)
                 elif pushing:
@@ -1063,7 +1127,22 @@ def poller():
                     _note_health(is_ready(old_ok), STATE["url"],
                                  "旧实例仍可服务" if old_ok else "旧实例不可用")
                 if PUSH_CANCEL.is_set() or STATE["phase"] == "stopping":
-                    _set(phase="stopping", detail="停止请求已保存；Kaggle 队列尚未确认撤销。新版实例启动时会立即退出；可到 Kaggle 点 Cancel Run")
+                    if old_ok is None and now - last_quota >= 20:
+                        last_quota = now
+                        q = kaggle_quota()
+                        if q is not None:
+                            with LOCK:
+                                STATE['quota'] = q
+                    with LOCK:
+                        q_now = STATE.get('quota')
+                        cancel_active = bool(STATE.get('queue_cancel_active'))
+                    if cancel_active:
+                        detail = "正在通过无 GPU 占位版本撤销 Kaggle 排队，等待平台完成确认…"
+                    elif isinstance(q_now, dict) and q_now.get('time_reserved') == 0:
+                        detail = "停止请求已保存；Kaggle 排队尚未撤销，但当前 GPU 预留额度为 0（未消耗 GPU）。可点击「一键撤销排队」或到 Kaggle 右侧「版本列表」点 Cancel Run"
+                    else:
+                        detail = "停止请求已保存；Kaggle 队列尚未确认撤销。新版实例启动时会立即退出；可到 Kaggle 点 Cancel Run"
+                    _set(phase="stopping", detail=detail)
                     # 只有请求停止时才关旧实例；单纯排队不影响正在服务的实例
                     if old_ok is not None:
                         _shutdown_sync(STATE["url"])
@@ -1107,7 +1186,21 @@ def poller():
                 elif PUSH_CANCEL.is_set() and POWER.snapshot().get('awaiting_run') and k != 'CANCELLED':
                     _set(phase="stopping", detail="关机请求已记录，等待 Kaggle 刷新新实例状态")
                 elif STATE["phase"] == "stopping":
-                    _set(phase="off", url=None, detail=f"Kaggle 已确认停止（{k}）")
+                    q = kaggle_quota()
+                    if q is not None and q.get('time_reserved', 0) > 0:
+                        _set(phase="stopping", quota=q,
+                             detail=f"Kaggle 状态为 {k}，但 GPU 预留额度尚未归零（{int(q['time_reserved'])} 秒），继续等待确认")
+                    else:
+                        with LOCK:
+                            was_cancel = bool(STATE.get('queue_cancel_active'))
+                        extra = {'quota': q} if q is not None else {}
+                        if was_cancel:
+                            msg = "Kaggle 排队已通过无 GPU 占位任务撤销，GPU 预留额度为 0，已确认停止"
+                        elif q is not None:
+                            msg = f"Kaggle 已确认停止（{k}），当前 GPU 预留额度为 0"
+                        else:
+                            msg = f"Kaggle 已确认停止（{k}）"
+                        _set(phase="off", url=None, queue_cancel_active=False, detail=msg, **extra)
                 elif just_pushed:
                     # 刚 push 完，旧版本状态还没刷新，先当启动中
                     _set(_unless_stopping=True, phase="booting", detail="已提交，等待 Kaggle 分配 GPU")
@@ -1575,7 +1668,7 @@ async def library_route(action: str = "", request: Request = None):
 
 
 async def _handle_power(action, force: bool = False):
-    global PUSH_RUNNING, PUSH_OLD_URL
+    global PUSH_RUNNING, CANCEL_QUEUE_RUNNING, PUSH_OLD_URL
     if CFG.get('runtime_provider') == 'colab':
         if COLAB_CONTROL:
             if action not in {'on','off'}: return JSONResponse({'error':'unknown action'}, status_code=400)
@@ -1591,7 +1684,7 @@ async def _handle_power(action, force: bool = False):
         with LOCK:
             if STATE["phase"] == "ready" and not force:
                 return {"ok": True, "msg": "已经在运行"}
-            if PUSH_RUNNING or STATE['phase'] == 'stopping' or (not force and STATE["phase"] in {"checking", "booting", "deploying"}):
+            if PUSH_RUNNING or CANCEL_QUEUE_RUNNING or STATE['phase'] == 'stopping' or (not force and STATE["phase"] in {"checking", "booting", "deploying"}):
                 return {"ok": True, "msg": "已有电源操作正在进行"}
             POWER.update(desired='on', awaiting_run=False, push_at=0.0, boot_at=time.time(), stop_reason='', confirmed_at=0.0)
             old = STATE.get("url")
@@ -1602,6 +1695,7 @@ async def _handle_power(action, force: bool = False):
             STATE["since"] = time.time()
             STATE["detail"] = "正在推送 Kaggle notebook…"
             STATE["url"] = None
+            STATE["queue_cancel_active"] = False
         log.info("收到开机指令，准备推送 Kaggle notebook")
         try:
             threading.Thread(target=_do_push, args=(old,), daemon=True).start()
@@ -1638,9 +1732,70 @@ async def _handle_power(action, force: bool = False):
         else:
             log.info("关机信号已送达：%s", url)
         return {"ok": True, "confirmed": False, "stop_requested": True,
-                "msg": "关机信号已送达，等待 Kaggle 确认停止" if ok else "停止请求已保存；平台队列尚未确认撤销，请到 Kaggle 点 Cancel Run"}
+                "msg": "关机信号已送达，等待 Kaggle 确认停止" if ok else "停止请求已保存；平台队列尚未确认撤销，可点击「一键撤销排队」或到 Kaggle 点 Cancel Run"}
+
+    if action == "cancel-queue":
+        with LOCK:
+            if CANCEL_QUEUE_RUNNING:
+                return {"ok": True, "confirmed": False, "msg": "正在推送无 GPU 占位版本撤销排队，请稍候"}
+            if PUSH_RUNNING:
+                return JSONResponse({"ok": False, "msg": "当前正在推送开机任务，请稍后再试"}, status_code=409)
+            if STATE.get("url"):
+                return JSONResponse({"ok": False, "msg": "当前存在活跃网关地址，请使用正常关机"}, status_code=409)
+            if STATE.get("kaggle") != "QUEUED":
+                return JSONResponse({"ok": False, "msg": f"当前 Kaggle 状态为 {STATE.get('kaggle')}，仅排队中需要占位撤销"}, status_code=409)
+            POWER.update(desired='off', stop_reason='撤销排队', confirmed_at=0.0, awaiting_run=False)
+            PUSH_CANCEL.set()
+            CANCEL_QUEUE_RUNNING = True
+            STATE.update(
+                phase="stopping",
+                queue_cancel_active=True,
+                since=time.time(),
+                detail="正在推送无 GPU 占位版本以撤销 Kaggle 排队…",
+                last_error="",
+            )
+        log.info("收到撤销 Kaggle 排队指令，准备推送无 GPU 占位 notebook")
+        try:
+            threading.Thread(target=_do_cancel_queue, daemon=True).start()
+        except Exception:
+            with LOCK:
+                CANCEL_QUEUE_RUNNING = False
+                STATE["queue_cancel_active"] = False
+            raise
+        return {
+            "ok": True,
+            "confirmed": False,
+            "stop_requested": True,
+            "msg": "正在推送无 GPU 占位版本撤销排队（0 秒 GPU 消耗），约 15–30 秒后自动确认关机",
+        }
 
     return JSONResponse({"error": "unknown action"}, status_code=400)
+
+
+def _do_cancel_queue():
+    global CANCEL_QUEUE_RUNNING
+    try:
+        ok, out = cancel_queued_kernel()
+        with LOCK:
+            if ok:
+                STATE["kaggle"] = "UNKNOWN"
+                STATE["kaggle_epoch"] = STATE.get("kaggle_epoch", 0) + 1
+                STATE["detail"] = "已提交无 GPU 占位版本撤销排队（约 15–30 秒后自动确认关机）"
+                STATE["last_error"] = ""
+            else:
+                STATE["queue_cancel_active"] = False
+                STATE["last_error"] = out
+                STATE["detail"] = "自动撤销排队失败，请到 Kaggle 右侧「版本列表」点 Cancel Run"
+        log.info("Kaggle 无 GPU 占位撤销推送完成：成功=%s", ok)
+    except Exception as exc:
+        with LOCK:
+            STATE["queue_cancel_active"] = False
+            STATE["last_error"] = str(exc)[:200]
+            STATE["detail"] = "自动撤销排队出错，请到 Kaggle 右侧「版本列表」点 Cancel Run"
+        log.warning("Kaggle 撤销排队失败：%s", exc)
+    finally:
+        with LOCK:
+            CANCEL_QUEUE_RUNNING = False
 
 
 @app.post("/api/power")

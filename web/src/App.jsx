@@ -970,8 +970,11 @@ export default function App() {
 
   const handlePowerAction = async (action) => {
     try {
-      await StudioApi.setPower(action);
-      addToast(action === 'on' ? '已发送开机请求' : '已保存停止请求，等待平台核实', 'good');
+      const res = await StudioApi.setPower(action);
+      addToast(
+        res?.msg || (action === 'on' ? '已发送开机请求' : action === 'cancel-queue' ? '正在撤销 Kaggle 排队…' : '已保存停止请求，等待平台核实'),
+        'good',
+      );
       await refreshStatus();
     } catch (err) {
       addToast(err.message, 'bad');
