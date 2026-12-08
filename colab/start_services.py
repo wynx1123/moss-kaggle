@@ -80,7 +80,21 @@ def main():
     start('comfy', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
           COMFY, env, 'http://127.0.0.1:8188/system_stats')
-    env.update(COMFY_URL='http://127.0.0.1:8188',
+    comfy_urls = ['http://127.0.0.1:8188']
+    if os.environ.get('KOMA_DUAL_PORT') == '1':
+        env2 = dict(env)
+        try:
+            gpu_out = subprocess.run(['nvidia-smi', '--list-gpus'], capture_output=True, text=True, timeout=4).stdout
+            if len([line for line in gpu_out.splitlines() if line.strip()]) >= 2:
+                env2['CUDA_VISIBLE_DEVICES'] = '1'
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        start('comfy2', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8189',
+                         '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
+              COMFY, env2, 'http://127.0.0.1:8189/system_stats')
+        comfy_urls.append('http://127.0.0.1:8189')
+    env.update(COMFY_URL=comfy_urls[0],
+               COMFY_URLS=','.join(comfy_urls),
                KOMA_COMFY_ROOT=str(COMFY), KOMA_COMFY_PID_FILE=str(WORK / 'comfy.pid'),
                KOMA_COMFY_LOG=str(WORK / 'comfy.log'),
                KOMA_CLEANUP_RAM_GUARD='1',

@@ -48,7 +48,7 @@ import zipfile
 
 import httpx
 import anyio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from koma_security import verify_discovery, verify_identity
 from koma_power import PowerStore, power_proof, policy_proof, validate_policy
@@ -63,15 +63,18 @@ if __package__:
     )
     from .cloud_gallery import CloudGalleryStore, CloudGalleryError
     from .colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
+    from .queue_store import QueueError, QueueStore
     from .engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
         EngineSetupError,
         EngineSetupStore,
         PROVIDERS as _ENGINE_PROVIDERS,
+        validate_account_label,
         validate_colab_credentials,
         validate_force_url,
         validate_kaggle_credentials,
+        validate_min_vram_gb,
         validate_public_url,
         validate_slug,
     )
@@ -85,15 +88,18 @@ else:
     )
     from cloud_gallery import CloudGalleryStore, CloudGalleryError
     from colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
+    from queue_store import QueueError, QueueStore
     from engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
         EngineSetupError,
         EngineSetupStore,
         PROVIDERS as _ENGINE_PROVIDERS,
+        validate_account_label,
         validate_colab_credentials,
         validate_force_url,
         validate_kaggle_credentials,
+        validate_min_vram_gb,
         validate_public_url,
         validate_slug,
     )
@@ -883,6 +889,11 @@ _ENGINE_DATA_DIR = pathlib.Path(os.environ.get('KOMA_DATA_DIR') or _GALLERY_DB_P
 _ENGINE_SETUP_FILE = pathlib.Path(os.environ['KOMA_ENGINE_SETUP_FILE']) if os.environ.get('KOMA_ENGINE_SETUP_FILE') else None
 ENGINE_SETUP = EngineSetupStore(_ENGINE_DATA_DIR, _ENGINE_SETUP_FILE)
 COLAB_OAUTH_FLOWS = ColabOAuthFlowStore()
+QUEUE_STORE = QueueStore(os.environ.get('KOMA_QUEUE_DB', str(_GALLERY_DB_PATH.parent / 'queue.sqlite3')))
+QUEUE_STORE.recover_orphaned_running()
+QUEUE_WAKE = threading.Event()
+_QUEUE_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_QUEUE_CANCEL_LOCK = threading.Lock()
 
 COLAB_CONTROL = None
 
@@ -893,6 +904,24 @@ def _is_single_panel_editable() -> bool:
     except ValueError:
         links = {}
     return not bool(links)
+
+
+def _reset_colab_control() -> None:
+    global COLAB_CONTROL
+    if COLAB_CONTROL is not None and hasattr(COLAB_CONTROL, 'stop_worker'):
+        try:
+            COLAB_CONTROL.stop_worker()
+        except Exception:
+            pass
+    COLAB_CONTROL = None
+
+
+def _ensure_colab_idle_for_account_change() -> None:
+    with LOCK:
+        is_colab = CFG.get('runtime_provider') == 'colab'
+        phase = STATE.get('phase', 'off')
+    if is_colab and COLAB_CONTROL is not None and phase in ('booting', 'deploying', 'ready', 'stopping'):
+        raise EngineSetupError(409, f'当前 Colab GPU 处于「{phase}」状态，请先关机后再切换或删除活动账号')
 
 
 def _activate_colab_control() -> bool:
@@ -917,6 +946,14 @@ def _activate_colab_control() -> bool:
     )
     if saved.get('colab_accelerator'):
         os.environ['KOMA_COLAB_ACCELERATOR'] = saved['colab_accelerator']
+    if 'colab_high_ram' in saved:
+        os.environ['KOMA_COLAB_HIGH_RAM'] = '1' if saved['colab_high_ram'] else '0'
+    if 'colab_auto_queue' in saved:
+        os.environ['KOMA_COLAB_AUTO_QUEUE'] = '1' if saved['colab_auto_queue'] else '0'
+    if 'colab_min_vram_gb' in saved:
+        os.environ['KOMA_COLAB_MIN_VRAM_GB'] = str(int(saved['colab_min_vram_gb'] or 0))
+    if 'colab_dual_port' in saved:
+        os.environ['KOMA_DUAL_PORT'] = '1' if saved['colab_dual_port'] else '0'
     os.environ.setdefault('KOMA_POWER_STATE_FILE', str(POWER.path))
     os.environ['KOMA_GATEWAY_KEY'] = GATEWAY_KEY
     from panel.colab_control import ColabControl
@@ -991,6 +1028,11 @@ def poll_colab():
     )
     _set(kaggle='COLAB', phase=phase, runtime_phase=managed.get('phase') if managed is not None else None, url=url,
          steps=data.get('steps', 8) if data else 8,
+         queue_attempt=int(managed.get('queue_attempt') or 0) if managed is not None else 0,
+         next_retry_at=float(managed.get('next_retry_at') or 0) if managed is not None else 0.0,
+         gpu_accelerator=(data.get('gpu_name') if isinstance(data, dict) and data.get('gpu_name') else (managed.get('gpu_accelerator') if managed is not None else None)),
+         gpu_vram_gb=(data.get('vram_total_gb') if isinstance(data, dict) and data.get('vram_total_gb') is not None else (managed.get('gpu_vram_gb') if managed is not None else None)),
+         max_concurrency=(int(data.get('max_concurrency') or 1) if isinstance(data, dict) else 1),
          detail=('Colab GPU 在线；ComfyUI 引擎尚未恢复' if managed is not None and managed.get('phase') == 'ready' and not ready else managed.get('detail', '等待 Colab 管理器启动')) if managed is not None else observer_detail)
     if ready:
         if COLAB_CONTROL:
@@ -1121,6 +1163,9 @@ def poller():
                     with LOCK:
                         STATE['startup'] = h.get('startup', {})
                     _set(_unless_stopping=True, phase="ready", steps=h.get("steps", STATE["steps"]),
+                         gpu_accelerator=h.get("gpu_name") or STATE.get("gpu_accelerator"),
+                         gpu_vram_gb=h.get("vram_total_gb") if h.get("vram_total_gb") is not None else STATE.get("gpu_vram_gb"),
+                         max_concurrency=int(h.get("max_concurrency") or 1),
                          detail="机器就绪，可以出图")
                 else:
                     _set(_unless_stopping=True, phase="deploying", detail="机器在跑，正在下载权重 / 起服务")
@@ -1231,6 +1276,230 @@ def poller():
 threading.Thread(target=poller, daemon=True).start()
 
 
+def _queue_snapshot_to_gateway_body(snap: dict) -> dict:
+    body: dict = {
+        'mode': snap.get('mode') or 'txt2img',
+        'prompt': snap.get('prompt') or '',
+        'negative_prompt': snap.get('negative_prompt') or '',
+        'width': int(snap.get('width') or 1024),
+        'height': int(snap.get('height') or 1024),
+        'steps': int(snap.get('steps') or 8),
+        'cfg_scale': float(snap.get('cfg_scale') if snap.get('cfg_scale') is not None else 1.0),
+        'lora_strength': float(snap.get('lora_strength') if snap.get('lora_strength') is not None else 1.0),
+        'upscale': bool(snap.get('upscale', False)),
+        'n': 1,
+        'response_format': 'url',
+    }
+    if snap.get('init_image'):
+        body['init_image'] = snap['init_image']
+    if snap.get('mask_image'):
+        body['mask_image'] = snap['mask_image']
+    if body['mode'] != 'txt2img':
+        body['denoise'] = float(snap.get('denoise') if snap.get('denoise') is not None else 0.72)
+        body['grow_mask_by'] = int(snap.get('grow_mask_by') if snap.get('grow_mask_by') is not None else 6)
+    if isinstance(snap.get('loras'), list) and snap['loras']:
+        body['loras'] = snap['loras']
+    if snap.get('seed') not in (None, ''):
+        try:
+            body['seed'] = int(snap['seed'])
+        except (TypeError, ValueError):
+            pass
+    return body
+
+
+def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
+    job_id = job['id']
+    snap = job.get('snapshot') or {}
+    try:
+        url = STATE.get('url')
+        if not url:
+            QUEUE_STORE.mark_failed(job_id, 'GPU 网关暂不可用，请确认引擎就绪后重试')
+            return
+        gw_body = _queue_snapshot_to_gateway_body(snap)
+        headers = {**gateway_headers(), 'Accept': 'text/event-stream, application/json'}
+        final_payload = None
+
+        with httpx.Client(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15.0)) as client:
+            used_fallback = False
+            try:
+                with client.stream('POST', url.rstrip('/') + '/generate-stream', json=gw_body, headers=headers) as resp:
+                    if resp.status_code in (404, 405):
+                        used_fallback = True
+                    elif resp.status_code >= 400:
+                        detail = resp.read().decode('utf-8', 'replace')[:300]
+                        raise RuntimeError(detail or f'网关返回 HTTP {resp.status_code}')
+                    else:
+                        event_name = 'message'
+                        data_lines: list[str] = []
+                        for raw_line in resp.iter_lines():
+                            if cancel_evt.is_set():
+                                QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
+                                return
+                            line = raw_line.strip('\r')
+                            if not line:
+                                if data_lines:
+                                    raw_data = '\n'.join(data_lines)
+                                    data_lines.clear()
+                                    try:
+                                        parsed = json.loads(raw_data)
+                                    except ValueError:
+                                        parsed = {}
+                                    if event_name == 'progress' and isinstance(parsed, dict):
+                                        cur = parsed.get('value') or parsed.get('current') or 0
+                                        tot = parsed.get('max') or parsed.get('total') or 0
+                                        pct = int(round((cur / tot) * 100)) if tot else (parsed.get('percent') or 15)
+                                        QUEUE_STORE.update_progress(job_id, {
+                                            'phase': parsed.get('phase') or parsed.get('label') or 'sampling',
+                                            'current': cur,
+                                            'total': tot,
+                                            'percent': max(5, min(99, int(pct))),
+                                        })
+                                    elif event_name == 'final' and isinstance(parsed, dict):
+                                        final_payload = parsed
+                                    elif event_name == 'error' and isinstance(parsed, dict):
+                                        raise RuntimeError(str(parsed.get('error') or parsed.get('message') or '生成失败'))
+                                event_name = 'message'
+                                continue
+                            if line.startswith('event:'):
+                                event_name = line[6:].strip()
+                            elif line.startswith('data:'):
+                                data_lines.append(line[5:].lstrip())
+            except httpx.HTTPError as exc:
+                if cancel_evt.is_set():
+                    QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
+                    return
+                raise RuntimeError(f'上游生成连接失败：{str(exc)[:200]}') from None
+
+            if used_fallback:
+                if cancel_evt.is_set():
+                    QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
+                    return
+                r2 = client.post(url.rstrip('/') + '/v1/images/generations', json=gw_body, headers=gateway_headers())
+                if r2.status_code >= 400:
+                    raise RuntimeError(r2.text[:300] or f'网关返回 HTTP {r2.status_code}')
+                final_payload = r2.json()
+
+        if cancel_evt.is_set():
+            QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
+            return
+
+        first = None
+        if isinstance(final_payload, dict):
+            data_list = final_payload.get('data')
+            if isinstance(data_list, list) and data_list:
+                first = data_list[0]
+            elif final_payload.get('url') or final_payload.get('name'):
+                first = final_payload
+        if not isinstance(first, dict):
+            raise RuntimeError('生成完成但未返回有效图片结果')
+
+        raw_name = first.get('name') or ''
+        if not raw_name and isinstance(first.get('url'), str):
+            m = _IMAGE_NAME_RE.search(first['url'])
+            if m:
+                raw_name = m.group(0)
+
+        provider = CFG.get('runtime_provider', 'kaggle')
+        result_obj: dict = {
+            'id': f"{provider}:{raw_name or job_id}",
+            'provider': provider,
+            'name': raw_name or f'koma_{int(time.time())}_{secrets.token_hex(4)}.png',
+            'url': first.get('url') or '',
+            'prompt': snap.get('prompt') or '',
+            'basePrompt': snap.get('basePrompt') or snap.get('prompt') or '',
+            'neg': snap.get('negative_prompt') or '',
+            'size': f"{snap.get('width', 1024)}x{snap.get('height', 1024)}",
+            'steps': snap.get('steps', 8),
+            'seed': str(first.get('seed')) if first.get('seed') is not None else (str(snap.get('seed')) if snap.get('seed') else ''),
+            'wf': snap.get('wf'),
+            'artist': snap.get('artist'),
+            'upscale': bool(snap.get('upscale', False)),
+            'favorite': False,
+            'project': '',
+            'tags': [],
+            't': int(time.time() * 1000),
+        }
+
+        if raw_name and _IMAGE_NAME_RE.fullmatch(raw_name):
+            try:
+                path = _fetch_gallery_image(raw_name, url)
+                meta = {
+                    'prompt': result_obj['prompt'],
+                    'neg': result_obj['neg'],
+                    'size': result_obj['size'],
+                    'steps': result_obj['steps'],
+                    'seed': result_obj['seed'],
+                    'upscale': result_obj['upscale'],
+                    't': result_obj['t'],
+                }
+                if result_obj.get('wf'):
+                    meta['wf'] = result_obj['wf']
+                item = _remember_image(path, meta)
+                gal = _gallery_item(item)
+                result_obj.update({
+                    'id': gal.get('id', result_obj['id']),
+                    'url': gal.get('url', result_obj['url']),
+                    'thumbUrl': gal.get('thumbnail_url') or gal.get('url'),
+                    'previewUrl': gal.get('preview_url') or gal.get('url'),
+                })
+            except Exception as exc:
+                log.warning('队列成图缓存入库失败（保留结果）：%s', str(exc)[:180])
+
+        QUEUE_STORE.mark_done(job_id, result_obj)
+    except Exception as exc:
+        if cancel_evt.is_set():
+            QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
+        else:
+            QUEUE_STORE.mark_failed(job_id, str(exc)[:400])
+    finally:
+        with _QUEUE_CANCEL_LOCK:
+            _QUEUE_CANCEL_EVENTS.pop(job_id, None)
+        QUEUE_WAKE.set()
+
+
+def _queue_worker_loop() -> None:
+    """Persistent server-side generation queue dispatcher (supports 1 or 2 concurrent slots)."""
+    last_autostart = 0.0
+    while True:
+        try:
+            if not QUEUE_STORE.has_queued():
+                QUEUE_WAKE.wait(2.0)
+                QUEUE_WAKE.clear()
+                continue
+            with LOCK:
+                phase = STATE.get('phase', 'off')
+                url = STATE.get('url')
+                max_gw = max(1, min(2, int(STATE.get('max_concurrency') or 1)))
+            if phase != 'ready' or not url:
+                policy = POWER.snapshot()
+                if policy.get('auto_start') and phase in ('off', 'error') and time.time() - last_autostart > 30:
+                    last_autostart = time.time()
+                    try:
+                        asyncio.run(_handle_power('on'))
+                    except Exception:
+                        pass
+                QUEUE_WAKE.wait(2.0)
+                QUEUE_WAKE.clear()
+                continue
+            desired_conc = min(QUEUE_STORE.get_concurrency(), max_gw)
+            claimed = QUEUE_STORE.claim_next(max_running=desired_conc)
+            if claimed is None:
+                QUEUE_WAKE.wait(1.0)
+                QUEUE_WAKE.clear()
+                continue
+            cancel_evt = threading.Event()
+            with _QUEUE_CANCEL_LOCK:
+                _QUEUE_CANCEL_EVENTS[claimed['id']] = cancel_evt
+            threading.Thread(target=_execute_queue_job_sync, args=(claimed, cancel_evt), daemon=True).start()
+        except Exception as exc:
+            log.warning('服务端任务队列调度循环异常：%s', str(exc)[:200])
+            time.sleep(2.0)
+
+
+if os.environ.get('KOMA_DISABLE_QUEUE_WORKER') != '1':
+    threading.Thread(target=_queue_worker_loop, daemon=True).start()
+
+
 # ---------------------------------------------------------------------- routes
 
 @app.get("/api/status")
@@ -1247,6 +1516,8 @@ def api_status():
     s['runtime_managed'] = bool(COLAB_CONTROL) if s['runtime_provider'] == 'colab' else True
     s['provider_links'] = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
     s['single_panel_switch'] = _is_single_panel_editable()
+    s['comfy_proxy_available'] = bool(s.get('url') and s.get('phase') == 'ready')
+    s['max_concurrency'] = max(1, min(2, int(s.get('max_concurrency') or 1)))
     if s['runtime_provider'] == 'colab' and not COLAB_CONTROL:
         s['power_policy'].update(auto_start=False, idle_minutes=0)
     return s
@@ -1373,21 +1644,57 @@ async def api_engine_setup_put(req: Request):
         if 'colab_accelerator' in body and body['colab_accelerator'] is not None:
             accel = str(body['colab_accelerator']).strip().upper()
             if accel not in _ENGINE_ACCELERATORS:
-                raise EngineSetupError(400, 'Colab 加速卡仅支持 T4 / L4 / A100 / V100')
+                raise EngineSetupError(400, 'Colab 加速卡仅支持 T4 / L4 / A100 / H100 / G4 / V100')
             saved_patch['colab_accelerator'] = accel
             if accel:
                 os.environ['KOMA_COLAB_ACCELERATOR'] = accel
+            if COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking'):
+                _reset_colab_control()
+
+        if 'colab_high_ram' in body and body['colab_high_ram'] is not None:
+            if not isinstance(body['colab_high_ram'], bool):
+                raise EngineSetupError(400, 'colab_high_ram 必须是布尔值')
+            saved_patch['colab_high_ram'] = body['colab_high_ram']
+            os.environ['KOMA_COLAB_HIGH_RAM'] = '1' if body['colab_high_ram'] else '0'
+            if COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking'):
+                _reset_colab_control()
+
+        if 'colab_auto_queue' in body and body['colab_auto_queue'] is not None:
+            if not isinstance(body['colab_auto_queue'], bool):
+                raise EngineSetupError(400, 'colab_auto_queue 必须是布尔值')
+            saved_patch['colab_auto_queue'] = body['colab_auto_queue']
+            os.environ['KOMA_COLAB_AUTO_QUEUE'] = '1' if body['colab_auto_queue'] else '0'
+            if COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking'):
+                _reset_colab_control()
+
+        if 'colab_min_vram_gb' in body and body['colab_min_vram_gb'] is not None:
+            min_vram = validate_min_vram_gb(body['colab_min_vram_gb'])
+            saved_patch['colab_min_vram_gb'] = min_vram
+            os.environ['KOMA_COLAB_MIN_VRAM_GB'] = str(min_vram)
+            if COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking'):
+                _reset_colab_control()
+
+        if 'colab_dual_port' in body and body['colab_dual_port'] is not None:
+            if not isinstance(body['colab_dual_port'], bool):
+                raise EngineSetupError(400, 'colab_dual_port 必须是布尔值')
+            saved_patch['colab_dual_port'] = body['colab_dual_port']
+            os.environ['KOMA_DUAL_PORT'] = '1' if body['colab_dual_port'] else '0'
+            if COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking'):
+                _reset_colab_control()
 
         if body.get('clear_colab_creds') is True:
+            _ensure_colab_idle_for_account_change()
             ENGINE_SETUP.clear_colab_credentials()
             gac = os.environ.get('GOOGLE_APPLICATION_CREDENTIALS', '')
             if gac and pathlib.Path(gac).resolve().is_relative_to(ENGINE_SETUP.creds_dir.resolve()):
                 os.environ.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
-            COLAB_CONTROL = None
+            _reset_colab_control()
         elif body.get('colab_json') is not None and str(body.get('colab_json')).strip():
+            _ensure_colab_idle_for_account_change()
             cvals = validate_colab_credentials(body['colab_json'])
-            ENGINE_SETUP.save_colab_credentials(cvals)
-            COLAB_CONTROL = None  # Force re-activation with fresh credentials.
+            clabel = validate_account_label(body.get('colab_label'), fallback='') if body.get('colab_label') is not None else ''
+            ENGINE_SETUP.save_colab_credentials(cvals, label=clabel)
+            _reset_colab_control()  # Force re-activation with fresh credentials.
 
         state_after = ENGINE_SETUP.save_state(saved_patch) if saved_patch else ENGINE_SETUP.load_state()
 
@@ -1484,19 +1791,31 @@ async def api_colab_oauth_exchange(req: Request):
         code = body.get('code')
         save_flag = body.get('save', True) is not False
         return_creds = body.get('return_credentials') is True
+        label = validate_account_label(body.get('label'), fallback='') if body.get('label') is not None else ''
 
-        credentials = await asyncio.to_thread(COLAB_OAUTH_FLOWS.exchange, flow_id, code)
+        credentials, email = await asyncio.to_thread(COLAB_OAUTH_FLOWS.exchange_with_profile, flow_id, code)
         saved = False
+        account_info = None
         warnings: list[str] = []
         if save_flag and _is_single_panel_editable():
-            ENGINE_SETUP.save_colab_credentials(credentials)
-            COLAB_CONTROL = None
+            activate = body.get('activate', True) is not False
+            if activate:
+                _ensure_colab_idle_for_account_change()
+            upsert_res = ENGINE_SETUP.upsert_colab_account(
+                credentials,
+                label=label,
+                email=email,
+                activate=activate,
+            )
+            account_info = upsert_res['account']
             saved = True
-            activated = _activate_colab_control()
-            if not activated:
-                warnings.append('已保存 Colab OAuth 凭据，但未检测到 google-colab-cli（可下载便携凭据用于 VPS / Cloudflare）')
-            if CFG.get('runtime_provider') == 'colab':
-                await asyncio.to_thread(poll_colab)
+            if activate:
+                _reset_colab_control()
+                activated = _activate_colab_control()
+                if not activated:
+                    warnings.append('已保存 Colab OAuth 凭据，但未检测到 google-colab-cli（可下载便携凭据用于 VPS / Cloudflare）')
+                if CFG.get('runtime_provider') == 'colab':
+                    await asyncio.to_thread(poll_colab)
             log.info('已通过网页 OAuth2 PKCE 完成 Colab 凭据授权并保存')
         else:
             log.info('已通过网页 OAuth2 PKCE 生成便携 Colab 凭据（未覆盖当前运行配置）')
@@ -1504,6 +1823,7 @@ async def api_colab_oauth_exchange(req: Request):
         payload: dict = {
             'ok': True,
             'saved': saved,
+            'account': account_info,
             'warnings': warnings,
             'status': api_status(),
             'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=_is_single_panel_editable()),
@@ -1531,10 +1851,10 @@ async def api_colab_oauth_export(req: Request):
             _login_failed(ip)
             return JSONResponse({'ok': False, 'error': '面板密码不正确，拒绝导出凭据'}, status_code=403)
         _login_ok(ip)
-        google_path = ENGINE_SETUP.google_json_path()
-        if google_path is None:
+        account_id = body.get('account_id')
+        creds = ENGINE_SETUP.get_colab_account_credentials(account_id=str(account_id).strip() if account_id else None)
+        if creds is None:
             return JSONResponse({'ok': False, 'error': '当前尚未配置 Colab OAuth 凭据，请先完成授权'}, status_code=404)
-        creds = validate_colab_credentials(google_path.read_text(encoding='utf-8-sig'))
         log.info('已通过密码复验导出便携 Colab 凭据：%s', ip)
         return Response(
             json.dumps(creds, ensure_ascii=False, indent=2).encode('utf-8'),
@@ -1549,6 +1869,124 @@ async def api_colab_oauth_export(req: Request):
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
     except OSError:
         return JSONResponse({'ok': False, 'error': '无法读取已保存的 Colab 凭据文件'}, status_code=503)
+
+
+@app.get('/api/colab-accounts')
+def api_colab_accounts_list():
+    data = ENGINE_SETUP.list_colab_accounts()
+    return JSONResponse({'ok': True, **data}, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/colab-accounts')
+async def api_colab_accounts_add(req: Request):
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为多平台托管配置，请通过环境变量管理凭据')
+        body = await _read_json(req)
+        creds = validate_colab_credentials(body.get('credentials') or body.get('colab_json'))
+        label = validate_account_label(body.get('label'), fallback='') if body.get('label') is not None else ''
+        email = str(body.get('email') or '').strip()[:160]
+        activate = body.get('activate', True) is not False
+        if activate:
+            _ensure_colab_idle_for_account_change()
+        res = ENGINE_SETUP.upsert_colab_account(creds, label=label, email=email, activate=activate)
+        if activate:
+            _reset_colab_control()
+            _activate_colab_control()
+            if CFG.get('runtime_provider') == 'colab':
+                await asyncio.to_thread(poll_colab)
+        return JSONResponse(
+            {
+                'ok': True,
+                **res,
+                'status': api_status(),
+                'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+            },
+            headers={'Cache-Control': 'no-store'},
+        )
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/colab-accounts/{account_id}/activate')
+async def api_colab_accounts_activate(account_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为多平台托管配置，无法在线切换 Colab 账号')
+        _ensure_colab_idle_for_account_change()
+        res = ENGINE_SETUP.activate_colab_account(account_id)
+        _reset_colab_control()
+        _activate_colab_control()
+        if CFG.get('runtime_provider') == 'colab':
+            await asyncio.to_thread(poll_colab)
+        log.info('已切换当前 Colab 账号：%s', account_id)
+        return JSONResponse(
+            {
+                'ok': True,
+                **res,
+                'status': api_status(),
+                'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+            },
+            headers={'Cache-Control': 'no-store'},
+        )
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.patch('/api/colab-accounts/{account_id}')
+async def api_colab_accounts_rename(account_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为多平台托管配置，无法在线修改账号备注')
+        body = await _read_json(req)
+        res = ENGINE_SETUP.rename_colab_account(account_id, body.get('label', ''))
+        return JSONResponse(
+            {
+                'ok': True,
+                **res,
+                'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+            },
+            headers={'Cache-Control': 'no-store'},
+        )
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.delete('/api/colab-accounts/{account_id}')
+async def api_colab_accounts_delete(account_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        if not _is_single_panel_editable():
+            raise EngineSetupError(409, '当前为多平台托管配置，无法在线删除 Colab 账号')
+        vault_before = ENGINE_SETUP.list_colab_accounts()
+        if vault_before['active_id'] == account_id:
+            _ensure_colab_idle_for_account_change()
+        res = ENGINE_SETUP.delete_colab_account(account_id)
+        if vault_before['active_id'] == account_id:
+            if not res['active_id']:
+                gac = os.environ.get('GOOGLE_APPLICATION_CREDENTIALS', '')
+                if gac and pathlib.Path(gac).resolve().is_relative_to(ENGINE_SETUP.creds_dir.resolve()):
+                    os.environ.pop('GOOGLE_APPLICATION_CREDENTIALS', None)
+            _reset_colab_control()
+            if res['active_id']:
+                _activate_colab_control()
+            if CFG.get('runtime_provider') == 'colab':
+                await asyncio.to_thread(poll_colab)
+        log.info('已删除 Colab 账号：%s', account_id)
+        return JSONResponse(
+            {
+                'ok': True,
+                **res,
+                'status': api_status(),
+                'setup': ENGINE_SETUP.public_snapshot(CFG, colab_control=COLAB_CONTROL, editable=True),
+            },
+            headers={'Cache-Control': 'no-store'},
+        )
+    except EngineSetupError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
 
 
 @app.get('/api/power-state')
@@ -1717,6 +2155,127 @@ def healthz():
 @app.get("/favicon.ico")
 def favicon():
     return Response(status_code=204)
+
+
+_COMFY_HOP_HEADERS = frozenset({
+    "host", "authorization", "cookie", "connection", "keep-alive", "proxy-authenticate",
+    "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "content-length",
+})
+
+
+def _validate_comfy_proxy_path(path: str) -> str:
+    cleaned = (path or "").lstrip("/")
+    if "\\" in cleaned or any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise HTTPException(400, "无效的 ComfyUI 代理路径")
+    if any(seg == ".." for seg in cleaned.split("/")):
+        raise HTTPException(400, "无效的 ComfyUI 代理路径")
+    return cleaned
+
+
+@app.get("/comfy")
+async def comfy_proxy_redirect(req: Request):
+    if not _session_valid(req):
+        return RedirectResponse(url=(BASE_PATH + "/login") if BASE_PATH else "/login", status_code=302)
+    return RedirectResponse(url=(BASE_PATH + "/comfy/") if BASE_PATH else "/comfy/", status_code=302)
+
+
+@app.websocket("/comfy/ws")
+async def panel_comfy_ws(websocket: WebSocket):
+    token = _cookie_from_header(websocket.headers.get("cookie", ""), SESSION_COOKIE)
+    if not verify_session_token(token):
+        await websocket.close(code=4401)
+        return
+    origin = (websocket.headers.get("origin") or "").strip()
+    host = (websocket.headers.get("host") or "").strip().lower()
+    if origin:
+        parsed = urllib.parse.urlsplit(origin)
+        if parsed.scheme not in ("http", "https") or not host or parsed.netloc.lower() != host:
+            await websocket.close(code=4403)
+            return
+    url = STATE.get("url")
+    if not url:
+        await websocket.close(code=1013, reason="GPU offline")
+        return
+    await websocket.accept()
+    try:
+        import websockets
+    except ImportError:
+        await websocket.close(code=1011, reason="websockets unavailable")
+        return
+    upstream_ws = url.rstrip("/").replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/comfy/ws"
+    if websocket.url.query:
+        upstream_ws = f"{upstream_ws}?{websocket.url.query}"
+    try:
+        async with websockets.connect(
+            upstream_ws,
+            additional_headers=gateway_headers(),
+            max_size=32 * 1024 * 1024,
+        ) as up_ws:
+            async def c2u():
+                try:
+                    while True:
+                        msg = await websocket.receive()
+                        if msg.get("type") == "websocket.disconnect":
+                            break
+                        if msg.get("text") is not None:
+                            await up_ws.send(msg["text"])
+                        elif msg.get("bytes") is not None:
+                            await up_ws.send(msg["bytes"])
+                except WebSocketDisconnect:
+                    pass
+
+            async def u2c():
+                async for data in up_ws:
+                    if isinstance(data, bytes):
+                        await websocket.send_bytes(data)
+                    else:
+                        await websocket.send_text(data)
+
+            t1 = asyncio.create_task(c2u())
+            t2 = asyncio.create_task(u2c())
+            _, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except Exception:
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            pass
+
+
+@app.api_route("/comfy/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD"])
+async def panel_comfy_http_proxy(path: str, req: Request):
+    if not _session_valid(req):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if req.method not in ("GET", "HEAD"):
+        try:
+            _verify_same_origin(req)
+        except EngineSetupError as exc:
+            return JSONResponse({"error": exc.message}, status_code=exc.status)
+    cleaned = _validate_comfy_proxy_path(path)
+    url = STATE.get("url")
+    if not url:
+        return JSONResponse({"error": "GPU 引擎尚未就绪，请先开机后再打开 ComfyUI 控制台"}, status_code=503)
+    target = f"{url.rstrip('/')}/comfy/{cleaned}" if cleaned else f"{url.rstrip('/')}/comfy/"
+    if req.url.query:
+        target = f"{target}?{req.url.query}"
+    req_headers = {k: v for k, v in req.headers.items() if k.lower() not in _COMFY_HOP_HEADERS}
+    req_headers.update(gateway_headers())
+    body = await req.body() if req.method in ("POST", "PUT", "DELETE") else None
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            resp = await client.request(req.method, target, content=body, headers=req_headers)
+    except httpx.HTTPError as exc:
+        return JSONResponse({"error": f"ComfyUI 代理请求失败：{str(exc)[:200]}"}, status_code=502)
+    resp_headers = {
+        k: v for k, v in resp.headers.items()
+        if k.lower() not in _COMFY_HOP_HEADERS and k.lower() not in ("content-encoding", "set-cookie")
+    }
+    resp_headers["Cache-Control"] = "no-store"
+    resp_headers["X-Content-Type-Options"] = "nosniff"
+    resp_headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+    return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
 
 
 @app.api_route("/api/up/{path:path}", methods=["GET", "POST", "DELETE"])
@@ -1962,6 +2521,85 @@ def _do_push(old: str | None = None):
         with LOCK:
             PUSH_RUNNING = False
             PUSH_OLD_URL = None
+
+
+@app.get('/api/queue')
+def api_queue_list(limit: int = 100):
+    data = QUEUE_STORE.list_jobs(limit=limit)
+    data['max_concurrency'] = max(1, min(2, int(STATE.get('max_concurrency') or 1)))
+    return JSONResponse(data, headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/queue')
+async def api_queue_enqueue(req: Request):
+    try:
+        _verify_same_origin(req)
+        body = await _read_json(req)
+        entries = body.get('items') if isinstance(body.get('items'), list) else [body]
+        created = QUEUE_STORE.enqueue(entries, provider=CFG.get('runtime_provider', 'kaggle'))
+        QUEUE_WAKE.set()
+        return JSONResponse({'ok': True, 'items': created, 'queue': QUEUE_STORE.list_jobs()}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.put('/api/queue/settings')
+async def api_queue_settings(req: Request):
+    try:
+        _verify_same_origin(req)
+        body = await _read_json(req)
+        conc = QUEUE_STORE.set_concurrency(body.get('concurrency'))
+        QUEUE_WAKE.set()
+        return JSONResponse({'ok': True, 'concurrency': conc}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/queue/clear')
+async def api_queue_clear(req: Request):
+    try:
+        _verify_same_origin(req)
+        removed = QUEUE_STORE.clear_finished()
+        return JSONResponse({'ok': True, 'removed': removed, 'queue': QUEUE_STORE.list_jobs()}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/queue/{job_id}/cancel')
+async def api_queue_cancel(job_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        item, was_running = QUEUE_STORE.cancel_job(job_id)
+        if was_running:
+            with _QUEUE_CANCEL_LOCK:
+                evt = _QUEUE_CANCEL_EVENTS.get(job_id)
+                if evt is not None:
+                    evt.set()
+        QUEUE_WAKE.set()
+        return JSONResponse({'ok': True, 'item': item}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.post('/api/queue/{job_id}/retry')
+async def api_queue_retry(job_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        item = QUEUE_STORE.retry_job(job_id, provider=CFG.get('runtime_provider', 'kaggle'))
+        QUEUE_WAKE.set()
+        return JSONResponse({'ok': True, 'item': item}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+
+
+@app.delete('/api/queue/{job_id}')
+async def api_queue_delete(job_id: str, req: Request):
+    try:
+        _verify_same_origin(req)
+        QUEUE_STORE.delete_job(job_id)
+        return JSONResponse({'ok': True, 'deleted_id': job_id}, headers={'Cache-Control': 'no-store'})
+    except (EngineSetupError, QueueError) as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
 
 
 @app.post("/api/generate")

@@ -99,6 +99,11 @@ export default function App() {
   const [latestImage, setLatestImage] = useState(null);
 
   const [jobs, setJobs] = useState([]);
+  const [durableQueue, setDurableQueue] = useState(false);
+  const [queueConcurrency, setQueueConcurrency] = useState(1);
+  const [queueMaxConcurrency, setQueueMaxConcurrency] = useState(1);
+  const seenDoneQueueIdsRef = useRef(new Set());
+  const queueHydratedRef = useRef(false);
   const abortMapRef = useRef(new Map());
   const runningRef = useRef(false);
   const deletedGalleryIdsRef = useRef(new Set());
@@ -166,6 +171,41 @@ export default function App() {
       }
     } catch {}
   }, []);
+
+  const refreshServerQueue = useCallback(async () => {
+    try {
+      const data = await StudioApi.listQueue(100);
+      if (!data || !Array.isArray(data.items)) return false;
+      setDurableQueue(true);
+      setQueueConcurrency(Number(data.concurrency || 1));
+      setQueueMaxConcurrency(Number(data.max_concurrency || 1));
+      setJobs(data.items);
+
+      if (!queueHydratedRef.current) {
+        queueHydratedRef.current = true;
+        for (const item of data.items) {
+          if (item.status === 'done') seenDoneQueueIdsRef.current.add(item.id);
+        }
+      } else {
+        let newlyDone = null;
+        for (const item of data.items) {
+          if (item.status === 'done' && !seenDoneQueueIdsRef.current.has(item.id)) {
+            seenDoneQueueIdsRef.current.add(item.id);
+            if (!newlyDone && item.result) newlyDone = item.result;
+          }
+        }
+        if (newlyDone) {
+          setLatestImage(newlyDone);
+          setSessionHistory((prev) => mergeSingleResultIntoHistory(prev, newlyDone, { maxItems: 30 }));
+          void refreshGalleryRef.current?.();
+          addToast('服务端队列任务生成完成', 'good');
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [addToast]);
 
   const refreshArtists = useCallback(async () => {
     try {
@@ -358,12 +398,14 @@ export default function App() {
     void refreshArtists();
     void refreshGallery();
     void refreshCloudConfig();
+    void refreshServerQueue();
     const timer = setInterval(() => {
       if (!document.hidden) void refreshStatus();
     }, 5000);
     const onVisibilityChange = () => {
       if (!document.hidden) {
         void refreshStatus();
+        void refreshServerQueue();
         if (statusPhaseRef.current === 'ready') {
           void syncRecentResults();
         }
@@ -374,7 +416,18 @@ export default function App() {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [refreshStatus, refreshEngineSetup, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig, syncRecentResults]);
+  }, [refreshStatus, refreshEngineSetup, refreshWorkflows, refreshArtists, refreshGallery, refreshCloudConfig, refreshServerQueue, syncRecentResults]);
+
+  // Poll server-side persistent queue (fast 2s while active/queued, 10s when idle)
+  useEffect(() => {
+    if (!durableQueue) return undefined;
+    const hasActive = jobs.some((j) => j.status === 'running' || j.status === 'queued');
+    const intervalMs = hasActive ? 2000 : 10000;
+    const timer = setInterval(() => {
+      if (!document.hidden) void refreshServerQueue();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [durableQueue, jobs, refreshServerQueue]);
 
   // Profile selection
   const handleSelectProfile = (id) => {
@@ -393,8 +446,30 @@ export default function App() {
     addToast(`已切换为「${prof.name}」推荐参数`);
   };
 
-  // Enqueue frozen snapshot jobs
-  const enqueueSnapshots = useCallback((snapshots) => {
+  // Enqueue frozen snapshot jobs (prefers server-side persistent queue so jobs survive refresh/offline)
+  const enqueueSnapshots = useCallback(async (snapshots) => {
+    if (durableQueue) {
+      try {
+        const res = await StudioApi.enqueueQueue(
+          snapshots.map((snap) => ({
+            title: snap.title || `生成任务 · ${snap.width}×${snap.height}`,
+            snapshot: { ...snap },
+          })),
+        );
+        if (res?.queue?.items) setJobs(res.queue.items);
+        else void refreshServerQueue();
+        addToast(
+          snapshots.length > 1
+            ? `已冻结并提交 ${snapshots.length} 个任务到服务端持久队列`
+            : '任务已冻结并提交到服务端持久队列（刷新页面不中断）',
+          'good',
+        );
+        return;
+      } catch (err) {
+        addToast('服务端队列提交失败：' + err.message, 'bad');
+        return;
+      }
+    }
     const created = snapshots.map((snap, idx) => ({
       id: `job-${Date.now().toString(36)}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
       title: snap.title || `生成任务 · ${snap.width}×${snap.height}`,
@@ -407,7 +482,7 @@ export default function App() {
     }));
     setJobs((prev) => [...created, ...prev].slice(0, 60));
     addToast(created.length > 1 ? `已冻结并加入 ${created.length} 个任务到队列` : '任务已冻结快照并加入队列', 'good');
-  }, [addToast]);
+  }, [durableQueue, refreshServerQueue, addToast]);
 
   const handleSubmitGenerate = () => {
     const artist = artistEntries.find((a) => a.id === selectedArtistId) || null;
@@ -452,9 +527,9 @@ export default function App() {
     enqueueSnapshots(batch);
   };
 
-  // Serial Queue Runner (keeps 1 active GPU request at a time, preserving frozen snapshots)
+  // Serial Queue Runner fallback (only runs when backend does not provide server-side /api/queue)
   useEffect(() => {
-    if (runningRef.current) return;
+    if (durableQueue || runningRef.current) return;
     const nextJob = [...jobs].reverse().find((j) => j.status === 'queued');
     if (!nextJob) return;
 
@@ -631,13 +706,74 @@ export default function App() {
     };
 
     void run();
-  }, [jobs, currentProvider, edgeConfig, refreshGallery, addToast]);
+  }, [durableQueue, jobs, currentProvider, edgeConfig, refreshGallery, addToast]);
 
   const activeJob = jobs.find((j) => j.status === 'running') || null;
   const queuedCount = jobs.filter((j) => j.status === 'queued').length;
 
-  const handleCancelJob = (id) => {
+  const handleCancelJob = async (id) => {
+    if (durableQueue) {
+      try {
+        await StudioApi.cancelQueueJob(id);
+        await refreshServerQueue();
+        addToast('已取消队列任务');
+      } catch (err) {
+        addToast('取消失败：' + err.message, 'bad');
+      }
+      return;
+    }
     abortMapRef.current.get(id)?.abort('user-cancel');
+  };
+
+  const handleRemovePendingJob = async (id) => {
+    if (durableQueue) {
+      try {
+        await StudioApi.deleteQueueJob(id);
+        await refreshServerQueue();
+      } catch (err) {
+        addToast('移除失败：' + err.message, 'bad');
+      }
+      return;
+    }
+    setJobs((prev) => prev.filter((j) => j.id !== id));
+  };
+
+  const handleRetryQueueJob = async (job) => {
+    if (durableQueue && job?.id) {
+      try {
+        await StudioApi.retryQueueJob(job.id);
+        await refreshServerQueue();
+        addToast('已重新入队', 'good');
+      } catch (err) {
+        addToast('重跑失败：' + err.message, 'bad');
+      }
+      return;
+    }
+    void enqueueSnapshots([job.snapshot]);
+  };
+
+  const handleClearFinishedJobs = async () => {
+    if (durableQueue) {
+      try {
+        await StudioApi.clearQueueFinished();
+        await refreshServerQueue();
+        addToast('已清理已完成队列记录');
+      } catch (err) {
+        addToast('清理失败：' + err.message, 'bad');
+      }
+      return;
+    }
+    setJobs((prev) => prev.filter((j) => ['running', 'queued'].includes(j.status)));
+  };
+
+  const handleChangeQueueConcurrency = async (nextConc) => {
+    try {
+      const res = await StudioApi.saveQueueSettings(nextConc);
+      setQueueConcurrency(Number(res.concurrency || nextConc));
+      addToast(nextConc === 2 ? '已切换为双端口 2× 并发队列模式' : '已切换为单路顺序队列模式', 'good');
+    } catch (err) {
+      addToast('并发设置保存失败：' + err.message, 'bad');
+    }
   };
 
   const handleSendImageToEdit = useCallback(async (item, targetMode = 'img2img') => {
@@ -1012,7 +1148,7 @@ export default function App() {
             <strong>Koma Studio</strong>
             <span>{isCloudflare ? '画格工坊 · Edge' : '画格工坊 · Atelier'}</span>
           </div>
-          <span className="ms-ver-pill">v2.2</span>
+          <span className="ms-ver-pill">v2.3</span>
         </div>
 
         {/* Kaggle / Colab Dual Platform Switcher */}
@@ -1172,11 +1308,15 @@ export default function App() {
         {tab === 'queue' && (
           <QueuePage
             jobs={jobs}
+            durable={durableQueue}
+            concurrency={queueConcurrency}
+            maxConcurrency={queueMaxConcurrency}
+            onChangeConcurrency={handleChangeQueueConcurrency}
             onCancelJob={handleCancelJob}
-            onRemovePending={(id) => setJobs((prev) => prev.filter((j) => j.id !== id))}
-            onRetryJob={(job) => enqueueSnapshots([job.snapshot])}
+            onRemovePending={handleRemovePendingJob}
+            onRetryJob={handleRetryQueueJob}
             onReuseSnapshot={handleReuseMetadata}
-            onClearFinished={() => setJobs((prev) => prev.filter((j) => ['running', 'queued'].includes(j.status)))}
+            onClearFinished={handleClearFinishedJobs}
             onOpenLightbox={setLightboxItem}
           />
         )}

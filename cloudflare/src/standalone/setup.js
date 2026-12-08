@@ -1,18 +1,45 @@
 import { authenticate, json, sameOrigin } from './auth.js';
 import {
   ColabOAuthError,
-  exchangeColabOAuthFlow,
+  activateColabAccount,
+  deleteColabAccount,
+  exchangeColabOAuthFlowWithProfile,
+  getColabAccountCredentials,
+  listColabAccounts,
   parseOAuthClientConfig,
+  renameColabAccount,
   startColabOAuthFlow,
+  upsertColabAccount,
   verifyPanelPassword,
 } from './colab-oauth.js';
 import { loadDeploymentCredentials, saveDeploymentCredentials } from './storage.js';
 
 class SetupError extends Error {}
 
+const ALLOWED_ACCELERATORS = new Set(['', 'T4', 'L4', 'A100', 'H100', 'G4', 'V100']);
+
+function asBool(value, fallback = false) {
+  if (typeof value === 'boolean') return value;
+  const str = String(value ?? '').trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(str)) return true;
+  if (['0', 'false', 'no', 'off'].includes(str)) return false;
+  return fallback;
+}
+
 export function validateDeployment(values) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error('配置应为 JSON 对象');
-  const allowed = ['KOMA_COLAB_OAUTH', 'KOMA_COLAB_OAUTH_CLIENT', 'KOMA_KAGGLE_CREDENTIALS', 'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET'];
+  const allowed = [
+    'KOMA_COLAB_OAUTH',
+    'KOMA_COLAB_OAUTH_CLIENT',
+    'KOMA_COLAB_ACCELERATOR',
+    'KOMA_COLAB_HIGH_RAM',
+    'KOMA_COLAB_AUTO_QUEUE',
+    'KOMA_COLAB_MIN_VRAM_GB',
+    'KOMA_DUAL_PORT',
+    'KOMA_KAGGLE_CREDENTIALS',
+    'KOMA_KAGGLE_KERNEL',
+    'KOMA_MODEL_DATASET',
+  ];
   if (Object.keys(values).some(key => !allowed.includes(key))) throw new Error('包含未知配置项');
   const result = {};
   for (const [key, raw] of Object.entries(values)) {
@@ -25,6 +52,20 @@ export function validateDeployment(values) {
     } else if (key === 'KOMA_COLAB_OAUTH_CLIENT') {
       const parsed = parseOAuthClientConfig(raw);
       result[key] = JSON.stringify({ installed: parsed });
+    } else if (key === 'KOMA_COLAB_ACCELERATOR') {
+      const acc = String(raw || '').trim().toUpperCase();
+      if (!ALLOWED_ACCELERATORS.has(acc)) throw new Error('Colab 加速卡仅支持 T4 / L4 / A100 / H100 / G4 / V100');
+      result[key] = acc || 'T4';
+    } else if (key === 'KOMA_COLAB_HIGH_RAM' || key === 'KOMA_COLAB_AUTO_QUEUE' || key === 'KOMA_DUAL_PORT') {
+      if (typeof raw !== 'boolean' && !['0', '1', 'true', 'false'].includes(String(raw).trim().toLowerCase())) {
+        throw new Error(`${key} 必须是布尔值`);
+      }
+      result[key] = asBool(raw, false) ? '1' : '0';
+    } else if (key === 'KOMA_COLAB_MIN_VRAM_GB') {
+      if (typeof raw === 'boolean') throw new Error('显存下限必须为 0–160 的整数（GB）');
+      const num = Number(raw === '' ? 0 : raw);
+      if (!Number.isInteger(num) || num < 0 || num > 160) throw new Error('显存下限必须为 0–160 的整数（GB）');
+      result[key] = String(num);
     } else if (key === 'KOMA_KAGGLE_CREDENTIALS') {
       let value;
       try { value = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { throw new Error('Kaggle 凭据不是有效 JSON'); }
@@ -41,10 +82,22 @@ export function validateDeployment(values) {
 
 export async function deploymentInfo(env) {
   const values = { ...env, ...await loadDeploymentCredentials(env) };
+  const vault = await listColabAccounts(env);
+  const minVram = Number(values.KOMA_COLAB_MIN_VRAM_GB || 0);
   return {
     deployment: 'cloudflare',
     providers: {
-      colab: { configured: !!values.KOMA_COLAB_OAUTH, oauth_client_available: !!values.KOMA_COLAB_OAUTH_CLIENT },
+      colab: {
+        configured: !!values.KOMA_COLAB_OAUTH || vault.accounts.length > 0,
+        oauth_client_available: !!values.KOMA_COLAB_OAUTH_CLIENT,
+        accelerator: String(values.KOMA_COLAB_ACCELERATOR || 'T4').toUpperCase(),
+        high_ram: asBool(values.KOMA_COLAB_HIGH_RAM, false),
+        auto_queue: asBool(values.KOMA_COLAB_AUTO_QUEUE, false),
+        min_vram_gb: Number.isFinite(minVram) ? Math.max(0, Math.min(160, Math.floor(minVram))) : 0,
+        dual_port: asBool(values.KOMA_DUAL_PORT, false),
+        active_account_id: vault.active_id,
+        accounts: vault.accounts,
+      },
       kaggle: { configured: !!values.KOMA_KAGGLE_CREDENTIALS, kernel: values.KOMA_KAGGLE_KERNEL || '' },
     },
     model_dataset: values.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
@@ -70,8 +123,47 @@ async function readJsonBody(request, maxBytes = 32768) {
 export async function handleSetupApi(context, path) {
   const isSetup = path === '/api/setup';
   const isOAuth = path.startsWith('/api/colab-oauth/');
-  if (!isSetup && !isOAuth) return null;
+  const isAccounts = path === '/api/colab-accounts' || path.startsWith('/api/colab-accounts/');
+  if (!isSetup && !isOAuth && !isAccounts) return null;
   if (!(await authenticate(context.request, context.env)).session) return json({ error: '请先登录' }, 401);
+
+  if (isAccounts) {
+    try {
+      if (path === '/api/colab-accounts' && context.request.method === 'GET') {
+        return json({ ok: true, ...(await listColabAccounts(context.env)) });
+      }
+      if (!sameOrigin(context.request)) return json({ error: '跨站请求已拒绝' }, 403);
+      if (path === '/api/colab-accounts' && context.request.method === 'POST') {
+        const body = await readJsonBody(context.request);
+        const res = await upsertColabAccount(context.env, body.credentials || body.colab_json, {
+          label: body.label || '',
+          email: body.email || '',
+          activate: body.activate !== false,
+        });
+        return json({ ok: true, ...res, ...(await deploymentInfo(context.env)) });
+      }
+      const actMatch = /^\/api\/colab-accounts\/([A-Za-z0-9_-]{1,64})\/activate$/.exec(path);
+      if (actMatch && context.request.method === 'POST') {
+        const res = await activateColabAccount(context.env, actMatch[1]);
+        return json({ ok: true, ...res, ...(await deploymentInfo(context.env)) });
+      }
+      const idMatch = /^\/api\/colab-accounts\/([A-Za-z0-9_-]{1,64})$/.exec(path);
+      if (idMatch && context.request.method === 'PATCH') {
+        const body = await readJsonBody(context.request);
+        const res = await renameColabAccount(context.env, idMatch[1], body.label || '');
+        return json({ ok: true, ...res, ...(await deploymentInfo(context.env)) });
+      }
+      if (idMatch && context.request.method === 'DELETE') {
+        const res = await deleteColabAccount(context.env, idMatch[1]);
+        return json({ ok: true, ...res, ...(await deploymentInfo(context.env)) });
+      }
+      return json({ error: 'Method not allowed' }, 405);
+    } catch (error) {
+      if (error instanceof ColabOAuthError) return json({ error: error.message }, error.status);
+      if (error instanceof SetupError) return json({ error: error.message }, 400);
+      return json({ error: 'Colab 账号操作暂未完成，请稍后重试' }, 503);
+    }
+  }
 
   if (isOAuth) {
     try {
@@ -99,7 +191,7 @@ export async function handleSetupApi(context, path) {
       }
 
       if (path === '/api/colab-oauth/exchange') {
-        const credentials = await exchangeColabOAuthFlow(
+        const { credentials, email } = await exchangeColabOAuthFlowWithProfile(
           context.env,
           body.flow_id,
           body.code,
@@ -107,32 +199,25 @@ export async function handleSetupApi(context, path) {
         );
         const saveFlag = body.save !== false;
         let saved = false;
+        let account = null;
         if (saveFlag) {
-          await saveDeploymentCredentials(context.env, { KOMA_COLAB_OAUTH: JSON.stringify(credentials) });
+          const upserted = await upsertColabAccount(context.env, credentials, {
+            label: typeof body.label === 'string' ? body.label : '',
+            email,
+            activate: body.activate !== false,
+          });
+          account = upserted.account;
           saved = true;
         }
-        const payload = { ok: true, saved, ...(await deploymentInfo(context.env)) };
+        const payload = { ok: true, saved, account, ...(await deploymentInfo(context.env)) };
         if (body.return_credentials === true) payload.credentials = credentials;
         return json(payload);
       }
 
       if (path === '/api/colab-oauth/export') {
         await verifyPanelPassword(context.request, context.env, body.password);
-        const values = { ...context.env, ...await loadDeploymentCredentials(context.env) };
-        if (!values.KOMA_COLAB_OAUTH) return json({ error: '当前尚未配置 Colab OAuth 凭据，请先完成授权' }, 404);
-        let parsed;
-        try { parsed = typeof values.KOMA_COLAB_OAUTH === 'string' ? JSON.parse(values.KOMA_COLAB_OAUTH) : values.KOMA_COLAB_OAUTH; } catch {
-          return json({ error: '已保存的 Colab 凭据格式损坏，请重新授权' }, 500);
-        }
-        const clean = {
-          type: 'authorized_user',
-          client_id: String(parsed.client_id || ''),
-          client_secret: String(parsed.client_secret || ''),
-          refresh_token: String(parsed.refresh_token || ''),
-        };
-        if (!clean.client_id || !clean.client_secret || !clean.refresh_token) {
-          return json({ error: '已保存的 Colab 凭据缺少必要字段，请重新授权' }, 500);
-        }
+        const clean = await getColabAccountCredentials(context.env, typeof body.account_id === 'string' ? body.account_id : '');
+        if (!clean) return json({ error: '当前尚未配置 Colab OAuth 凭据，请先完成授权' }, 404);
         return new Response(JSON.stringify(clean, null, 2), {
           status: 200,
           headers: {
@@ -162,7 +247,20 @@ export async function handleSetupApi(context, path) {
     try { values = JSON.parse(new TextDecoder().decode(bytes)); } catch { return json({ error: '请提交有效 JSON' }, 400); }
     let validated;
     try { validated = validateDeployment(values); } catch (error) { throw new SetupError(error.message); }
-    await saveDeploymentCredentials(context.env, validated);
+    const colabOAuth = validated.KOMA_COLAB_OAUTH;
+    if (colabOAuth !== undefined) {
+      delete validated.KOMA_COLAB_OAUTH;
+      if (Object.keys(validated).length) await saveDeploymentCredentials(context.env, validated);
+      if (colabOAuth === null) {
+        const vault = await listColabAccounts(context.env);
+        if (vault.active_id) await deleteColabAccount(context.env, vault.active_id);
+        else await saveDeploymentCredentials(context.env, { KOMA_COLAB_OAUTH: null });
+      } else {
+        await upsertColabAccount(context.env, colabOAuth, { activate: true });
+      }
+    } else {
+      await saveDeploymentCredentials(context.env, validated);
+    }
     return json({ ok: true, ...await deploymentInfo(context.env) });
   } catch (error) {
     return json({ error: error instanceof SetupError ? error.message : '配置尚未保存，请检查存储绑定后重试' }, error instanceof SetupError ? 400 : 503);

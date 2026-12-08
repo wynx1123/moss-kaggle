@@ -31,12 +31,77 @@
     if (q('colabClientDetails') && !hasClient) {
       q('colabClientDetails').open = true;
     }
+    if (q('colabAccelerator')) q('colabAccelerator').value = info.providers?.colab?.accelerator || 'T4';
+    if (q('colabMinVram')) q('colabMinVram').value = String(info.providers?.colab?.min_vram_gb || 0);
+    if (q('colabHighRam')) q('colabHighRam').checked = Boolean(info.providers?.colab?.high_ram);
+    if (q('colabAutoQueue')) q('colabAutoQueue').checked = Boolean(info.providers?.colab?.auto_queue);
+    if (q('colabDualPort')) q('colabDualPort').checked = Boolean(info.providers?.colab?.dual_port);
+    renderColabAccounts(info.providers?.colab?.accounts || []);
     q('kaggleKernel').value = info.providers.kaggle.kernel || '';
     q('modelDataset').value = info.model_dataset;
     q('workflowModels').checked = info.model_dataset === '';
     q('modelDataset').disabled = q('workflowModels').checked;
     const ready = Object.values(info.storage).every(Boolean);
     q('storageState').textContent = ready ? '图片、图库和设置存储已就绪。GPU 关机后，已保存的作品仍可查看。' : '图片或设置存储未完成，请重新运行部署向导。';
+  }
+
+  function renderColabAccounts(accounts) {
+    const box = q('colabAccountsBox');
+    const list = q('colabAccountsList');
+    if (!box || !list) return;
+    if (!Array.isArray(accounts) || !accounts.length) {
+      box.hidden = true;
+      list.textContent = '';
+      return;
+    }
+    box.hidden = false;
+    if (q('colabAccountsCount')) q('colabAccountsCount').textContent = `${accounts.length} 个`;
+    list.textContent = '';
+    for (const acc of accounts) {
+      const row = document.createElement('div');
+      row.className = 'setup-btn-row';
+      row.style.justifyContent = 'space-between';
+      row.style.padding = '6px 0';
+      const title = document.createElement('span');
+      title.textContent = (acc.label || 'Colab 账号') + (acc.email ? ` (${acc.email})` : '') + (acc.active ? ' · 当前使用' : '');
+      row.appendChild(title);
+      const actions = document.createElement('div');
+      actions.className = 'setup-btn-row';
+      if (!acc.active) {
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = 'setup-btn-secondary';
+        sw.textContent = '切换使用';
+        sw.addEventListener('click', async () => {
+          sw.disabled = true;
+          try {
+            const r = await fetch(`api/colab-accounts/${encodeURIComponent(acc.id)}/activate`, { method: 'POST' });
+            const d = await r.json();
+            if (!r.ok) throw new Error(d.error || '切换失败');
+            if (d.providers) render(d);
+          } catch (err) { q('colabOAuthMessage').textContent = err.message; }
+          finally { sw.disabled = false; }
+        });
+        actions.appendChild(sw);
+      }
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'setup-btn-secondary';
+      del.textContent = '删除';
+      del.addEventListener('click', async () => {
+        del.disabled = true;
+        try {
+          const r = await fetch(`api/colab-accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || '删除失败');
+          if (d.providers) render(d);
+        } catch (err) { q('colabOAuthMessage').textContent = err.message; }
+        finally { del.disabled = false; }
+      });
+      actions.appendChild(del);
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
   }
 
   async function readFile(provider) {
@@ -105,7 +170,13 @@
         const response = await fetch('api/colab-oauth/exchange', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ flow_id: activeFlowId, code, save: true, return_credentials: true }),
+          body: JSON.stringify({
+            flow_id: activeFlowId,
+            code,
+            label: q('colabOAuthLabel')?.value?.trim() || undefined,
+            save: true,
+            return_credentials: true,
+          }),
           signal: AbortSignal.timeout(25000),
         });
         if (response.status === 401) { location.assign(new URL('login', document.baseURI)); return; }
@@ -113,6 +184,7 @@
         if (!response.ok) throw new Error(data.error || '授权码换取失败');
         activeFlowId = '';
         q('colabOAuthCode').value = '';
+        if (q('colabOAuthLabel')) q('colabOAuthLabel').value = '';
         if (data.providers) render(data);
         if (data.credentials) {
           lastExportedCreds = data.credentials;
@@ -170,7 +242,14 @@
   q('setupForm').addEventListener('submit', async event => {
     event.preventDefault(); q('saveSetup').disabled = true; q('setupMessage').textContent = '正在保存…';
     try {
-      const values = { KOMA_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim() };
+      const values = {
+        KOMA_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim(),
+        KOMA_COLAB_ACCELERATOR: q('colabAccelerator')?.value || 'T4',
+        KOMA_COLAB_MIN_VRAM_GB: Number(q('colabMinVram')?.value || 0),
+        KOMA_COLAB_HIGH_RAM: Boolean(q('colabHighRam')?.checked),
+        KOMA_COLAB_AUTO_QUEUE: Boolean(q('colabAutoQueue')?.checked),
+        KOMA_DUAL_PORT: Boolean(q('colabDualPort')?.checked),
+      };
       if (!q('workflowModels').checked && !values.KOMA_MODEL_DATASET) throw new Error('请填写模型数据集，或选择只下载当前工作流依赖');
       if (q('kaggleKernel').value.trim()) values.KOMA_KAGGLE_KERNEL = q('kaggleKernel').value.trim();
       if (pending.colab) values.KOMA_COLAB_OAUTH = pending.colab;

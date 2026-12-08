@@ -16,6 +16,10 @@ export class KomaRuntime extends DurableObject {
   async submitGeneration(input) { return this.controller.submitGeneration(input); }
   async getGeneration(id) { return this.controller.getGeneration(id); }
   async listGenerations() { return this.controller.listGenerations(); }
+  async comfyProxyTarget(provider) {
+    const state = await this.controller.initialize(provider);
+    return { ready: state.phase === 'ready' && Boolean(state.url), url: state.url || '', gateway_key: state.gateway_key || '' };
+  }
   async alarm() { await this.controller.advance(); }
 }
 

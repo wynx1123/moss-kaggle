@@ -100,6 +100,17 @@ export class KaggleClient {
   }
 }
 
+export const ACCELERATOR_VRAM_GB = {
+  T4: 15,
+  V100: 16,
+  L4: 22.5,
+  G4: 24,
+  A100: 40,
+  H100: 80,
+};
+
+export const HIGH_MEM_ONLY_ACCELERATORS = new Set(['L4', 'V5E1', 'V6E1']);
+
 export function colabNotebookHash(uuid) {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(uuid)) throw new RuntimeApiError('allocation UUID', 400);
   return uuid.replaceAll('-', '_') + '........';
@@ -109,19 +120,21 @@ export class ColabClient {
   constructor(env, storage, fetcher = fetch) { this.env = env; this.storage = storage; this.fetch = fetcher; }
   async accessToken() {
     const existing = await this.storage.get('oauth_access');
-    if (existing?.expires_at > Date.now() + 60000) return existing.token;
     let credentials;
     try { credentials = JSON.parse(this.env.KOMA_COLAB_OAUTH || '{}'); }
     catch { throw new RuntimeApiError('colab OAuth credentials', 401); }
     if (!credentials.client_id || !credentials.client_secret || !credentials.refresh_token)
       throw new RuntimeApiError('colab OAuth credentials', 401);
+    // Scope cached token to refresh_token fingerprint so switching accounts invalidates cache immediately.
+    const credFp = credentials.refresh_token.slice(-12);
+    if (existing?.expires_at > Date.now() + 60000 && (!existing.fp || existing.fp === credFp)) return existing.token;
     const token = await jsonFetch(this.fetch, 'https://oauth2.googleapis.com/token', {
       method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: credentials.client_id, client_secret: credentials.client_secret,
         refresh_token: credentials.refresh_token, grant_type: 'refresh_token' }).toString(),
     });
     if (!token.access_token || !token.expires_in) throw new RuntimeApiError('colab OAuth response', 401);
-    await this.storage.put('oauth_access', { token: token.access_token, expires_at: Date.now() + token.expires_in * 1000 });
+    await this.storage.put('oauth_access', { token: token.access_token, expires_at: Date.now() + token.expires_in * 1000, fp: credFp });
     return token.access_token;
   }
   async call(path, { method = 'GET', token, params = {}, timeout = 20000 } = {}) {
@@ -132,7 +145,13 @@ export class ColabClient {
       'X-Colab-Client-Agent': 'colab-cli', ...(token ? { 'X-Goog-Colab-Token': token } : {}),
     } }, timeout);
   }
-  assignmentParams(uuid) { return { nbh: colabNotebookHash(uuid), variant: 'GPU', accelerator: this.env.KOMA_COLAB_ACCELERATOR || 'T4' }; }
+  assignmentParams(uuid) {
+    const accelerator = String(this.env.KOMA_COLAB_ACCELERATOR || 'T4').trim().toUpperCase() || 'T4';
+    const highRam = ['1', 'true', 'yes'].includes(String(this.env.KOMA_COLAB_HIGH_RAM || '').trim().toLowerCase());
+    const params = { nbh: colabNotebookHash(uuid), variant: 'GPU', accelerator };
+    if (highRam && !HIGH_MEM_ONLY_ACCELERATORS.has(accelerator)) params.shape = 'hm';
+    return params;
+  }
   async reconcile(uuid) { return this.call('assign', { params: this.assignmentParams(uuid) }); }
   async allocate(uuid, token) { return this.call('assign', { method: 'POST', token, params: this.assignmentParams(uuid), timeout: 15 * 60 * 1000 }); }
   async list() {

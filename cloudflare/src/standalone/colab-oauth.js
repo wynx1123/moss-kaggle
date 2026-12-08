@@ -1,4 +1,7 @@
-import { loadDeploymentCredentials } from './storage.js';
+import { loadDeploymentCredentials, saveDeploymentCredentials } from './storage.js';
+
+export const MAX_COLAB_ACCOUNTS = 12;
+const ACCOUNT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const PUBLIC_SCOPES = [
   'openid',
@@ -182,7 +185,22 @@ export async function startColabOAuthFlow(env, override = null) {
   };
 }
 
-export async function exchangeColabOAuthFlow(env, flowId, rawCode, { fetcher = fetch } = {}) {
+export function extractEmailFromIdToken(idToken) {
+  if (typeof idToken !== 'string') return '';
+  const parts = idToken.split('.');
+  if (parts.length < 2) return '';
+  try {
+    const b64 = parts[1].replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - (parts[1].length % 4)) % 4);
+    const claims = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0))));
+    const email = typeof claims?.email === 'string' ? claims.email.trim() : '';
+    if (!email || email.length > 160 || /[\x00-\x1f\x7f]/.test(email)) return '';
+    return email;
+  } catch {
+    return '';
+  }
+}
+
+export async function exchangeColabOAuthFlowWithProfile(env, flowId, rawCode, { fetcher = fetch } = {}) {
   if (typeof flowId !== 'string' || !flowId.trim() || flowId.length > 128 || !/^[A-Za-z0-9_-]+$/.test(flowId.trim())) {
     throw new ColabOAuthError(400, '缺少或无效的授权会话标识 flow_id，请先生成授权链接');
   }
@@ -239,11 +257,216 @@ export async function exchangeColabOAuthFlow(env, flowId, rawCode, { fetcher = f
     throw new ColabOAuthError(502, 'Google 未返回可刷新的 refresh_token，请重新授权并确认勾选全部权限');
   }
   return {
-    type: 'authorized_user',
-    client_id: client.client_id,
-    client_secret: client.client_secret,
-    refresh_token: refreshToken,
+    credentials: {
+      type: 'authorized_user',
+      client_id: client.client_id,
+      client_secret: client.client_secret,
+      refresh_token: refreshToken,
+    },
+    email: extractEmailFromIdToken(body.id_token),
   };
+}
+
+export async function exchangeColabOAuthFlow(env, flowId, rawCode, options = {}) {
+  const { credentials } = await exchangeColabOAuthFlowWithProfile(env, flowId, rawCode, options);
+  return credentials;
+}
+
+function validateAuthorizedUser(raw) {
+  let value;
+  try { value = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch {
+    throw new ColabOAuthError(400, 'Colab 凭据不是有效 JSON');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.type !== 'authorized_user') {
+    throw new ColabOAuthError(400, '请导入 Google authorized_user 凭据，需含 refresh_token');
+  }
+  const clean = { type: 'authorized_user' };
+  for (const field of ['client_id', 'client_secret', 'refresh_token']) {
+    const str = typeof value[field] === 'string' ? value[field].trim() : '';
+    if (!str || str.length > 512 || /[\x00-\x1f\x7f]/.test(str)) {
+      throw new ColabOAuthError(400, `Colab 凭据缺少或包含无效字段：${field}`);
+    }
+    clean[field] = str;
+  }
+  return clean;
+}
+
+function cleanLabel(raw, fallback = '') {
+  if (raw == null) return fallback;
+  if (typeof raw !== 'string') throw new ColabOAuthError(400, '账号备注必须是字符串');
+  const trimmed = raw.trim();
+  if (trimmed.length > 60 || /[\x00-\x1f\x7f]/.test(trimmed)) throw new ColabOAuthError(400, '账号备注长度应为 1–60 字符且不含控制字符');
+  return trimmed || fallback;
+}
+
+function publicAccountItem(acc, activeId) {
+  return {
+    id: acc.id,
+    label: acc.label || acc.email || '默认账号',
+    email: acc.email || '',
+    created_at: acc.created_at || 0,
+    updated_at: acc.updated_at || 0,
+    active: acc.id === activeId,
+  };
+}
+
+async function loadVault(env) {
+  const stored = await loadDeploymentCredentials(env);
+  const rawVault = stored.KOMA_COLAB_ACCOUNTS;
+  let parsed = null;
+  if (typeof rawVault === 'string') {
+    try { parsed = JSON.parse(rawVault); } catch { parsed = null; }
+  } else if (rawVault && typeof rawVault === 'object') {
+    parsed = rawVault;
+  }
+  const accounts = [];
+  const seen = new Set();
+  if (Array.isArray(parsed?.accounts)) {
+    for (const item of parsed.accounts) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').trim();
+      if (!id || seen.has(id) || !ACCOUNT_ID_RE.test(id)) continue;
+      try {
+        const credentials = validateAuthorizedUser(item.credentials);
+        seen.add(id);
+        accounts.push({
+          id,
+          label: String(item.label || '').trim().slice(0, 60) || String(item.email || '').trim().slice(0, 60) || 'Colab 账号',
+          email: String(item.email || '').trim().slice(0, 160),
+          credentials,
+          created_at: Number(item.created_at) || 0,
+          updated_at: Number(item.updated_at) || 0,
+        });
+      } catch { /* skip malformed entry */ }
+    }
+  }
+  // Seamless migration from single KOMA_COLAB_OAUTH secret/KV value
+  const legacyOAuth = stored.KOMA_COLAB_OAUTH || env.KOMA_COLAB_OAUTH;
+  if (!accounts.length && legacyOAuth) {
+    try {
+      const credentials = validateAuthorizedUser(legacyOAuth);
+      const now = Date.now();
+      accounts.push({ id: 'default', label: '默认账号', email: '', credentials, created_at: now, updated_at: now });
+    } catch { /* ignore invalid legacy */ }
+  }
+  let active_id = String(parsed?.active_id || '').trim();
+  if (accounts.length && !accounts.some(a => a.id === active_id)) active_id = accounts[0].id;
+  if (!accounts.length) active_id = '';
+  return { active_id, accounts };
+}
+
+async function saveVault(env, vault) {
+  const active = vault.accounts.find(a => a.id === vault.active_id) || null;
+  await saveDeploymentCredentials(env, {
+    KOMA_COLAB_ACCOUNTS: JSON.stringify(vault),
+    KOMA_COLAB_OAUTH: active ? JSON.stringify(active.credentials) : null,
+  });
+}
+
+export async function listColabAccounts(env) {
+  const vault = await loadVault(env);
+  return {
+    active_id: vault.active_id,
+    accounts: vault.accounts.map(a => publicAccountItem(a, vault.active_id)),
+  };
+}
+
+export async function upsertColabAccount(env, rawCredentials, { label = '', email = '', accountId = '', activate = true } = {}) {
+  const credentials = validateAuthorizedUser(rawCredentials);
+  const cleanEmail = typeof email === 'string' && !/[\x00-\x1f\x7f]/.test(email) ? email.trim().slice(0, 160) : '';
+  const safeLabel = cleanLabel(label, '');
+  const now = Date.now();
+  const vault = await loadVault(env);
+  let target = null;
+  if (accountId && ACCOUNT_ID_RE.test(accountId)) target = vault.accounts.find(a => a.id === accountId) || null;
+  if (!target && cleanEmail) target = vault.accounts.find(a => a.email && a.email.toLowerCase() === cleanEmail.toLowerCase()) || null;
+  if (!target) target = vault.accounts.find(a => a.credentials.refresh_token === credentials.refresh_token) || null;
+
+  if (target) {
+    target.credentials = credentials;
+    if (cleanEmail) target.email = cleanEmail;
+    if (safeLabel) target.label = safeLabel;
+    else if (!target.label || target.label === '默认账号') target.label = cleanEmail || target.label || '默认账号';
+    target.updated_at = now;
+  } else {
+    if (vault.accounts.length >= MAX_COLAB_ACCOUNTS) {
+      throw new ColabOAuthError(400, `最多支持保存 ${MAX_COLAB_ACCOUNTS} 个 Colab 账号，请先删除不需要的账号`);
+    }
+    const id = 'acc_' + Array.from(crypto.getRandomValues(new Uint8Array(5)), b => b.toString(16).padStart(2, '0')).join('');
+    target = {
+      id,
+      label: safeLabel || cleanEmail || `Colab 账号 ${vault.accounts.length + 1}`,
+      email: cleanEmail,
+      credentials,
+      created_at: now,
+      updated_at: now,
+    };
+    vault.accounts.push(target);
+  }
+  if (activate || !vault.active_id) vault.active_id = target.id;
+  await saveVault(env, vault);
+  return {
+    account: publicAccountItem(target, vault.active_id),
+    active_id: vault.active_id,
+    accounts: vault.accounts.map(a => publicAccountItem(a, vault.active_id)),
+  };
+}
+
+export async function activateColabAccount(env, accountId) {
+  const id = String(accountId || '').trim();
+  const vault = await loadVault(env);
+  const target = vault.accounts.find(a => a.id === id);
+  if (!target) throw new ColabOAuthError(404, '未找到指定的 Colab 账号');
+  vault.active_id = target.id;
+  await saveVault(env, vault);
+  return {
+    account: publicAccountItem(target, vault.active_id),
+    active_id: vault.active_id,
+    accounts: vault.accounts.map(a => publicAccountItem(a, vault.active_id)),
+  };
+}
+
+export async function renameColabAccount(env, accountId, label) {
+  const id = String(accountId || '').trim();
+  const safeLabel = cleanLabel(label);
+  if (!safeLabel) throw new ColabOAuthError(400, '账号备注不能为空');
+  const vault = await loadVault(env);
+  const target = vault.accounts.find(a => a.id === id);
+  if (!target) throw new ColabOAuthError(404, '未找到指定的 Colab 账号');
+  target.label = safeLabel;
+  target.updated_at = Date.now();
+  await saveVault(env, vault);
+  return {
+    account: publicAccountItem(target, vault.active_id),
+    active_id: vault.active_id,
+    accounts: vault.accounts.map(a => publicAccountItem(a, vault.active_id)),
+  };
+}
+
+export async function deleteColabAccount(env, accountId) {
+  const id = String(accountId || '').trim();
+  const vault = await loadVault(env);
+  const idx = vault.accounts.findIndex(a => a.id === id);
+  if (idx < 0) throw new ColabOAuthError(404, '未找到指定的 Colab 账号');
+  vault.accounts.splice(idx, 1);
+  if (vault.active_id === id) vault.active_id = vault.accounts[0]?.id || '';
+  await saveVault(env, vault);
+  return {
+    deleted_id: id,
+    active_id: vault.active_id,
+    accounts: vault.accounts.map(a => publicAccountItem(a, vault.active_id)),
+  };
+}
+
+export async function getColabAccountCredentials(env, accountId = '') {
+  const vault = await loadVault(env);
+  if (accountId) {
+    const found = vault.accounts.find(a => a.id === String(accountId).trim());
+    if (!found) throw new ColabOAuthError(404, '未找到指定的 Colab 账号');
+    return { ...found.credentials };
+  }
+  const active = vault.accounts.find(a => a.id === vault.active_id);
+  return active ? { ...active.credentials } : null;
 }
 
 export async function verifyPanelPassword(request, env, password) {

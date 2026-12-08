@@ -33,6 +33,7 @@
               <a id="colabOAuthLink" class="setup-btn-link" target="_blank" rel="noreferrer" hidden>打开 Google 授权页 ↗</a>
             </div>
             <div id="colabOAuthStep2" hidden>
+              <label class="setup-field">账号备注（可选，例如 Pro主号 / 备用号）<input id="colabOAuthLabel" placeholder="留空则自动使用 Google 邮箱" autocomplete="off"></label>
               <label class="setup-field">2. 粘贴 Google 返回的授权码（支持完整链接或 Code）<input id="colabOAuthCode" placeholder="4/0A... 或 https://sdk.cloud.google.com/..." autocomplete="off"></label>
               <div class="setup-btn-row">
                 <button type="button" id="colabOAuthExchange" class="setup-btn-primary">完成授权并保存</button>
@@ -40,6 +41,37 @@
               </div>
             </div>
             <p class="setup-file-status" id="colabOAuthMessage" role="status" aria-live="polite"></p>
+          </div>
+
+          <div id="colabAccountsBox" class="setup-oauth-box" hidden>
+            <div class="setup-oauth-head"><strong>已保存的 Colab 账号（多账号切换）</strong><span id="colabAccountsCount" class="setup-mini-tag">0</span></div>
+            <div id="colabAccountsList"></div>
+          </div>
+
+          <div class="setup-oauth-box">
+            <div class="setup-oauth-head"><strong>Colab 算力调度策略</strong></div>
+            <label class="setup-field">GPU 卡型偏好
+              <select id="colabAccelerator">
+                <option value="T4">NVIDIA T4（15 GB · 免费默认）</option>
+                <option value="L4">NVIDIA L4（22.5 GB · Pro 推荐）</option>
+                <option value="G4">NVIDIA G4（24 GB）</option>
+                <option value="V100">NVIDIA V100（16 GB）</option>
+                <option value="A100">NVIDIA A100（40 GB · Pro+）</option>
+                <option value="H100">NVIDIA H100（80 GB · 旗舰）</option>
+              </select>
+            </label>
+            <label class="setup-field">显存下限防降级（GB）
+              <select id="colabMinVram">
+                <option value="0">不限（接受平台任意分配）</option>
+                <option value="15">≥ 15 GB</option>
+                <option value="20">≥ 20 GB（防降级为 T4）</option>
+                <option value="36">≥ 36 GB（确保 A100+）</option>
+                <option value="70">≥ 70 GB（确保 H100）</option>
+              </select>
+            </label>
+            <label class="setup-inline-check"><input id="colabHighRam" type="checkbox"> 启用 High-RAM 高内存实例（shape=hm）</label>
+            <label class="setup-inline-check"><input id="colabAutoQueue" type="checkbox"> 自动排队抢卡（无卡或降级释放后自动退避重试）</label>
+            <label class="setup-inline-check"><input id="colabDualPort" type="checkbox"> 双端口 ComfyUI 并发（8188 + 8189）</label>
           </div>
 
           <label class="setup-file">或导入已有便携凭据（colab-credentials.json）<input id="colabFile" type="file" accept=".json,application/json"></label>

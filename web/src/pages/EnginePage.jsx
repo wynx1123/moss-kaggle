@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Power, Cpu, ExternalLink, ShieldCheck, Copy, Sliders, Cloud,
   KeyRound, Upload, CheckCircle2, AlertTriangle, Link2, Trash2, Download, Lock,
+  Users, Sparkles, Terminal,
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
 
@@ -58,17 +59,24 @@ export default function EnginePage({
   const [publicUrl, setPublicUrl] = useState('');
   const [colabJson, setColabJson] = useState('');
   const [colabAccel, setColabAccel] = useState('T4');
+  const [colabHighRam, setColabHighRam] = useState(false);
+  const [colabAutoQueue, setColabAutoQueue] = useState(false);
+  const [colabMinVramGb, setColabMinVramGb] = useState(0);
+  const [colabDualPort, setColabDualPort] = useState(false);
   const [forceUrl, setForceUrl] = useState('');
   const [savingSetup, setSavingSetup] = useState(false);
 
-  // Web-native Colab OAuth2 PKCE wizard + password-gated portable export
+  // Web-native Colab OAuth2 PKCE wizard + multi-account vault + password-gated portable export
   const [oauthFlow, setOauthFlow] = useState(null);
   const [oauthCode, setOauthCode] = useState('');
+  const [oauthLabel, setOauthLabel] = useState('');
   const [oauthCustomClient, setOauthCustomClient] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
   const [freshCreds, setFreshCreds] = useState(null);
   const [exportPassword, setExportPassword] = useState('');
+  const [exportAccountId, setExportAccountId] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
+  const [accountBusyId, setAccountBusyId] = useState('');
 
   const kaggleFileRef = useRef(null);
   const colabFileRef = useRef(null);
@@ -115,17 +123,19 @@ export default function EnginePage({
       const res = await StudioApi.exchangeColabOAuth({
         flow_id: oauthFlow.flow_id,
         code: oauthCode.trim(),
+        label: oauthLabel.trim() || undefined,
         save: true,
         return_credentials: true,
       });
       setOauthFlow(null);
       setOauthCode('');
+      setOauthLabel('');
       if (res?.credentials) setFreshCreds(res.credentials);
       await onRefreshEngine?.();
       if (res?.warnings?.length) {
         onToast?.(res.warnings[0], 'normal');
       } else {
-        onToast?.('Colab OAuth2 授权成功并已生效，可直接下载便携凭据用于 VPS / Cloudflare', 'good');
+        onToast?.('Colab OAuth2 授权成功并已加入账号库，可直接下载便携凭据用于 VPS / Cloudflare', 'good');
       }
     } catch (err) {
       onToast?.(err.message, 'bad');
@@ -141,7 +151,7 @@ export default function EnginePage({
     }
     setExportBusy(true);
     try {
-      const jsonText = await StudioApi.exportColabCredentials(exportPassword);
+      const jsonText = await StudioApi.exportColabCredentials(exportPassword, exportAccountId);
       setExportPassword('');
       downloadJsonText('colab-credentials.json', jsonText);
       onToast?.('身份验证通过，已下载便携 colab-credentials.json', 'good');
@@ -149,6 +159,48 @@ export default function EnginePage({
       onToast?.(err.message, 'bad');
     } finally {
       setExportBusy(false);
+    }
+  };
+
+  const handleActivateColabAccount = async (accountId) => {
+    setAccountBusyId(accountId);
+    try {
+      await StudioApi.activateColabAccount(accountId);
+      await onRefreshEngine?.();
+      onToast?.('已切换当前使用的 Colab 账号', 'good');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setAccountBusyId('');
+    }
+  };
+
+  const handleRenameColabAccount = async (acc) => {
+    const next = typeof window !== 'undefined' ? window.prompt('请输入新的账号备注名称：', acc.label || '') : '';
+    if (!next || !next.trim() || next.trim() === acc.label) return;
+    setAccountBusyId(acc.id);
+    try {
+      await StudioApi.renameColabAccount(acc.id, next.trim());
+      await onRefreshEngine?.();
+      onToast?.('账号备注已更新', 'good');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setAccountBusyId('');
+    }
+  };
+
+  const handleDeleteColabAccount = async (acc) => {
+    if (typeof window !== 'undefined' && !window.confirm(`确认移除 Colab 账号「${acc.label}」？`)) return;
+    setAccountBusyId(acc.id);
+    try {
+      await StudioApi.deleteColabAccount(acc.id);
+      await onRefreshEngine?.();
+      onToast?.(`已移除 Colab 账号「${acc.label}」`, 'good');
+    } catch (err) {
+      onToast?.(err.message, 'bad');
+    } finally {
+      setAccountBusyId('');
     }
   };
 
@@ -170,6 +222,10 @@ export default function EnginePage({
     setModelDataset(engineSetup.kaggle?.model_dataset || 'parklijie/moss-image-6lora-8step-dmd-models');
     setPublicUrl(engineSetup.kaggle?.public_url || '');
     setColabAccel(engineSetup.colab?.accelerator || 'T4');
+    setColabHighRam(Boolean(engineSetup.colab?.high_ram));
+    setColabAutoQueue(Boolean(engineSetup.colab?.auto_queue));
+    setColabMinVramGb(Number(engineSetup.colab?.min_vram_gb || 0));
+    setColabDualPort(Boolean(engineSetup.colab?.dual_port));
     setForceUrl(engineSetup.force_url || '');
   }, [engineSetup]);
 
@@ -265,6 +321,10 @@ export default function EnginePage({
       } else {
         if (colabJson.trim()) payload.colab_json = colabJson.trim();
         payload.colab_accelerator = colabAccel;
+        payload.colab_high_ram = colabHighRam;
+        payload.colab_auto_queue = colabAutoQueue;
+        payload.colab_min_vram_gb = Number(colabMinVramGb) || 0;
+        payload.colab_dual_port = colabDualPort;
       }
       await onSaveEngineSetup(payload);
       setKaggleKey('');
@@ -405,7 +465,7 @@ export default function EnginePage({
             </div>
           )}
 
-          <div className="ms-row">
+          <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button
               type="button"
               className="ms-btn ms-btn-primary"
@@ -422,7 +482,35 @@ export default function EnginePage({
             >
               <Power size={15} /> 释放 GPU 关机
             </button>
+            {(phase === 'ready' || status?.comfy_proxy_available) && (
+              <a
+                href="comfy/"
+                target="_blank"
+                rel="noreferrer"
+                className="ms-btn"
+                title="通过已登录会话安全反向代理直达当前 GPU 上的 ComfyUI 控制台（拒绝匿名与 Bearer 访问）"
+              >
+                <Terminal size={14} /> 打开 ComfyUI 控制台 <ExternalLink size={12} />
+              </a>
+            )}
           </div>
+
+          {(status?.gpu_accelerator || status?.gpu_vram_gb || Number(status?.queue_attempt || 0) > 0 || Number(status?.max_concurrency || 1) >= 2) && (
+            <div className="ms-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              {status?.gpu_accelerator && (
+                <span className="ms-tag good ms-mono">GPU: {status.gpu_accelerator}</span>
+              )}
+              {status?.gpu_vram_gb != null && (
+                <span className="ms-tag ms-mono">显存: {status.gpu_vram_gb} GB</span>
+              )}
+              {Number(status?.max_concurrency || 1) >= 2 && (
+                <span className="ms-tag good ms-mono">双端口 2× 并发就绪</span>
+              )}
+              {Number(status?.queue_attempt || 0) > 0 && phase === 'booting' && (
+                <span className="ms-tag warn ms-mono">自动抢卡第 {status.queue_attempt} 次重试</span>
+              )}
+            </div>
+          )}
 
           {Number.isFinite(startup.mount_link_seconds) && (
             <div className="ms-alert info ms-mono" style={{ fontSize: '0.78rem' }}>
@@ -706,6 +794,13 @@ export default function EnginePage({
                     <label className="ms-label">2. 粘贴 Google 页面显示的授权码（支持裸 Code 或完整跳转链接）</label>
                     <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                       <input
+                        className="ms-input"
+                        style={{ width: 170 }}
+                        value={oauthLabel}
+                        onChange={(e) => setOauthLabel(e.target.value)}
+                        placeholder="账号备注（可选，如 Pro号）"
+                      />
+                      <input
                         className="ms-input ms-mono"
                         style={{ flex: 1, minWidth: 220 }}
                         value={oauthCode}
@@ -741,6 +836,78 @@ export default function EnginePage({
                 )}
               </div>
 
+              {/* Multi-Account Colab Vault Switcher */}
+              {Array.isArray(engineSetup.colab?.accounts) && engineSetup.colab.accounts.length > 0 && (
+                <div
+                  className="ms-stack"
+                  style={{
+                    gap: 8,
+                    padding: 12,
+                    borderRadius: 10,
+                    border: '1px solid var(--ms-border)',
+                    background: 'var(--ms-surface-2, rgba(0,0,0,0.02))',
+                  }}
+                >
+                  <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                    <strong style={{ fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Users size={14} /> Colab 多账号切换（已保存 {engineSetup.colab.accounts.length} 个账号）
+                    </strong>
+                    <span className="ms-hint" style={{ margin: 0 }}>额度耗尽或需切 Pro 号时，关机后可一键切换账号继续开机</span>
+                  </div>
+                  <div className="ms-stack" style={{ gap: 6 }}>
+                    {engineSetup.colab.accounts.map((acc) => (
+                      <div
+                        key={acc.id}
+                        className="ms-row"
+                        style={{
+                          justifyContent: 'space-between',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          border: acc.active ? '1px solid var(--ms-accent)' : '1px solid var(--ms-border)',
+                          background: 'var(--ms-surface-solid)',
+                        }}
+                      >
+                        <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: '0.84rem' }}>{acc.label}</strong>
+                          {acc.email && <span className="ms-tag ms-mono">{acc.email}</span>}
+                          {acc.active && <span className="ms-tag good">当前使用</span>}
+                        </div>
+                        <div className="ms-row" style={{ gap: 6 }}>
+                          {!acc.active && (
+                            <button
+                              type="button"
+                              className="ms-btn ms-btn-primary ms-btn-sm"
+                              disabled={accountBusyId === acc.id}
+                              onClick={() => void handleActivateColabAccount(acc.id)}
+                            >
+                              {accountBusyId === acc.id ? '切换中…' : '切换使用'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="ms-btn ms-btn-ghost ms-btn-sm"
+                            disabled={accountBusyId === acc.id}
+                            onClick={() => void handleRenameColabAccount(acc)}
+                          >
+                            改名
+                          </button>
+                          <button
+                            type="button"
+                            className="ms-btn ms-btn-danger ms-btn-sm"
+                            disabled={accountBusyId === acc.id}
+                            onClick={() => void handleDeleteColabAccount(acc)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Password-Gated Unified Portable Export (when already configured) */}
               {engineSetup.colab?.configured && (
                 <div
@@ -753,9 +920,24 @@ export default function EnginePage({
                   }}
                 >
                   <strong style={{ fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Lock size={14} /> 导出当前便携凭据（同步到 VPS / Docker / Cloudflare，需验证面板密码）
+                    <Lock size={14} /> 导出便携凭据（同步到 VPS / Docker / Cloudflare，需验证面板密码）
                   </strong>
                   <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                    {Array.isArray(engineSetup.colab?.accounts) && engineSetup.colab.accounts.length > 1 && (
+                      <select
+                        className="ms-select"
+                        style={{ width: 190 }}
+                        value={exportAccountId}
+                        onChange={(e) => setExportAccountId(e.target.value)}
+                      >
+                        <option value="">当前活动账号</option>
+                        {engineSetup.colab.accounts.map((acc) => (
+                          <option key={acc.id} value={acc.id}>
+                            {acc.label}{acc.email ? ` (${acc.email})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       type="password"
                       className="ms-input ms-mono"
@@ -808,17 +990,48 @@ export default function EnginePage({
                       : '{"type":"authorized_user","client_id":"...","client_secret":"...","refresh_token":"..."}'}
                   />
                 </div>
-                <div>
-                  <label className="ms-label">Colab GPU 加速卡偏好</label>
-                  <select className="ms-select" value={colabAccel} onChange={(e) => setColabAccel(e.target.value)}>
-                    <option value="T4">NVIDIA T4（免费版默认）</option>
-                    <option value="L4">NVIDIA L4（Pro 推荐）</option>
-                    <option value="V100">NVIDIA V100</option>
-                    <option value="A100">NVIDIA A100（Pro+ 旗舰）</option>
-                  </select>
-                  <p className="ms-hint" style={{ marginTop: 8 }}>
-                    提示：免费账户推荐使用 T4；如果你已在 Colab Notebook 中手动启动了网关，也可以直接填写下方「直连 GPU 网关地址」立即生图。
-                  </p>
+                <div className="ms-stack" style={{ gap: 10 }}>
+                  <div className="ms-grid-2">
+                    <div>
+                      <label className="ms-label">Colab GPU 加速卡型</label>
+                      <select className="ms-select" value={colabAccel} onChange={(e) => setColabAccel(e.target.value)}>
+                        <option value="T4">NVIDIA T4（15 GB · 免费默认）</option>
+                        <option value="L4">NVIDIA L4（22.5 GB · Pro 推荐）</option>
+                        <option value="G4">NVIDIA G4（24 GB）</option>
+                        <option value="V100">NVIDIA V100（16 GB）</option>
+                        <option value="A100">NVIDIA A100（40 GB · Pro+）</option>
+                        <option value="H100">NVIDIA H100（80 GB · 旗舰）</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="ms-label">显存下限防降级（GB）</label>
+                      <select
+                        className="ms-select"
+                        value={String(colabMinVramGb)}
+                        onChange={(e) => setColabMinVramGb(Number(e.target.value) || 0)}
+                      >
+                        <option value="0">不限（接受平台分配任意卡）</option>
+                        <option value="15">≥ 15 GB（至少 T4）</option>
+                        <option value="20">≥ 20 GB（防止降级为 T4）</option>
+                        <option value="36">≥ 36 GB（确保 A100+）</option>
+                        <option value="70">≥ 70 GB（确保 H100）</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="ms-stack" style={{ gap: 6 }}>
+                    <label className="ms-row" style={{ cursor: 'pointer', fontSize: '0.84rem' }}>
+                      <input type="checkbox" checked={colabHighRam} onChange={(e) => setColabHighRam(e.target.checked)} />
+                      <span><strong>High-RAM 高内存实例</strong>（发送 <code>shape=hm</code>；L4 默认即为高内存）</span>
+                    </label>
+                    <label className="ms-row" style={{ cursor: 'pointer', fontSize: '0.84rem' }}>
+                      <input type="checkbox" checked={colabAutoQueue} onChange={(e) => setColabAutoQueue(e.target.checked)} />
+                      <span><strong>自动排队抢卡</strong>（无卡或被降级释放后按 20–60s 退避自动重试，直到开机超时）</span>
+                    </label>
+                    <label className="ms-row" style={{ cursor: 'pointer', fontSize: '0.84rem' }}>
+                      <input type="checkbox" checked={colabDualPort} onChange={(e) => setColabDualPort(e.target.checked)} />
+                      <span><strong>双端口并发（8188 + 8189）</strong>（大显存 A100/H100 或双卡可同时并发跑 2 路任务）</span>
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>

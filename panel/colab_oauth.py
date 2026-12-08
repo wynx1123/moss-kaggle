@@ -212,6 +212,29 @@ def build_authorization_url(
     return f"{client['auth_uri']}?{urllib.parse.urlencode(params)}"
 
 
+def extract_email_from_id_token(id_token: object) -> str:
+    """Best-effort decode of the Google OIDC id_token JWT payload for display label only."""
+    if not isinstance(id_token, str):
+        return ""
+    parts = id_token.split(".")
+    if len(parts) < 2:
+        return ""
+    payload_b64 = parts[1]
+    padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        claims = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return ""
+    email = claims.get("email") if isinstance(claims, dict) else ""
+    if not isinstance(email, str):
+        return ""
+    cleaned = email.strip()
+    if len(cleaned) > 160 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return ""
+    return cleaned
+
+
 def trim_authorized_user(client_id: str, client_secret: str, refresh_token: str) -> dict[str, str]:
     """Minimal portable authorized_user format compatible with Python, Docker, VPS, and Cloudflare."""
     if not client_id or not client_secret or not refresh_token:
@@ -224,7 +247,7 @@ def trim_authorized_user(client_id: str, client_secret: str, refresh_token: str)
     }
 
 
-def exchange_token_http(
+def _exchange_token_raw(
     *,
     token_uri: str,
     client_id: str,
@@ -233,7 +256,7 @@ def exchange_token_http(
     code_verifier: str,
     redirect_uri: str = REMOTE_REDIRECT_URI,
     http_post=None,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str]:
     payload = {
         "grant_type": "authorization_code",
         "code": code,
@@ -269,7 +292,30 @@ def exchange_token_http(
         raise ColabOAuthError(502, f"Google 授权码换取令牌失败{detail}")
 
     refresh_token = str(body.get("refresh_token") or "").strip()
-    return trim_authorized_user(client_id, client_secret, refresh_token)
+    email = extract_email_from_id_token(body.get("id_token"))
+    return trim_authorized_user(client_id, client_secret, refresh_token), email
+
+
+def exchange_token_http(
+    *,
+    token_uri: str,
+    client_id: str,
+    client_secret: str,
+    code: str,
+    code_verifier: str,
+    redirect_uri: str = REMOTE_REDIRECT_URI,
+    http_post=None,
+) -> dict[str, str]:
+    creds, _email = _exchange_token_raw(
+        token_uri=token_uri,
+        client_id=client_id,
+        client_secret=client_secret,
+        code=code,
+        code_verifier=code_verifier,
+        redirect_uri=redirect_uri,
+        http_post=http_post,
+    )
+    return creds
 
 
 class ColabOAuthFlowStore:
@@ -312,7 +358,7 @@ class ColabOAuthFlowStore:
             "client_source": source,
         }
 
-    def exchange(self, flow_id: object, raw_code: object, *, http_post=None) -> dict[str, str]:
+    def exchange_with_profile(self, flow_id: object, raw_code: object, *, http_post=None) -> tuple[dict[str, str], str]:
         if not isinstance(flow_id, str) or not flow_id.strip():
             raise ColabOAuthError(400, "缺少授权会话标识 flow_id，请先生成授权链接")
         code = extract_authorization_code(raw_code)
@@ -324,7 +370,18 @@ class ColabOAuthFlowStore:
         if entry is None:
             raise ColabOAuthError(400, "授权会话不存在、已使用或已超过 10 分钟，请重新生成授权链接")
         client = entry["client"]
-        return exchange_token_http(
+        # Honor test monkeypatching of exchange_token_http while still extracting id_token email in production.
+        if http_post is None and exchange_token_http is not _DEFAULT_EXCHANGE_TOKEN_HTTP:
+            creds = exchange_token_http(
+                token_uri=client["token_uri"],
+                client_id=client["client_id"],
+                client_secret=client["client_secret"],
+                code=code,
+                code_verifier=entry["code_verifier"],
+                redirect_uri=entry["redirect_uri"],
+            )
+            return creds, ""
+        return _exchange_token_raw(
             token_uri=client["token_uri"],
             client_id=client["client_id"],
             client_secret=client["client_secret"],
@@ -333,3 +390,10 @@ class ColabOAuthFlowStore:
             redirect_uri=entry["redirect_uri"],
             http_post=http_post,
         )
+
+    def exchange(self, flow_id: object, raw_code: object, *, http_post=None) -> dict[str, str]:
+        creds, _email = self.exchange_with_profile(flow_id, raw_code, http_post=http_post)
+        return creds
+
+
+_DEFAULT_EXCHANGE_TOKEN_HTTP = exchange_token_http

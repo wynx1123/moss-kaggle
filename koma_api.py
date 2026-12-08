@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+from contextlib import asynccontextmanager
 import io
 import hmac
 import json
@@ -38,6 +39,7 @@ import os
 import random
 import re
 import time
+import urllib.parse
 import uuid
 import zipfile
 import subprocess
@@ -45,7 +47,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictStr, ValidationError, model_validator
 from koma_security import identity_proof
@@ -55,6 +57,21 @@ from workflow_support import (MAX_BYTES, WorkflowError, convert_ui_to_api, is_ui
 from workflow_install import DependencyJob
 
 COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+
+
+def _parse_comfy_urls(raw_urls: str, primary: str) -> list[str]:
+    urls: list[str] = []
+    for part in (raw_urls or "").split(","):
+        cleaned = part.strip().rstrip("/")
+        if cleaned and cleaned.startswith(("http://127.0.0.1:", "http://localhost:")) and cleaned not in urls:
+            urls.append(cleaned)
+    if not urls:
+        urls.append(primary)
+    return urls[:2]
+
+
+COMFY_URLS: list[str] = _parse_comfy_urls(os.environ.get("COMFY_URLS", ""), COMFY)
+COMFY = COMFY_URLS[0]
 UNET = os.environ.get("KOMA_UNET", "moss_image_sft_int8_convrot.safetensors")
 CLIP = os.environ.get("KOMA_CLIP", "qwen3.5_9b_w4a8_gptq.safetensors")
 VAE = os.environ.get("KOMA_VAE", "flux2-vae_small.safetensors")
@@ -173,7 +190,28 @@ def autopatch(wf: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
     return wf
 
 CLIENT_ID = uuid.uuid4().hex
-GPU_LOCK = asyncio.Semaphore(1)
+GPU_LOCK = asyncio.Semaphore(len(COMFY_URLS))
+_COMFY_PORT_BUSY: set[str] = set()
+_COMFY_PORT_PICK_LOCK = asyncio.Lock()
+
+
+@asynccontextmanager
+async def _acquire_comfy_port():
+    async with GPU_LOCK:
+        # Keep dynamic monkeypatches of COMFY working in single-port tests.
+        ports = COMFY_URLS if len(COMFY_URLS) > 1 else [COMFY]
+        chosen = ports[0]
+        async with _COMFY_PORT_PICK_LOCK:
+            for candidate in ports:
+                if candidate not in _COMFY_PORT_BUSY:
+                    chosen = candidate
+                    break
+            _COMFY_PORT_BUSY.add(chosen)
+        try:
+            yield chosen
+        finally:
+            async with _COMFY_PORT_PICK_LOCK:
+                _COMFY_PORT_BUSY.discard(chosen)
 from koma_power import ActivityTracker, ActivityStopping
 ACTIVITY = ActivityTracker()
 STATS = {"requests": 0, "images": 0, "errors": 0, "last_error": None, "last_seconds": None}
@@ -431,37 +469,67 @@ def build_workflow(
 # ------------------------------------------------------------------------ comfy io
 
 
-async def comfy_ready() -> bool:
+async def comfy_ready(comfy_url: str | None = None) -> bool:
+    target = (comfy_url or COMFY).rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=5) as c:
-            r = await c.get(f"{COMFY}/system_stats")
+            r = await c.get(f"{target}/system_stats")
             return r.status_code == 200
     except Exception:
         return False
 
 
-async def _run_once(workflow: dict[str, Any], timeout: float, progress=None) -> bytes:
+async def _comfy_gpu_info(comfy_url: str | None = None) -> dict[str, Any]:
+    target = (comfy_url or COMFY).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=4) as c:
+            r = await c.get(f"{target}/system_stats")
+            if r.status_code != 200:
+                return {}
+            data = r.json()
+        devices = data.get("devices") if isinstance(data, dict) else None
+        if isinstance(devices, list) and devices and isinstance(devices[0], dict):
+            dev = devices[0]
+            name = str(dev.get("name") or "").strip()
+            vram_total = dev.get("vram_total")
+            vram_free = dev.get("vram_free")
+            out: dict[str, Any] = {}
+            if name:
+                out["gpu_name"] = name[:120]
+            if isinstance(vram_total, (int, float)) and vram_total > 0:
+                out["vram_total_gb"] = round(float(vram_total) / (1024 ** 3), 2)
+            if isinstance(vram_free, (int, float)) and vram_free >= 0:
+                out["vram_free_gb"] = round(float(vram_free) / (1024 ** 3), 2)
+            return out
+    except Exception:
+        pass
+    return {}
+
+
+async def _run_once(workflow: dict[str, Any], timeout: float, progress=None, comfy_url: str | None = None) -> bytes:
+    target = (comfy_url or COMFY).rstrip("/")
     def observe(event):
         ENGINE_JOB.update(event, updated_at=time.time())
         if progress:
             progress(event)
     ENGINE_JOB.clear()
-    ENGINE_JOB.update(started_at=time.time(), phase='preparing')
-    monitor = ComfyProgress(COMFY, workflow, observe)
+    ENGINE_JOB.update(started_at=time.time(), phase='preparing', comfy=target)
+    monitor = ComfyProgress(target, workflow, observe)
     try:
         if monitor:
             await monitor.start()
-        return await _run_comfy(workflow, timeout, monitor, progress)
+        return await _run_comfy(workflow, timeout, monitor, progress, comfy_url=target)
     finally:
         if monitor:
             await monitor.stop()
 
 
-async def _run_comfy(workflow, timeout, monitor, progress) -> bytes:
+async def _run_comfy(workflow, timeout, monitor, progress, comfy_url: str | None = None) -> bytes:
+    target = (comfy_url or COMFY).rstrip("/")
     async with httpx.AsyncClient(timeout=timeout) as c:
         if progress:
             progress({'source': 'gateway', 'phase': 'submitting', 'current': None, 'total': None, 'percent': None})
-        r = await c.post(f"{COMFY}/prompt", json={"prompt": workflow, "client_id": monitor.client_id if monitor else CLIENT_ID})
+        r = await c.post(f"{target}/prompt", json={"prompt": workflow, "client_id": monitor.client_id if monitor else CLIENT_ID})
         if r.status_code != 200:
             raise RuntimeError(f"comfy /prompt {r.status_code}: {r.text[:800]}")
         result = r.json()
@@ -478,24 +546,25 @@ async def _run_comfy(workflow, timeout, monitor, progress) -> bytes:
             monitor.bind(pid)
 
         try:
-            return await _wait_comfy(c, pid, timeout, monitor, progress)
+            return await _wait_comfy(c, pid, timeout, monitor, progress, comfy_url=target)
         except BaseException:
             # Keep GPU_LOCK until this exact prompt is removed or stopped. A
             # timed-out HTTP caller must not leave an orphan consuming GPU.
-            await asyncio.shield(_cancel_comfy_prompt(pid))
+            await asyncio.shield(_cancel_comfy_prompt(pid, comfy_url=target))
             raise
 
 
-async def _cancel_comfy_prompt(pid):
+async def _cancel_comfy_prompt(pid, comfy_url: str | None = None):
+    target = (comfy_url or COMFY).rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=4) as c:
-            (await c.post(COMFY + '/queue', json={'delete': [pid]})).raise_for_status()
-            queue = (await c.get(COMFY + '/queue')).json()
+            (await c.post(target + '/queue', json={'delete': [pid]})).raise_for_status()
+            queue = (await c.get(target + '/queue')).json()
             if any(item[1] == pid for item in queue.get('queue_running', [])):
-                (await c.post(COMFY + '/interrupt', json={})).raise_for_status()
+                (await c.post(target + '/interrupt', json={})).raise_for_status()
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
-                queue = (await c.get(COMFY + '/queue')).json()
+                queue = (await c.get(target + '/queue')).json()
                 if not any(item[1] == pid for key in ('queue_running', 'queue_pending') for item in queue[key]):
                     ENGINE_JOB.update(phase='stopped', stopped_at=time.time())
                     return
@@ -519,11 +588,12 @@ def write_stop_file() -> Path:
     return stop
 
 
-async def _wait_comfy(c, pid, timeout, monitor, progress):
+async def _wait_comfy(c, pid, timeout, monitor, progress, comfy_url: str | None = None):
+    target = (comfy_url or COMFY).rstrip("/")
     deadline = time.monotonic() + timeout
     entry = None
     while time.monotonic() < deadline:
-        h = await c.get(f"{COMFY}/history/{pid}")
+        h = await c.get(f"{target}/history/{pid}")
         h.raise_for_status()
         data = h.json()
         if not isinstance(data, dict):
@@ -567,7 +637,7 @@ async def _wait_comfy(c, pid, timeout, monitor, progress):
         progress({"source": "comfy-history", "phase": "retrieving", "prompt_id": pid,
                   "current": None, "total": None, "percent": None})
     v = await c.get(
-        f"{COMFY}/view",
+        f"{target}/view",
         params={"filename": im["filename"], "subfolder": im.get("subfolder", ""), "type": im.get("type", "output")},
     )
     v.raise_for_status()
@@ -674,11 +744,14 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
     if progress:
         progress({"source": "gateway", "phase": "queued" if GPU_LOCK.locked() else "preparing",
                   "current": None, "total": None, "percent": None})
-    async with asyncio.timeout(TIMEOUT), GPU_LOCK:
+    async with asyncio.timeout(TIMEOUT), _acquire_comfy_port() as comfy_port:
         STATS["requests"] += 1
         t0 = time.time()
         try:
-            png = await _run_once(wf, TIMEOUT, progress) if progress else await _run_once(wf, TIMEOUT)
+            if len(COMFY_URLS) > 1:
+                png = await _run_once(wf, TIMEOUT, progress, comfy_url=comfy_port) if progress else await _run_once(wf, TIMEOUT, comfy_url=comfy_port)
+            else:
+                png = await _run_once(wf, TIMEOUT, progress) if progress else await _run_once(wf, TIMEOUT)
             STATS["images"] += 1
             STATS["last_seconds"] = round(time.time() - t0, 2)
             STATS["last_workflow"] = selected_name
@@ -1260,18 +1333,111 @@ async def identity(challenge: str):
 @app.get("/health")
 async def health():
     ok = await comfy_ready()
+    gpu_info = await _comfy_gpu_info() if ok else {}
     metrics = {}
     try:
         metrics = json.loads(Path(os.environ.get('KOMA_STARTUP_METRICS', '/kaggle/working/startup_metrics.json')).read_text())
     except (OSError, ValueError):
         pass
     return {"status": "ok" if ok else "degraded", "comfy": COMFY, "comfy_ready": ok,
+            "comfy_ports": list(COMFY_URLS), "max_concurrency": len(COMFY_URLS),
+            **gpu_info,
             "unet": UNET, "clip": CLIP, "vae": VAE, "lora": LORA, "lora_strength": LORA_STR,
             "lora_clip": LORA_CLIP_STR, "turbo": TURBO,
             "upscale": UPSCALE_DEFAULT, "upscale_model": UPSCALE_MODEL,
             "workflow": active_workflow_name(),
             "workflow_hash": workflow_hash(saved_bundle(active_workflow_name())) if active_workflow_name() else None,
             "steps": DEF_STEPS, "cfg": DEF_CFG, "auth": bool(API_KEY), "startup": metrics}
+
+
+_HOP_HEADERS = frozenset({
+    "host", "authorization", "cookie", "connection", "keep-alive", "proxy-authenticate",
+    "proxy-authorization", "te", "trailers", "transfer-encoding", "upgrade", "content-length",
+})
+
+
+def _validate_comfy_subpath(subpath: str) -> str:
+    cleaned = (subpath or "").lstrip("/")
+    if "\\" in cleaned or any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise InputError("无效的 ComfyUI 代理路径")
+    if any(seg == ".." for seg in cleaned.split("/")):
+        raise InputError("无效的 ComfyUI 代理路径")
+    return cleaned
+
+
+@app.websocket("/comfy/ws")
+async def comfy_ws_proxy(websocket: WebSocket):
+    got = websocket.headers.get("authorization", "")
+    token = got[7:].strip() if got.lower().startswith("bearer ") else got.strip()
+    if not API_KEY or not hmac.compare_digest(token.encode(), API_KEY.encode()):
+        await websocket.close(code=4401)
+        return
+    await websocket.accept()
+    try:
+        import websockets
+    except ImportError:
+        await websocket.close(code=1011, reason="websockets package unavailable")
+        return
+    upstream_base = COMFY.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+    qs = websocket.url.query
+    upstream_url = f"{upstream_base}/ws" + (f"?{qs}" if qs else "")
+    try:
+        async with websockets.connect(upstream_url, max_size=32 * 1024 * 1024) as up_ws:
+            async def c2u():
+                try:
+                    while True:
+                        msg = await websocket.receive()
+                        if msg.get("type") == "websocket.disconnect":
+                            break
+                        if msg.get("text") is not None:
+                            await up_ws.send(msg["text"])
+                        elif msg.get("bytes") is not None:
+                            await up_ws.send(msg["bytes"])
+                except WebSocketDisconnect:
+                    pass
+
+            async def u2c():
+                async for data in up_ws:
+                    if isinstance(data, bytes):
+                        await websocket.send_bytes(data)
+                    else:
+                        await websocket.send_text(data)
+
+            t1 = asyncio.create_task(c2u())
+            t2 = asyncio.create_task(u2c())
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+    except Exception:
+        try:
+            await websocket.close(code=1011)
+        except Exception:
+            pass
+
+
+@app.api_route("/comfy", methods=["GET", "HEAD"])
+@app.api_route("/comfy/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD"])
+async def comfy_http_proxy(request: Request, path: str = ""):
+    check_auth(request)
+    cleaned = _validate_comfy_subpath(path)
+    target = f"{COMFY}/{cleaned}" if cleaned else f"{COMFY}/"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    req_headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
+    body = await request.body() if request.method in ("POST", "PUT", "DELETE") else None
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            resp = await client.request(request.method, target, content=body, headers=req_headers)
+    except httpx.HTTPError as exc:
+        return JSONResponse({"error": f"无法连接本地 ComfyUI：{str(exc)[:200]}"}, status_code=502)
+    resp_headers = {
+        k: v for k, v in resp.headers.items()
+        if k.lower() not in _HOP_HEADERS and k.lower() not in ("content-encoding", "set-cookie")
+    }
+    resp_headers["Cache-Control"] = "no-store"
+    resp_headers["X-Content-Type-Options"] = "nosniff"
+    return Response(content=resp.content, status_code=resp.status_code, headers=resp_headers)
 
 
 @app.exception_handler(ActivityStopping)

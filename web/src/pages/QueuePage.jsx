@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
-import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle, Clock } from 'lucide-react';
+import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle, Clock, Database, Layers } from 'lucide-react';
 
 export default function QueuePage({
   jobs,
+  durable = false,
+  concurrency = 1,
+  maxConcurrency = 1,
+  onChangeConcurrency,
   onCancelJob,
   onRemovePending,
   onRetryJob,
@@ -18,14 +22,53 @@ export default function QueuePage({
   return (
     <div className="ms-stack">
       <div className="ms-page-head">
-        <div>
+        <div className="ms-row" style={{ gap: 10, flexWrap: 'wrap' }}>
           <h1>任务队列 · {jobs.length}</h1>
+          {durable && (
+            <span
+              className="ms-tag good"
+              style={{ background: 'var(--ms-surface-solid)', border: '1px solid var(--ms-border)' }}
+              title="任务保存在服务器数据库，刷新页面或切换设备后仍自动继续执行"
+            >
+              <Database size={12} /> 服务端持久化
+            </span>
+          )}
         </div>
-        {finished.length > 0 && (
-          <button type="button" className="ms-btn ms-btn-sm" onClick={onClearFinished}>
-            <Trash2 size={14} /> 清理已完成记录
-          </button>
-        )}
+        <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          {durable && onChangeConcurrency && (
+            <div
+              className="ms-row"
+              style={{
+                gap: 4,
+                padding: '3px 4px 3px 10px',
+                borderRadius: 999,
+                background: 'var(--ms-surface-solid)',
+                border: '1px solid var(--ms-border)',
+              }}
+            >
+              <span style={{ fontSize: '0.78rem', color: 'var(--ms-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Layers size={13} /> 并发
+              </span>
+              {[1, 2].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`ms-btn ms-btn-sm ${concurrency === n ? 'ms-btn-primary' : 'ms-btn-ghost'}`}
+                  style={{ borderRadius: 999 }}
+                  title={n === 2 && maxConcurrency < 2 ? '需在「GPU 引擎」开启双端口并发（8188+8189）后生效 2 路并发' : ''}
+                  onClick={() => void onChangeConcurrency(n)}
+                >
+                  {n === 1 ? '单路' : '双端口 2×'}
+                </button>
+              ))}
+            </div>
+          )}
+          {finished.length > 0 && (
+            <button type="button" className="ms-btn ms-btn-sm" onClick={onClearFinished}>
+              <Trash2 size={14} /> 清理已完成记录
+            </button>
+          )}
+        </div>
       </div>
 
       {jobs.length === 0 && (

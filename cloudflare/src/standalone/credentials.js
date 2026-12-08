@@ -20,13 +20,25 @@ export async function saveCredentials(env,update){
   return {configured:Object.fromEntries(['huggingface','civitai','github'].map(name=>[name,!!next[name]]))};
 }
 const DEPLOY_KEY='deployment-credentials:v1',DEPLOY_DOMAIN='koma-deployment-credentials:v1';
-const DEPLOY_FIELDS=['KOMA_COLAB_OAUTH','KOMA_COLAB_OAUTH_CLIENT','KOMA_KAGGLE_CREDENTIALS','KOMA_KAGGLE_KERNEL','KOMA_MODEL_DATASET'];
+const DEPLOY_FIELDS=[
+  'KOMA_COLAB_OAUTH',
+  'KOMA_COLAB_OAUTH_CLIENT',
+  'KOMA_COLAB_ACCOUNTS',
+  'KOMA_COLAB_ACCELERATOR',
+  'KOMA_COLAB_HIGH_RAM',
+  'KOMA_COLAB_AUTO_QUEUE',
+  'KOMA_COLAB_MIN_VRAM_GB',
+  'KOMA_DUAL_PORT',
+  'KOMA_KAGGLE_CREDENTIALS',
+  'KOMA_KAGGLE_KERNEL',
+  'KOMA_MODEL_DATASET',
+];
 export async function loadDeploymentCredentials(env){
   const value=await env.KOMA_CONFIG.get(DEPLOY_KEY);if(!value)return {};
   try{const packet=JSON.parse(value);if(packet.version!==1)throw new Error();const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(packet.iv),additionalData:encoder.encode(DEPLOY_DOMAIN)},await encryptionKey(env,DEPLOY_DOMAIN),decode(packet.ciphertext));return JSON.parse(new TextDecoder().decode(bytes));}catch{throw new Error('部署凭据无法解密，请重新配置');}
 }
 export async function saveDeploymentCredentials(env,update){
-  if(!update||typeof update!=='object'||Array.isArray(update)||Object.keys(update).some(x=>!DEPLOY_FIELDS.includes(x))||JSON.stringify(update).length>65536)throw new CredentialError('部署凭据格式无效');
+  if(!update||typeof update!=='object'||Array.isArray(update)||Object.keys(update).some(x=>!DEPLOY_FIELDS.includes(x))||JSON.stringify(update).length>131072)throw new CredentialError('部署凭据格式无效');
   for(const value of Object.values(update))if(value!==null&&typeof value!=='string'&&(typeof value!=='object'||Array.isArray(value)))throw new CredentialError('部署凭据应为字符串或 JSON 对象');
   const next={...await loadDeploymentCredentials(env),...update};for(const name of Object.keys(next))if(next[name]===null||next[name]===''&&name!=='KOMA_MODEL_DATASET')delete next[name];
   const iv=crypto.getRandomValues(new Uint8Array(12)),bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(DEPLOY_DOMAIN)},await encryptionKey(env,DEPLOY_DOMAIN),encoder.encode(JSON.stringify(next)));

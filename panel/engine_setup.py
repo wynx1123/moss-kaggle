@@ -6,17 +6,30 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import tempfile
 import threading
+import time
 import urllib.parse
 
 from scripts import setup_server
 
 PROVIDERS = ('kaggle', 'colab')
-ACCELERATORS = ('', 'T4', 'L4', 'A100', 'V100')
+ACCELERATORS = ('', 'T4', 'L4', 'A100', 'H100', 'G4', 'V100')
+ACCELERATOR_VRAM_GB: dict[str, float] = {
+    'T4': 15.0,
+    'V100': 16.0,
+    'L4': 22.5,
+    'G4': 24.0,
+    'A100': 40.0,
+    'H100': 80.0,
+}
+HIGH_MEM_ONLY_ACCELERATORS = frozenset({'L4'})
+MAX_COLAB_ACCOUNTS = 12
 DEFAULT_MODEL_DATASET = 'parklijie/moss-image-6lora-8step-dmd-models'
 SLUG_RE = re.compile(r'^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$')
+ACCOUNT_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
 
 class EngineSetupError(ValueError):
@@ -90,6 +103,36 @@ def validate_colab_credentials(raw: object) -> dict[str, str]:
             raise EngineSetupError(400, f'Colab 凭据缺少必填字段：{field}')
         out[field] = val
     return out
+
+
+def validate_account_label(raw: object, fallback: str = '') -> str:
+    if raw is None:
+        return fallback
+    cleaned = _validate_text(raw, 'Colab 账号备注', max_len=60)
+    return cleaned or fallback
+
+
+def validate_min_vram_gb(raw: object) -> int:
+    if raw is None or raw == '':
+        return 0
+    if isinstance(raw, bool):
+        raise EngineSetupError(400, '显存下限必须为 0–160 的整数（GB）')
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        raise EngineSetupError(400, '显存下限必须为 0–160 的整数（GB）') from None
+    if val < 0 or val > 160:
+        raise EngineSetupError(400, '显存下限必须为 0–160 的整数（GB）')
+    return val
+
+
+def _parse_bool_env(name: str, default: bool = False) -> bool:
+    raw = (os.environ.get(name) or '').strip().lower()
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    if raw in ('0', 'false', 'no', 'off'):
+        return False
+    return default
 
 
 def validate_public_url(raw: object) -> str:
@@ -244,19 +287,245 @@ class EngineSetupStore:
                 return True
         return False
 
-    def save_colab_credentials(self, values: dict[str, str]) -> Path:
+    @property
+    def colab_vault_path(self) -> Path:
+        return self.creds_dir / 'colab-accounts.json'
+
+    def _public_account_item(self, acc: dict, active_id: str) -> dict:
+        return {
+            'id': acc['id'],
+            'label': acc.get('label') or acc.get('email') or '默认账号',
+            'email': acc.get('email') or '',
+            'created_at': acc.get('created_at', 0),
+            'updated_at': acc.get('updated_at', 0),
+            'active': acc['id'] == active_id,
+        }
+
+    def _load_colab_vault_unlocked(self) -> dict:
+        raw = _read_json_safe(self.colab_vault_path)
+        accounts = raw.get('accounts') if isinstance(raw.get('accounts'), list) else []
+        cleaned: list[dict] = []
+        seen: set[str] = set()
+        for entry in accounts:
+            if not isinstance(entry, dict):
+                continue
+            aid = str(entry.get('id') or '').strip()
+            if not aid or aid in seen or not ACCOUNT_ID_RE.fullmatch(aid):
+                continue
+            try:
+                creds = validate_colab_credentials(entry.get('credentials'))
+            except EngineSetupError:
+                continue
+            seen.add(aid)
+            cleaned.append({
+                'id': aid,
+                'label': str(entry.get('label') or '').strip()[:60] or str(entry.get('email') or '').strip()[:60] or 'Colab 账号',
+                'email': str(entry.get('email') or '').strip()[:160],
+                'credentials': creds,
+                'created_at': int(entry.get('created_at') or 0),
+                'updated_at': int(entry.get('updated_at') or 0),
+            })
+
+        # Seamless migration: adopt existing single-file google-authorized-user.json if vault is empty.
+        legacy_file = self.creds_dir / 'google-authorized-user.json'
+        if not cleaned and legacy_file.is_file():
+            try:
+                creds = validate_colab_credentials(legacy_file.read_text(encoding='utf-8-sig'))
+                now_ms = int(time.time() * 1000)
+                cleaned.append({
+                    'id': 'default',
+                    'label': '默认账号',
+                    'email': '',
+                    'credentials': creds,
+                    'created_at': now_ms,
+                    'updated_at': now_ms,
+                })
+            except (OSError, EngineSetupError):
+                pass
+
+        active_id = str(raw.get('active_id') or '').strip()
+        if cleaned and not any(a['id'] == active_id for a in cleaned):
+            active_id = cleaned[0]['id']
+        elif not cleaned:
+            active_id = ''
+        return {'active_id': active_id, 'accounts': cleaned}
+
+    def _save_colab_vault_unlocked(self, vault: dict) -> None:
+        _write_private_json(self.colab_vault_path, vault)
+        active_id = vault.get('active_id') or ''
+        active = next((a for a in vault.get('accounts', []) if a['id'] == active_id), None)
         target = self.creds_dir / 'google-authorized-user.json'
+        if active is not None:
+            _write_private_json(target, active['credentials'])
+        elif target.is_file():
+            target.unlink()
+
+    def list_colab_accounts(self) -> dict:
         with self._lock:
-            _write_private_json(target, values)
-        return target
+            vault = self._load_colab_vault_unlocked()
+            active_id = vault['active_id']
+            return {
+                'active_id': active_id,
+                'accounts': [self._public_account_item(a, active_id) for a in vault['accounts']],
+            }
+
+    def upsert_colab_account(
+        self,
+        values: dict[str, str],
+        *,
+        label: str = '',
+        email: str = '',
+        account_id: str | None = None,
+        activate: bool = True,
+    ) -> dict:
+        creds = validate_colab_credentials(values)
+        clean_email = _validate_text(email or '', 'Colab 邮箱', max_len=160)
+        clean_label = validate_account_label(label, fallback='')
+        now_ms = int(time.time() * 1000)
+
+        with self._lock:
+            vault = self._load_colab_vault_unlocked()
+            accounts: list[dict] = vault['accounts']
+            target = None
+            if account_id:
+                aid = _validate_text(account_id, 'Colab 账号 ID', max_len=64)
+                if not ACCOUNT_ID_RE.fullmatch(aid):
+                    raise EngineSetupError(400, 'Colab 账号 ID 格式无效')
+                target = next((a for a in accounts if a['id'] == aid), None)
+            if target is None and clean_email:
+                target = next((a for a in accounts if (a.get('email') or '').lower() == clean_email.lower()), None)
+            if target is None:
+                target = next(
+                    (a for a in accounts if a['credentials'].get('refresh_token') == creds['refresh_token']),
+                    None,
+                )
+
+            if target is not None:
+                target['credentials'] = creds
+                if clean_email:
+                    target['email'] = clean_email
+                if clean_label:
+                    target['label'] = clean_label
+                elif not target.get('label') or target['label'] == '默认账号':
+                    target['label'] = clean_email or target.get('label') or '默认账号'
+                target['updated_at'] = now_ms
+            else:
+                if len(accounts) >= MAX_COLAB_ACCOUNTS:
+                    raise EngineSetupError(400, f'最多支持保存 {MAX_COLAB_ACCOUNTS} 个 Colab 账号，请先删除不需要的账号')
+                new_id = f'acc_{secrets.token_hex(5)}'
+                default_name = clean_label or clean_email or f'Colab 账号 {len(accounts) + 1}'
+                target = {
+                    'id': new_id,
+                    'label': default_name,
+                    'email': clean_email,
+                    'credentials': creds,
+                    'created_at': now_ms,
+                    'updated_at': now_ms,
+                }
+                accounts.append(target)
+
+            if activate or not vault['active_id']:
+                vault['active_id'] = target['id']
+            self._save_colab_vault_unlocked(vault)
+            active_id = vault['active_id']
+            return {
+                'account': self._public_account_item(target, active_id),
+                'active_id': active_id,
+                'accounts': [self._public_account_item(a, active_id) for a in accounts],
+            }
+
+    def activate_colab_account(self, account_id: str) -> dict:
+        aid = _validate_text(account_id, 'Colab 账号 ID', max_len=64)
+        with self._lock:
+            vault = self._load_colab_vault_unlocked()
+            target = next((a for a in vault['accounts'] if a['id'] == aid), None)
+            if target is None:
+                raise EngineSetupError(404, '未找到指定的 Colab 账号')
+            vault['active_id'] = target['id']
+            self._save_colab_vault_unlocked(vault)
+            return {
+                'account': self._public_account_item(target, aid),
+                'active_id': aid,
+                'accounts': [self._public_account_item(a, aid) for a in vault['accounts']],
+            }
+
+    def rename_colab_account(self, account_id: str, label: str) -> dict:
+        aid = _validate_text(account_id, 'Colab 账号 ID', max_len=64)
+        clean_label = validate_account_label(label)
+        if not clean_label:
+            raise EngineSetupError(400, '账号备注不能为空')
+        with self._lock:
+            vault = self._load_colab_vault_unlocked()
+            target = next((a for a in vault['accounts'] if a['id'] == aid), None)
+            if target is None:
+                raise EngineSetupError(404, '未找到指定的 Colab 账号')
+            target['label'] = clean_label
+            target['updated_at'] = int(time.time() * 1000)
+            self._save_colab_vault_unlocked(vault)
+            active_id = vault['active_id']
+            return {
+                'account': self._public_account_item(target, active_id),
+                'active_id': active_id,
+                'accounts': [self._public_account_item(a, active_id) for a in vault['accounts']],
+            }
+
+    def delete_colab_account(self, account_id: str) -> dict:
+        aid = _validate_text(account_id, 'Colab 账号 ID', max_len=64)
+        with self._lock:
+            vault = self._load_colab_vault_unlocked()
+            accounts = vault['accounts']
+            idx = next((i for i, a in enumerate(accounts) if a['id'] == aid), None)
+            if idx is None:
+                raise EngineSetupError(404, '未找到指定的 Colab 账号')
+            accounts.pop(idx)
+            if vault['active_id'] == aid:
+                vault['active_id'] = accounts[0]['id'] if accounts else ''
+            self._save_colab_vault_unlocked(vault)
+            active_id = vault['active_id']
+            return {
+                'deleted_id': aid,
+                'active_id': active_id,
+                'accounts': [self._public_account_item(a, active_id) for a in accounts],
+            }
+
+    def get_colab_account_credentials(self, account_id: str | None = None) -> dict[str, str] | None:
+        with self._lock:
+            vault = self._load_colab_vault_unlocked()
+            if account_id:
+                aid = _validate_text(account_id, 'Colab 账号 ID', max_len=64)
+                found = next((a for a in vault['accounts'] if a['id'] == aid), None)
+                if found is None:
+                    raise EngineSetupError(404, '未找到指定的 Colab 账号')
+                return dict(found['credentials'])
+            active_id = vault['active_id']
+            active = next((a for a in vault['accounts'] if a['id'] == active_id), None)
+            if active is not None:
+                return dict(active['credentials'])
+        google_path = self.google_json_path()
+        if google_path is None:
+            return None
+        return validate_colab_credentials(google_path.read_text(encoding='utf-8-sig'))
+
+    def save_colab_credentials(self, values: dict[str, str], *, label: str = '', email: str = '') -> Path:
+        self.upsert_colab_account(values, label=label, email=email, activate=True)
+        return self.creds_dir / 'google-authorized-user.json'
 
     def clear_colab_credentials(self) -> bool:
         target = self.creds_dir / 'google-authorized-user.json'
+        removed = False
         with self._lock:
-            if target.is_file():
+            if self.colab_vault_path.is_file():
+                vault = self._load_colab_vault_unlocked()
+                active_id = vault['active_id']
+                if active_id:
+                    vault['accounts'] = [a for a in vault['accounts'] if a['id'] != active_id]
+                    vault['active_id'] = vault['accounts'][0]['id'] if vault['accounts'] else ''
+                    self._save_colab_vault_unlocked(vault)
+                    removed = True
+            if not removed and target.is_file():
                 target.unlink()
-                return True
-        return False
+                removed = True
+        return removed
 
     def find_colab_cli(self) -> str:
         explicit = (os.environ.get('KOMA_COLAB_CLI') or '').strip()
@@ -306,6 +575,14 @@ class EngineSetupStore:
         except ImportError:
             from colab_oauth import probe_oauth_client_availability
         oauth_avail, oauth_source = probe_oauth_client_availability()
+        vault_info = self.list_colab_accounts()
+        high_ram = bool(saved['colab_high_ram']) if 'colab_high_ram' in saved else _parse_bool_env('KOMA_COLAB_HIGH_RAM', False)
+        auto_queue = bool(saved['colab_auto_queue']) if 'colab_auto_queue' in saved else _parse_bool_env('KOMA_COLAB_AUTO_QUEUE', False)
+        dual_port = bool(saved['colab_dual_port']) if 'colab_dual_port' in saved else _parse_bool_env('KOMA_DUAL_PORT', False)
+        try:
+            min_vram_gb = int(saved.get('colab_min_vram_gb', os.environ.get('KOMA_COLAB_MIN_VRAM_GB', 0)) or 0)
+        except (TypeError, ValueError):
+            min_vram_gb = 0
         return {
             'editable': bool(editable),
             'runtime_provider': cfg.get('runtime_provider', 'kaggle'),
@@ -323,8 +600,14 @@ class EngineSetupStore:
                 'configured': google_path is not None,
                 'cli_available': bool(colab_cli),
                 'accelerator': saved.get('colab_accelerator') or os.environ.get('KOMA_COLAB_ACCELERATOR') or 'T4',
+                'high_ram': high_ram,
+                'auto_queue': auto_queue,
+                'min_vram_gb': max(0, min(160, min_vram_gb)),
+                'dual_port': dual_port,
                 'managed_ready': bool(colab_control is not None),
                 'oauth_client_available': bool(oauth_avail),
                 'oauth_client_source': oauth_source,
+                'active_account_id': vault_info['active_id'],
+                'accounts': vault_info['accounts'],
             },
         }

@@ -76,10 +76,13 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setattr(panel, "WORKFLOW_LIBRARY", WorkflowLibrary(tmp_path / "library.json", lambda *a: {"names": []}))
     from panel.gallery_library import GalleryLibrary
     from panel.image_cache import ImageCache
+    from panel.queue_store import QueueStore
     monkeypatch.setattr(panel, "GALLERY_LIBRARY", GalleryLibrary(tmp_path / "gallery.sqlite3"))
     monkeypatch.setattr(panel, "IMAGE_CACHE", ImageCache(tmp_path / "images"))
+    monkeypatch.setattr(panel, "QUEUE_STORE", QueueStore(tmp_path / "queue.sqlite3"))
     monkeypatch.setitem(panel.CFG, "kernel", KERNEL)
     monkeypatch.setitem(panel.CFG, "force_url", "")
+    monkeypatch.setitem(panel.CFG, "runtime_provider", "kaggle")
     # The poller's background recent-results import starts real threads; tests
     # that exercise it reset this marker themselves.
     monkeypatch.setattr(panel, "RECENT_SYNC", {"at": 0.0, "running": True})

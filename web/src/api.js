@@ -287,12 +287,14 @@ export const StudioApi = {
     apiRequest('api/colab-oauth/start', { method: 'POST', json: payload, timeoutMs: 15000 }),
   exchangeColabOAuth: (payload) =>
     apiRequest('api/colab-oauth/exchange', { method: 'POST', json: payload, timeoutMs: 25000 }),
-  exportColabCredentials: async (password) => {
+  exportColabCredentials: async (password, accountId = '') => {
+    const body = { password };
+    if (accountId) body.account_id = accountId;
     const response = await fetch('api/colab-oauth/export', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(15000),
     });
     if (response.status === 401) {
@@ -307,6 +309,34 @@ export const StudioApi = {
     }
     return text;
   },
+
+  listColabAccounts: () => apiRequest('api/colab-accounts', { timeoutMs: 12000 }),
+  addColabAccount: (payload) =>
+    apiRequest('api/colab-accounts', { method: 'POST', json: payload, timeoutMs: 20000 }),
+  activateColabAccount: (accountId) =>
+    apiRequest(`api/colab-accounts/${encodeURIComponent(accountId)}/activate`, { method: 'POST', json: {}, timeoutMs: 20000 }),
+  renameColabAccount: (accountId, label) =>
+    apiRequest(`api/colab-accounts/${encodeURIComponent(accountId)}`, { method: 'PATCH', json: { label }, timeoutMs: 15000 }),
+  deleteColabAccount: (accountId) =>
+    apiRequest(`api/colab-accounts/${encodeURIComponent(accountId)}`, { method: 'DELETE', timeoutMs: 15000 }),
+
+  listQueue: (limit = 100) => apiRequest(`api/queue?limit=${encodeURIComponent(String(limit))}`, { timeoutMs: 12000 }),
+  enqueueQueue: (items) =>
+    apiRequest('api/queue', {
+      method: 'POST',
+      json: { items: Array.isArray(items) ? items : [items] },
+      timeoutMs: 20000,
+    }),
+  cancelQueueJob: (jobId) =>
+    apiRequest(`api/queue/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', json: {}, timeoutMs: 15000 }),
+  retryQueueJob: (jobId) =>
+    apiRequest(`api/queue/${encodeURIComponent(jobId)}/retry`, { method: 'POST', json: {}, timeoutMs: 15000 }),
+  deleteQueueJob: (jobId) =>
+    apiRequest(`api/queue/${encodeURIComponent(jobId)}`, { method: 'DELETE', timeoutMs: 15000 }),
+  clearQueueFinished: () =>
+    apiRequest('api/queue/clear', { method: 'POST', json: {}, timeoutMs: 15000 }),
+  saveQueueSettings: (concurrency) =>
+    apiRequest('api/queue/settings', { method: 'PUT', json: { concurrency }, timeoutMs: 12000 }),
 
   getPromptCatalog: () => apiRequest('api/prompt-library', { timeoutMs: 20000 }),
 

@@ -1,4 +1,4 @@
-import { ColabClient, KaggleClient, RuntimeApiError, jsonFetch, kaggleCredentials, safeRuntimeError } from './runtime-providers.js';
+import { ACCELERATOR_VRAM_GB, ColabClient, KaggleClient, RuntimeApiError, jsonFetch, kaggleCredentials, safeRuntimeError } from './runtime-providers.js';
 import { WorkflowError } from './workflows.js';
 
 const utf8 = new TextEncoder();
@@ -31,10 +31,14 @@ export function validatePolicy(values) {
 
 export function publicRuntime(state) {
   const { provider, phase, detail, endpoint, desired, policy, boot_at, since, confirmed_at, activity, quota,
-    request_id, instance, last_error, runtime_url } = state;
+    request_id, instance, last_error, runtime_url, queue_attempt, next_retry_at, gpu_accelerator, gpu_vram_gb, max_concurrency } = state;
   return { runtime_provider: provider, runtime_managed: true, provider, phase, detail, endpoint,
     desired, policy, power_policy: { ...policy, desired }, boot_at, since, confirmed_at, activity, quota, request_id, instance, last_error,
     runtime_url, stop_requested: desired === 'off' && phase !== 'off',
+    queue_attempt: Number(queue_attempt || 0), next_retry_at: Number(next_retry_at || 0),
+    gpu_accelerator: gpu_accelerator || null, gpu_vram_gb: gpu_vram_gb ?? null,
+    max_concurrency: Number(max_concurrency || 1),
+    comfy_proxy_available: phase === 'ready' && Boolean(state.url),
     elapsed: boot_at ? Math.max(0, Date.now() / 1000 - boot_at) : 0,
     kaggle: state.kaggle_status || (provider === 'colab' ? 'COLAB' : 'UNKNOWN'),
     url: state.url || '', confirmed: phase === 'off' && Boolean(confirmed_at),
@@ -141,7 +145,8 @@ export class RuntimeController {
     if (state.endpoint || state.pending_allocation || state.submit_uncertain) throw new RuntimeApiError('previous ownership unresolved', 409);
     const configured = { ...this.env, ...await this.configLoader() };
     const keys = ['KOMA_COLAB_OAUTH', 'KOMA_KAGGLE_CREDENTIALS', 'KOMA_KAGGLE_USERNAME', 'KOMA_KAGGLE_KEY', 'KOMA_KAGGLE_API_TOKEN',
-      'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET', 'KOMA_COLAB_ACCELERATOR', 'KOMA_RUNTIME_SOURCE_URL', 'KOMA_RUNTIME_SOURCE_SHA256'];
+      'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET', 'KOMA_COLAB_ACCELERATOR', 'KOMA_COLAB_HIGH_RAM', 'KOMA_COLAB_AUTO_QUEUE',
+      'KOMA_COLAB_MIN_VRAM_GB', 'KOMA_DUAL_PORT', 'KOMA_RUNTIME_SOURCE_URL', 'KOMA_RUNTIME_SOURCE_SHA256'];
     const config = Object.fromEntries(keys.filter(key => configured[key] !== undefined).map(key => [key, configured[key]]));
     // Validate source and essential credentials before applying any GPU request.
     config.KOMA_RUNTIME_SOURCE_URL ||= new URL('/api/runtime-source', origin).href;
@@ -170,6 +175,7 @@ export class RuntimeController {
       deploy_dispatched: false, deployment_uncertain: false, allocation_started: false, allocation_inflight_until: 0,
       submit_uncertain: false, kaggle_version: null, kaggle_session_id: null, kaggle_owned_latest: false,
       kernel_id: '', assignment: null, activity: null, provider_checked_at: 0,
+      queue_attempt: 0, next_retry_at: 0, gpu_accelerator: null, gpu_vram_gb: null, max_concurrency: config.KOMA_DUAL_PORT === '1' ? 2 : 1,
       setup_mode: workflowMode ? 'workflow' : 'dataset', boot_workflow: active ? { name: active.name, workflow_hash: active.workflow_hash } : null };
     const applied = await this.ctx.storage.transaction(async storage => {
       const current = await storage.get('runtime');
@@ -236,8 +242,11 @@ export class RuntimeController {
     if (!(body.detail in details) || !['deploying', 'ready', 'error'].includes(body.phase)) throw new RuntimeApiError('runtime report schema', 400);
     if (body.phase === 'ready') {
       if (body.instance !== state.instance || !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(body.url || '')) throw new RuntimeApiError('runtime gateway URL', 400);
-      await this.checkIdentity({ ...state, url: body.url });
+      const health = await this.checkIdentity({ ...state, url: body.url });
       await this.update({ phase: 'ready', detail: '独立 Cloudflare 网关就绪', url: body.url, ready_at: this.now() / 1000,
+        ...(health?.gpu_name ? { gpu_accelerator: health.gpu_name } : {}),
+        ...(typeof health?.vram_total_gb === 'number' ? { gpu_vram_gb: health.vram_total_gb } : {}),
+        ...(typeof health?.max_concurrency === 'number' ? { max_concurrency: health.max_concurrency } : {}),
         runtime_url: state.provider === 'kaggle' ? 'https://www.kaggle.com/code/' + this.clients(state).kaggle.ref() : 'https://colab.research.google.com/' });
     } else if (body.phase === 'error') await this.update({ phase: 'stopping', desired: 'off', detail: body.error_type === 'ModelDatasetAccessError' ? '模型数据集不可访问，请授权或在配置页更换；正在释放 GPU' : details[body.detail], last_error: { type: /^[A-Za-z0-9_]+$/.test(body.error_type || '') ? body.error_type : 'RuntimeError' } });
     else await this.update({ phase: 'deploying', detail: details[body.detail], model_progress: body.verified_models ? { verified: body.verified_models, total: body.model_count } : null });
@@ -310,15 +319,28 @@ export class RuntimeController {
     let stage = 'colab-client';
     try {
     const { colab } = this.clients(state);
+    const config = { ...this.env, ...state.start_config };
+    const autoQueue = ['1', 'true', 'yes'].includes(String(config.KOMA_COLAB_AUTO_QUEUE || '').trim().toLowerCase());
+    const minVramGb = Math.max(0, Number(config.KOMA_COLAB_MIN_VRAM_GB || 0) || 0);
     if (!state.endpoint) {
-      if (!state.pending_allocation) { await this.update({ pending_allocation: crypto.randomUUID() }); return; }
+      if (autoQueue && Number(state.next_retry_at || 0) > this.now() / 1000) return;
+      if (!state.pending_allocation) { await this.update({ pending_allocation: crypto.randomUUID(), next_retry_at: 0 }); return; }
       const result = await colab.reconcile(state.pending_allocation);
-      if (result.endpoint) { await this.update({ endpoint: result.endpoint, assignment: result, pending_allocation: '', allocation_inflight_until: 0, phase: 'deploying' }); return; }
+      if (result.endpoint) {
+        const checked = await this.guardAssignedColabVram(colab, state, result, { minVramGb, autoQueue });
+        if (!checked) return;
+        await this.update({ endpoint: result.endpoint, assignment: result, pending_allocation: '', allocation_inflight_until: 0,
+          gpu_accelerator: checked.accelerator, gpu_vram_gb: checked.vramGb, queue_attempt: 0, next_retry_at: 0, phase: 'deploying' });
+        return;
+      }
       if (state.allocation_started) return; // Uncertain allocation only reconciles; never blindly repeats POST.
       if (!result.token) throw new RuntimeApiError('colab allocation handshake', 502);
       await this.update({ allocation_started: true, allocation_inflight_until: this.now() + 15 * 60 * 1000 });
       const assignment = await colab.allocate(state.pending_allocation, result.token);
-      await this.update({ endpoint: assignment.endpoint, assignment, pending_allocation: '', allocation_inflight_until: 0, phase: 'deploying' });
+      const checked = await this.guardAssignedColabVram(colab, state, assignment, { minVramGb, autoQueue });
+      if (!checked) return;
+      await this.update({ endpoint: assignment.endpoint, assignment, pending_allocation: '', allocation_inflight_until: 0,
+        gpu_accelerator: checked.accelerator, gpu_vram_gb: checked.vramGb, queue_attempt: 0, next_retry_at: 0, phase: 'deploying' });
       return;
     }
     if (state.deploy_dispatched || state.bootstrap_claimed) return;
@@ -337,6 +359,31 @@ export class RuntimeController {
     await colab.execute(assignment, kernel.id, code, marker);
     await this.update({ deployment_uncertain: false });
     } catch (error) { error.koma_stage ||= stage; throw error; }
+  }
+  async guardAssignedColabVram(colab, state, assignment, { minVramGb, autoQueue }) {
+    const acc = String(assignment?.accelerator || state.start_config?.KOMA_COLAB_ACCELERATOR || 'T4').trim().toUpperCase();
+    const vramGb = ACCELERATOR_VRAM_GB[acc] ?? null;
+    if (minVramGb > 0 && vramGb !== null && vramGb < minVramGb) {
+      try { await colab.release(assignment.endpoint); } catch {}
+      const reason = `Colab 降级分配了 ${acc}（约 ${vramGb} GB < 显存下限 ${minVramGb} GB）`;
+      if (autoQueue) {
+        const attempt = Number(state.queue_attempt || 0) + 1;
+        const delaySec = Math.min(60, 20 + 10 * (attempt - 1));
+        await this.update({
+          endpoint: '', assignment: null, pending_allocation: '', allocation_started: false, allocation_inflight_until: 0,
+          phase: 'booting', queue_attempt: attempt, next_retry_at: this.now() / 1000 + delaySec,
+          detail: `${reason}，已自动释放并继续排队抢卡（第 ${attempt} 次，约 ${delaySec}s 后重试）`,
+        });
+      } else {
+        await this.update({
+          endpoint: '', assignment: null, pending_allocation: '', allocation_started: false, allocation_inflight_until: 0,
+          desired: 'off', phase: 'stopping', detail: `${reason}，已自动释放 GPU`,
+          last_error: { type: 'VramGuardError', status: 409 },
+        });
+      }
+      return null;
+    }
+    return { accelerator: acc, vramGb };
   }
   async bootKaggle(state) {
     const { kaggle } = this.clients(state);
@@ -412,16 +459,31 @@ export class RuntimeController {
         stage: error.koma_stage || 'runtime-advance', type: error.name || 'Error', status: error.status || 0,
         message: safeRuntimeError(error, state.start_config) }));
       const permanent = error instanceof RuntimeApiError && [400, 401, 403, 412, 429].includes(error.status);
-      // Publish only controlled service/status/class fields, never response text.
-      await this.update({ last_error: { type: error.name || 'Error', status: error.status || 0 },
-        ...(permanent && state.desired === 'on' && state.phase !== 'ready' ? { desired: 'off', phase: 'stopping', detail: 'GPU 申请或部署失败，正在核实释放' } :
-          { detail: state.desired === 'off' ? 'GPU 释放尚未确认，正在继续核实' : '平台连接暂不可达，保留原请求并重试查询' }) });
+      const autoQueue = state.provider === 'colab' && ['1', 'true', 'yes'].includes(String(state.start_config?.KOMA_COLAB_AUTO_QUEUE || this.env.KOMA_COLAB_AUTO_QUEUE || '').trim().toLowerCase());
+      const queueRetryable = autoQueue && state.desired === 'on' && state.phase !== 'ready' && !state.endpoint &&
+        error instanceof RuntimeApiError && [402, 403, 412, 429, 502, 503, 504].includes(error.status);
+      if (queueRetryable) {
+        const attempt = Number(state.queue_attempt || 0) + 1;
+        const delaySec = Math.min(60, 20 + 10 * (attempt - 1));
+        await this.update({
+          pending_allocation: '', allocation_started: false, allocation_inflight_until: 0,
+          phase: 'booting', queue_attempt: attempt, next_retry_at: this.now() / 1000 + delaySec,
+          last_error: { type: error.name || 'Error', status: error.status || 0 },
+          detail: `Colab 暂无可用 GPU，自动排队抢卡中（第 ${attempt} 次，约 ${delaySec}s 后重试）`,
+        });
+      } else {
+        // Publish only controlled service/status/class fields, never response text.
+        await this.update({ last_error: { type: error.name || 'Error', status: error.status || 0 },
+          ...(permanent && state.desired === 'on' && state.phase !== 'ready' ? { desired: 'off', phase: 'stopping', detail: 'GPU 申请或部署失败，正在核实释放' } :
+            { detail: state.desired === 'off' ? 'GPU 释放尚未确认，正在继续核实' : '平台连接暂不可达，保留原请求并重试查询' }) });
+      }
     } finally {
       this.active = false;
       const state = await this.read();
       if (state.phase !== 'off') {
         const hasJobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].some(job => !['complete', 'error'].includes(job.phase));
-        await this.schedule(state.phase === 'ready' ? hasJobs ? 2000 : 15000 : 5000);
+        const retryDelayMs = state.next_retry_at ? Math.max(1000, Math.round(state.next_retry_at * 1000 - this.now())) : 0;
+        await this.schedule(retryDelayMs > 0 ? retryDelayMs : (state.phase === 'ready' ? hasJobs ? 2000 : 15000 : 5000));
       }
     }
   }

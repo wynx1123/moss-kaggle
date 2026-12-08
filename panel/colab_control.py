@@ -5,12 +5,22 @@ from pathlib import Path
 import subprocess
 import time
 import uuid
-from colab.process_utils import lock_is_held, relay_private_log
+from colab.process_utils import lock_is_held, relay_private_log, terminate_tree
 
 
 class ColabControl:
     def __init__(self, path, python, root, power):
         self.path, self.python, self.root, self.power = Path(path), python, Path(root), power
+        self.worker = None
+        self.retry_after = 0.0
+
+    def stop_worker(self):
+        """Terminate our managed supervisor subprocess before reloading credentials or settings."""
+        if self.worker is not None and self.worker.poll() is None:
+            try:
+                terminate_tree(self.worker)
+            except Exception:
+                pass
         self.worker = None
         self.retry_after = 0.0
 
