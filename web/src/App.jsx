@@ -222,16 +222,7 @@ export default function App() {
       } else {
         void refreshProjects();
       }
-      for (const item of targets) {
-      const id = galleryRecordIdentity({ ...item, provider: item.provider || currentProvider });
-      if (id) deletedGalleryIdsRef.current.add(id);
-      const name = extractRecentFilename(item);
-      if (name) deletedGalleryIdsRef.current.add(name);
-    }
-    setSessionHistory((prev) =>
-      prev.filter((h) => !targets.some((t) => extractRecentFilename(t) && extractRecentFilename(t) === extractRecentFilename(h))),
-    );
-    setLightboxItem((prev) => {
+      setLightboxItem((prev) => {
         if (!prev?.name) return prev;
         const found = list.find(
           (g) => g.name === prev.name && (g.provider || currentProvider) === (prev.provider || currentProvider),

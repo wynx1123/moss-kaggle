@@ -46,6 +46,7 @@ COPY batch/ ./batch/
 COPY colab/ ./colab/
 COPY panel/ ./panel/
 COPY scripts/ ./scripts/
+COPY workflows/ ./workflows/
 COPY docker/ ./docker/
 COPY --from=web-builder /build/panel/studio-app.js /build/panel/studio-app.css /app/panel/
 

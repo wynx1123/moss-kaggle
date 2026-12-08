@@ -41,6 +41,7 @@ def test_docker_files_enforce_non_root_tini_and_secret_exclusions():
 
     assert "FROM node:22-alpine AS web-builder" in dockerfile
     assert "FROM python:3.12-slim AS runtime" in dockerfile
+    assert "COPY workflows/ ./workflows/" in dockerfile
     assert "USER koma" in dockerfile
     assert 'ENTRYPOINT ["/usr/bin/tini", "--", "/opt/venv/bin/python", "/app/docker/entrypoint.py"]' in dockerfile
     assert "/app/docker/healthcheck.py" in dockerfile

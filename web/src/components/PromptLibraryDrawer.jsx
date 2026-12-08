@@ -22,6 +22,15 @@ export default function PromptLibraryDrawer({ open, onClose, onInsertPositive, o
   });
 
   useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
     if (!open || catalog) return;
     setLoading(true);
     StudioApi.getPromptCatalog()
@@ -93,7 +102,7 @@ export default function PromptLibraryDrawer({ open, onClose, onInsertPositive, o
                 <Undo2 size={14} /> 撤销上次插入
               </button>
             )}
-            <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={onClose}><X size={16} /></button>
+            <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" aria-label="关闭" onClick={onClose}><X size={16} /></button>
           </div>
         </div>
 

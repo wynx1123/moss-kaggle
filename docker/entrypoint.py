@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -324,10 +325,17 @@ def build_launch_plan(
     return 'panel', cmd, panel_env
 
 
+def _exec(cmd: list[str], env: dict[str, str]) -> int:
+    if os.name == 'nt':
+        return subprocess.call(cmd, env=env)
+    os.execvpe(cmd[0], cmd, env)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args:
-        os.execvpe(args[0], args, os.environ)
+        return _exec(args, dict(os.environ))
     data_dir = Path(os.environ.get('KOMA_DATA_DIR', '/data'))
     creds_dir = Path(os.environ.get('KOMA_CREDENTIALS_DIR', '/credentials'))
     try:
@@ -336,8 +344,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f'[koma-docker] 启动前配置检查失败：{exc}', file=sys.stderr, flush=True)
         return 2
     print(f'[koma-docker] 启动模式：{mode} · 数据目录：{data_dir}', flush=True)
-    os.execvpe(cmd[0], cmd, env)
-    return 0
+    return _exec(cmd, env)
 
 
 if __name__ == '__main__':
