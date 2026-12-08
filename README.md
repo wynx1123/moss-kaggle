@@ -108,6 +108,7 @@ npm --prefix cloudflare run check
 
 自动测试使用本地 HTTP 服务、workerd / Miniflare 持久存储及模拟 GPU 边界，不需要申请 GPU。真实生图与平台开关机单独验证。
 
+- [工程交接书、验收标准与后续演进蓝图（v2.3 → v3.0）](docs/HANDOVER_AND_ROADMAP.md)
 - [Docker 部署指南](docs/DOCKER.md)
 - [服务器部署](docs/DEPLOYMENT.md)
 - [独立 Cloudflare 部署](cloudflare/README.md)
