@@ -548,9 +548,33 @@ async def auth_middleware(request: Request, call_next):
 
 # ---------------------------------------------------------------- kaggle side
 
+def _kaggle_api_token_from_cfg() -> str:
+    """Detect modern Kaggle Bearer tokens (KGAT_...) stored in kaggle.json or env."""
+    env_tok = (os.environ.get("KAGGLE_API_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        cfg_file = pathlib.Path(CFG["kaggle_cfg"]) / "kaggle.json"
+        if cfg_file.is_file():
+            data = json.loads(cfg_file.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict):
+                tok = str(data.get("token") or data.get("api_token") or "").strip()
+                if tok:
+                    return tok
+                key = str(data.get("key") or "").strip()
+                if key.startswith("KGAT_"):
+                    return key
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def _env() -> dict:
     e = dict(os.environ)
     e["KAGGLE_CONFIG_DIR"] = CFG["kaggle_cfg"]
+    token = _kaggle_api_token_from_cfg()
+    if token:
+        e["KAGGLE_API_TOKEN"] = token
     e["PYTHONUTF8"] = "1"
     e["PATH"] = e.get("PATH", "") + os.pathsep + "/usr/local/bin"
     return e

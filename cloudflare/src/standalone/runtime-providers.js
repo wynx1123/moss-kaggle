@@ -36,8 +36,10 @@ export function kaggleCredentials(env) {
   let value;
   try { value = JSON.parse(env.KOMA_KAGGLE_CREDENTIALS || '{}'); }
   catch { throw new RuntimeApiError('kaggle credentials', 401); }
-  return { username: value.username || env.KOMA_KAGGLE_USERNAME, key: value.key || env.KOMA_KAGGLE_KEY,
-    token: value.token || value.api_token || env.KOMA_KAGGLE_API_TOKEN };
+  const key = value.key || env.KOMA_KAGGLE_KEY;
+  const rawToken = value.token || value.api_token || env.KOMA_KAGGLE_API_TOKEN;
+  const token = rawToken || (typeof key === 'string' && key.trim().startsWith('KGAT_') ? key.trim() : undefined);
+  return { username: value.username || env.KOMA_KAGGLE_USERNAME, key, token };
 }
 
 export class KaggleClient {

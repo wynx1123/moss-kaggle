@@ -97,7 +97,7 @@ def validate_public_url(raw: object) -> str:
     if not cleaned:
         return ''
     try:
-        return setup_server.public_url(cleaned, required=False)
+        return setup_server.public_url(cleaned, required=True)
     except setup_server.SetupError as exc:
         raise EngineSetupError(400, str(exc)) from None
 

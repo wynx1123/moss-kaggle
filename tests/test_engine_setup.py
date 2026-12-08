@@ -169,3 +169,28 @@ def test_kaggle_missing_credentials_produces_actionable_chinese_errors(services,
     ok, msg = panel.push_kernel()
     assert ok is False
     assert '尚未配置 Kaggle 凭据' in msg
+
+
+def test_kgat_token_exported_as_kaggle_api_token_and_loopback_public_url_rejected(services, monkeypatch, tmp_path):
+    _, panel = services
+    store = EngineSetupStore(tmp_path)
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', store)
+    monkeypatch.delenv('KOMA_PROVIDER_LINKS', raising=False)
+    monkeypatch.delenv('KAGGLE_API_TOKEN', raising=False)
+
+    client = _authed_client(panel)
+
+    # Loopback public_url must be rejected so Kaggle GPU doesn't try to call 127.0.0.1
+    bad_pub = client.put('/api/engine-setup', json={'public_url': 'http://127.0.0.1:8000'})
+    assert bad_pub.status_code == 400
+    assert '回环地址' in bad_pub.json()['error']
+
+    # Saving a KGAT_ API token causes _env() to export KAGGLE_API_TOKEN for Bearer auth
+    res = client.put('/api/engine-setup', json={
+        'kaggle_username': 'artist',
+        'kaggle_key': 'KGAT_0123456789abcdef0123456789abcdef',
+    })
+    assert res.status_code == 200
+    env = panel._env()
+    assert env.get('KAGGLE_API_TOKEN') == 'KGAT_0123456789abcdef0123456789abcdef'
+

@@ -271,6 +271,15 @@ export default function EnginePage({
             </div>
           )}
 
+          {editableSetup && !isColab && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(engineSetup?.kaggle?.public_url || '') && (
+            <div className="ms-alert warn" style={{ fontSize: '0.84rem' }}>
+              <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+              <span>
+                当前公网回连地址为本机地址（<span className="ms-mono">{engineSetup.kaggle.public_url}</span>），Kaggle 云端 GPU 无法访问 127.0.0.1。自动开机前请改为公网域名或 <span className="ms-mono">cloudflared tunnel --url http://127.0.0.1:8765</span> 临时公网地址。
+              </span>
+            </div>
+          )}
+
           {editableSetup && isColab && !engineSetup?.colab?.managed_ready && !engineSetup?.force_url && (
             <div className="ms-alert info" style={{ fontSize: '0.84rem' }}>
               <AlertTriangle size={15} style={{ flexShrink: 0 }} />
@@ -437,7 +446,7 @@ export default function EnginePage({
             <div className="ms-stack" style={{ gap: 12 }}>
               <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <span className="ms-hint" style={{ margin: 0 }}>
-                  在 Kaggle 官网「Settings → API → Create New Token」下载 <span className="ms-mono">kaggle.json</span>，导入或手填下方字段（凭据以 0600 权限保存在本地数据目录，绝不会回传给前端）。
+                  在 Kaggle 官网「Settings → API」创建 <span className="ms-mono">API Token（KGAT_...）</span> 或下载 <span className="ms-mono">kaggle.json</span>，导入或手填下方字段（凭据以 0600 权限保存在本地，绝不会回传给前端）。
                 </span>
                 <div className="ms-row" style={{ gap: 6 }}>
                   <input ref={kaggleFileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleImportKaggleFile} />
@@ -463,13 +472,13 @@ export default function EnginePage({
                   />
                 </div>
                 <div>
-                  <label className="ms-label">Kaggle API Key{engineSetup.kaggle?.configured ? '（留空保持现有密钥）' : ''}</label>
+                  <label className="ms-label">Kaggle API Token / Key{engineSetup.kaggle?.configured ? '（留空保持现有密钥）' : ''}</label>
                   <input
                     type="password"
                     className="ms-input ms-mono"
                     value={kaggleKey}
                     onChange={(e) => setKaggleKey(e.target.value)}
-                    placeholder={engineSetup.kaggle?.configured ? '已配置（如需替换请重新输入）' : '粘贴 kaggle.json 中的 key'}
+                    placeholder={engineSetup.kaggle?.configured ? '已配置（如需替换请重新输入）' : '支持新版 KGAT_... Token 或旧版 kaggle.json key'}
                   />
                 </div>
               </div>
@@ -485,12 +494,12 @@ export default function EnginePage({
                   />
                 </div>
                 <div>
-                  <label className="ms-label">公网回连地址（自动开机必填）</label>
+                  <label className="ms-label">公网回连地址（自动开机必填，不可填 127.0.0.1）</label>
                   <input
                     className="ms-input ms-mono"
                     value={publicUrl}
                     onChange={(e) => setPublicUrl(e.target.value)}
-                    placeholder="https://studio.example.com"
+                    placeholder="https://你的域名 或 cloudflared 公网隧道"
                   />
                 </div>
                 <div>
