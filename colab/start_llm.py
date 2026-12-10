@@ -10,9 +10,47 @@ import subprocess
 import sys
 import time
 import urllib.request
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 LLAMA_REVISION = '0a59041a37667478c8dd35f5b37ed264455372ef'
+
+
+def _runtime_files(directory):
+    """Return llama-server and adjacent shared libraries from a build bin."""
+    return sorted(path for path in directory.iterdir() if path.is_file()
+                  and (path.name == 'llama-server' or path.name.startswith('lib')))
+
+
+def _runtime_manifest(directory):
+    try:
+        value = json.loads((directory / '.runtime-files.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return []
+    return value if isinstance(value, list) and all(isinstance(item, str) for item in value) else []
+
+
+def _cache_is_complete(directory):
+    names = _runtime_manifest(directory)
+    return bool(names) and 'llama-server' in names and all(
+        (directory / name).is_file() and (directory / name).stat().st_size > 0 for name in names)
+
+
+def _copy_runtime(source, destination, *, require_manifest=True):
+    """Copy the executable and its adjacent shared libraries as one runtime."""
+    source_manifest = _runtime_manifest(source)
+    if require_manifest and not source_manifest:
+        return False
+    names = source_manifest or [path.name for path in _runtime_files(source)]
+    if 'llama-server' not in names or not all(
+            (source / name).is_file() and (source / name).stat().st_size > 0 for name in names):
+        return False
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        shutil.copy2(source / name, destination / name)
+    (destination / '.runtime-files.json').write_text(
+        json.dumps(sorted(names)), encoding='utf-8')
+    return _cache_is_complete(destination)
 
 
 def install(work, *, cpu=False):
@@ -24,11 +62,8 @@ def install(work, *, cpu=False):
         return executable
     drive_root = os.environ.get('KOMA_DRIVE_ROOT', '').strip()
     if drive_root:
-        cached_bin = Path(drive_root) / 'bin' / target_tag / 'llama-server'
-        if cached_bin.is_file():
-            executable.parent.mkdir(parents=True, exist_ok=True)
-            import shutil
-            shutil.copy2(cached_bin, executable)
+        cached_dir = Path(drive_root) / 'bin' / target_tag
+        if _copy_runtime(cached_dir, executable.parent, require_manifest=True):
             executable.chmod(0o755)
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(target_tag)
@@ -44,10 +79,7 @@ def install(work, *, cpu=False):
     stamp.write_text(target_tag)
     if drive_root:
         try:
-            cached_bin = Path(drive_root) / 'bin' / target_tag / 'llama-server'
-            cached_bin.parent.mkdir(parents=True, exist_ok=True)
-            import shutil
-            shutil.copy2(executable, cached_bin)
+            _copy_runtime(executable.parent, Path(drive_root) / 'bin' / target_tag, require_manifest=False)
         except OSError:
             pass
     return executable

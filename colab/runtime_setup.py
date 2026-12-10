@@ -14,6 +14,11 @@ import threading
 import time
 import zipfile
 
+try:
+    from .deployment_profile import deployment_profile, selected_manifest_entries
+except ImportError:
+    from deployment_profile import deployment_profile, selected_manifest_entries
+
 ROOT = Path(__file__).resolve().parents[1]
 WORK = Path('/content/koma-runtime')
 WORK.mkdir(parents=True, exist_ok=True)
@@ -31,7 +36,13 @@ def report(**values):
     print(json.dumps(values, ensure_ascii=False), flush=True)
 
 
+PROFILE = deployment_profile()
+
+
 def environment():
+    if PROFILE == 'llm-only':
+        report(environment='skipped', deploy_profile=PROFILE)
+        return
     comfy = WORK / 'ComfyUI'
     if not (comfy / 'main.py').exists():
         subprocess.run(['git', 'clone', '--depth', '1',
@@ -43,13 +54,26 @@ def environment():
 
 
 def weights():
+    manifest = json.loads((ROOT / 'colab' / 'model-manifest.json').read_text())
+    selected = selected_manifest_entries(manifest, PROFILE)
+    if not selected:
+        report(models='skipped', deploy_profile=PROFILE, model_count=0)
+        return
     import requests
     config = json.loads((Path.home() / '.kaggle' / 'kaggle.json').read_text())
     archive = WORK / 'moss-models.zip'
     models = WORK / 'models'
     marker = models / '.verified.json'
+    verified = set()
     if marker.exists():
-        report(models='ready', cached=True)
+        try:
+            value = json.loads(marker.read_text())
+            verified = set(value.get('models', [])) if isinstance(value, dict) else set(value)
+        except (OSError, ValueError, TypeError):
+            verified = set()
+    selected_paths = {str(model['path']) for model in selected}
+    if selected_paths.issubset(verified):
+        report(models='ready', cached=True, deploy_profile=PROFILE, model_count=len(selected_paths))
         return
     dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
     if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', dataset):
@@ -93,11 +117,10 @@ def weights():
                 continue
             bundle.extract(member, models)
             report(extracted_entries=index)
-    manifest = json.loads((ROOT / 'colab' / 'model-manifest.json').read_text())
     candidates = [p for p in models.rglob('*.safetensors') if p.is_file()]
     installed = []
     report(models='verifying')
-    for model in manifest:
+    for model in selected:
         matches = [p for p in candidates if p.stat().st_size == model['bytes']]
         if len(matches) != 1:
             raise RuntimeError(f'Model missing or ambiguous: {model["path"]}')
@@ -126,14 +149,17 @@ def weights():
                 alias.symlink_to(source)
         installed.append(model['path'])
         report(verified_models=len(installed), model=model['path'])
-    marker.write_text(json.dumps(installed))
+    marker.write_text(json.dumps({'profile': PROFILE, 'models': sorted(set(installed) | verified)}))
     archive.unlink()
-    report(models='ready', model_count=len(installed))
+    report(models='ready', deploy_profile=PROFILE, model_count=len(installed))
 
 
 if __name__ == '__main__':
-    report(status='preparing')
+    report(status='preparing', deploy_profile=PROFILE)
     try:
+        if PROFILE == 'llm-only':
+            report(status='ready', deploy_profile=PROFILE, environment='skipped', models='skipped', model_count=0)
+            raise SystemExit(0)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             # Environment installation creates the model tree; download can proceed concurrently.
             environment_future = pool.submit(environment)

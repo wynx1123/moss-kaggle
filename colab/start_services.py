@@ -12,7 +12,10 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from koma_cleanup_guard import apply_easy_cleanup_guard
+try:
+    from .deployment_profile import deployment_profile, optional_service_assets
+except ImportError:
+    from deployment_profile import deployment_profile, optional_service_assets
 WORK = Path('/content/koma-runtime')
 COMFY = WORK / 'ComfyUI'
 KERNEL = 'colab:koma-colab'
@@ -60,6 +63,7 @@ def start(name, command, cwd, env, health_url):
 
 
 def main():
+    profile = deployment_profile()
     state = json.loads((WORK / 'setup-state.json').read_text())
     if state.get('status') != 'ready':
         raise RuntimeError('Environment and model verification must finish before starting services')
@@ -70,12 +74,30 @@ def main():
                                           'session_secret': secrets.token_urlsafe(32)}, indent=2))
         access_path.chmod(0o600)
     access = json.loads(access_path.read_text())
-    download('https://huggingface.co/axiomofmind/Moss-image-anime-lora/resolve/main/'
-             'MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
-             COMFY / 'models/loras/MOSS-Image-Anime-LoRA-ComfyUI.safetensors')
-    download('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth',
-             COMFY / 'models/upscale_models/RealESRGAN_x2plus.pth')
+    if profile == 'llm-only':
+        try:
+            from .start_llm import main as start_llm
+        except ImportError:
+            from start_llm import main as start_llm
+        candidates = [Path(os.environ['KOMA_LLM_CONFIG'])] if os.environ.get('KOMA_LLM_CONFIG') else []
+        candidates.extend([WORK / 'llm-config.json', Path('/content/koma-llm-config.json')])
+        config = next((path for path in candidates if path.is_file()), None)
+        if config is None:
+            raise RuntimeError('llm-only deployment requires KOMA_LLM_CONFIG or /content/koma-llm-config.json')
+        start_llm(['--config', str(config), '--work', str(WORK)])
+        return
+    assets = optional_service_assets(profile)
+    if 'anime-lora' in assets:
+        download('https://huggingface.co/axiomofmind/Moss-image-anime-lora/resolve/main/'
+                 'MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
+                 COMFY / 'models/loras/MOSS-Image-Anime-LoRA-ComfyUI.safetensors')
+    if 'upscale' in assets:
+        download('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth',
+                 COMFY / 'models/upscale_models/RealESRGAN_x2plus.pth')
     env = dict(os.environ, PYTHONUNBUFFERED='1', PYTHONPATH=str(ROOT))
+    env['KOMA_DEPLOY_PROFILE'] = profile
+    env['KOMA_LLM_ONLY'] = '0'
+    from koma_cleanup_guard import apply_easy_cleanup_guard
     apply_easy_cleanup_guard(COMFY)
     start('comfy', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
@@ -103,7 +125,7 @@ def main():
                KOMA_VAE='flux2-vae_small.safetensors',
                KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
                KOMA_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
-               KOMA_UPSCALE_MODEL='RealESRGAN_x2plus.pth', KOMA_UPSCALE='1',
+               KOMA_UPSCALE_MODEL='RealESRGAN_x2plus.pth', KOMA_UPSCALE='1' if 'upscale' in assets else '0',
                KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1.0', KOMA_SAMPLER='euler',
                KOMA_SCHEDULER='simple', KOMA_API_KEY=access['api_key'], KOMA_KERNEL=KERNEL,
                KOMA_OUT_DIR=str(WORK / 'api_out'), KOMA_WF_DIR=str(WORK / 'workflows'),
@@ -119,7 +141,7 @@ def main():
     start('panel', [sys.executable, '-m', 'uvicorn', 'panel.panel:app', '--host', '0.0.0.0',
                    '--port', '8081', '--log-level', 'warning'], ROOT, env,
           'http://127.0.0.1:8081/healthz')
-    print(json.dumps({'status': 'ready', 'panel_port': 8081, 'api_port': 8000,
+    print(json.dumps({'status': 'ready', 'deploy_profile': profile, 'panel_port': 8081, 'api_port': 8000,
                       'access_file': str(access_path), 'runtime_provider': 'colab'}), flush=True)
 
 
