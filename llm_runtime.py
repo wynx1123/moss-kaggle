@@ -44,7 +44,7 @@ class LLMManager:
         self.active_chats = 0
         self.model_path = None
         self.phase = 'stopped'
-        self.config = {'repo': '', 'filename': '', 'sha256': '', 'size': 8 * 1024**3,
+        self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'size': 8 * 1024**3,
                        'context_length': 8192, 'gpu_layers': 99, 'mode': 'exclusive', 'model': 'koma-llm'}
         self.path = gateway.MODEL_CACHE.root / '_llm.json'
         if self.path.is_file():
@@ -59,6 +59,8 @@ class LLMManager:
         if not isinstance(value, dict) or set(value)-set(self.config):
             raise LLMError('大模型配置包含未知字段')
         result = {**self.config, **value}
+        if result.get('source', 'hf') not in ('hf', 'r2', 'drive'):
+            raise LLMError('大模型来源仅支持 hf / r2 / drive')
         for key in ('context_length', 'gpu_layers', 'size'):
             if type(result[key]) is not int:
                 raise LLMError('大模型数值配置必须为整数')
@@ -69,7 +71,10 @@ class LLMManager:
         if not isinstance(result['model'], str) or not re.fullmatch('[A-Za-z0-9_.:/-]{1,120}', result['model']):
             raise LLMError('模型别名无效')
         if result['filename']:
-            self.gateway.MODEL_CACHE.validate({'source': 'hf', **{key:result[key] for key in ('repo', 'filename', 'sha256', 'size')}})
+            entry = {key: result[key] for key in ('source', 'repo', 'filename', 'sha256', 'size') if result.get(key) not in ('', None)}
+            if result.get('url'):
+                entry['url'] = result['url']
+            self.gateway.MODEL_CACHE.validate(entry)
             if not result['filename'].lower().endswith('.gguf'):
                 raise LLMError('llama-server 需要 GGUF 文件')
         self.config = result
@@ -119,7 +124,9 @@ class LLMManager:
                                 raise LLMError('ComfyUI 仍有任务，请完成或取消后切换')
                             response = await client.post(comfy + '/free', json={'unload_models': True, 'free_memory': True})
                             response.raise_for_status()
-                entry = {'source': 'hf', **{key:self.config[key] for key in ('repo','filename','sha256','size')}}
+                entry = {key: self.config[key] for key in ('source', 'repo', 'filename', 'sha256', 'size') if self.config.get(key) not in ('', None)}
+                if self.config.get('url'):
+                    entry['url'] = self.config['url']
                 fetched = await self.gateway.MODEL_CACHE.fetch(entry)
                 model = fetched['path']
                 self.model_path = str(Path(model).resolve())
@@ -175,6 +182,15 @@ class LLMManager:
                 self.gateway.MODEL_CACHE.protected.discard(self.model_path)
                 self.model_path = None
             return self.status()
+
+    async def switch(self, payload):
+        if self.active_chats:
+            raise LLMError('仍有对话请求正在执行，请先停止生成')
+        if self.phase in ('starting', 'ready', 'stopping', 'error'):
+            await self.stop()
+        async with self.lock:
+            self.configure(payload)
+        return await self.start()
 
     @asynccontextmanager
     async def chat(self):
@@ -239,6 +255,13 @@ def attach_llm(gateway):
     async def stop(request: Request):
         gateway.check_auth(request)
         return await manager.stop()
+
+    @gateway.app.post('/llm/switch')
+    async def switch(request: Request):
+        gateway.check_auth(request)
+        body = await gateway.workflow_body(request)
+        with gateway.ACTIVITY.job():
+            return await manager.switch(body)
 
     @gateway.app.post('/v1/chat/completions')
     async def completion(request: Request):

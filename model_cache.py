@@ -265,6 +265,62 @@ class ModelCache:
             finally:
                 partial.unlink(missing_ok=True)
 
+    def persist_to_drive(self, name):
+        if not self.config['drive_root']:
+            raise CacheError('尚未配置已挂载的 Google Drive 缓存目录')
+        rel = relative_model(name)
+        source = (self.root / rel).resolve()
+        if not source.is_relative_to(self.root.resolve()) or not source.is_file():
+            raise CacheError('本地缓存中找不到该模型')
+        drive_root = Path(self.config['drive_root']).resolve()
+        drive_root.mkdir(parents=True, exist_ok=True)
+        destination = (drive_root / rel).resolve()
+        if not destination.is_relative_to(drive_root):
+            raise CacheError('Drive 目标路径超出缓存目录')
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists() and destination.stat().st_size == source.stat().st_size:
+            return {'ok': True, 'persisted': True, 'cached': True, 'name': rel, 'path': str(destination)}
+        partial = destination.with_suffix(destination.suffix + '.part')
+        try:
+            shutil.copyfile(source, partial)
+            partial.replace(destination)
+        finally:
+            partial.unlink(missing_ok=True)
+        return {'ok': True, 'persisted': True, 'cached': False, 'name': rel, 'path': str(destination)}
+
+
+async def resolve_hf_repo(repo):
+    if not isinstance(repo, str) or not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo.strip()):
+        raise CacheError('HF repo 必须为 owner/repository')
+    repo = repo.strip()
+    url = f'https://huggingface.co/api/models/{repo}?blobs=true'
+    await asyncio.to_thread(public_https, url)
+    headers = {'User-Agent': 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'}
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        response = await client.get(url, headers=headers)
+        if response.status_code == 404:
+            raise CacheError('未找到该 Hugging Face 模型仓库')
+        response.raise_for_status()
+        data = response.json()
+    files = []
+    for item in data.get('siblings') or []:
+        if not isinstance(item, dict):
+            continue
+        rfilename = item.get('rfilename', '')
+        if not rfilename:
+            continue
+        try:
+            rel = relative_model(rfilename)
+        except CacheError:
+            continue
+        lfs = item.get('lfs') if isinstance(item.get('lfs'), dict) else {}
+        sha256 = lfs.get('sha256') or ''
+        size = lfs.get('size') if isinstance(lfs.get('size'), int) else item.get('size')
+        files.append({'filename': rel, 'size': size if isinstance(size, int) and size > 0 else None,
+                      'sha256': sha256 if re.fullmatch('[a-fA-F0-9]{64}', str(sha256)) else ''})
+    files.sort(key=lambda entry: entry['filename'])
+    return {'ok': True, 'repo': repo, 'files': files[:100]}
+
 
 def attach_cache(gateway):
     manager = ModelCache(Path(os.environ.get('KOMA_MODEL_CACHE', str(gateway.OUT_DIR.parent / 'model-cache'))))
@@ -303,3 +359,17 @@ def attach_cache(gateway):
         gateway.check_auth(request)
         async with manager.lock:
             return await asyncio.to_thread(manager.cleanup)
+
+    @gateway.app.post('/cache/persist')
+    async def persist(request: Request):
+        gateway.check_auth(request)
+        body = await gateway.workflow_body(request)
+        name = body.get('name', '')
+        async with manager.lock:
+            return await asyncio.to_thread(manager.persist_to_drive, name)
+
+    @gateway.app.post('/cache/resolve-hf')
+    async def resolve_hf(request: Request):
+        gateway.check_auth(request)
+        body = await gateway.workflow_body(request)
+        return await resolve_hf_repo(body.get('repo', ''))

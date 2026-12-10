@@ -18,18 +18,20 @@ function messages(value) {
 function cleanSettings(value, previous) {
   if (!object(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) throw new StudioError('设置分组无效');
   const next = structuredClone(previous);
-  const allowed = { llm: ['repo','filename','context_length','gpu_layers','mode','sha256','size','model'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
+  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','size','model'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
   for (const [section, update] of Object.entries(value)) {
     if (!object(update) || Object.keys(update).some(key => !allowed[section].includes(key))) throw new StudioError('设置字段无效');
     next[section] = { ...next[section], ...update };
   }
   for (const [key, min, max] of [['context_length',512,262144],['gpu_layers',0,999]]) if (!Number.isInteger(next.llm[key]) || next.llm[key] < min || next.llm[key] > max) throw new StudioError('LLM 上下文或 GPU 层数无效');
   if (!['exclusive','coexist'].includes(next.llm.mode)) throw new StudioError('LLM 运行模式无效');
-  for (const key of ['repo','filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
+  for (const key of ['source','repo','filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
+  if (next.llm.source !== undefined && !['hf','r2','drive'].includes(next.llm.source)) throw new StudioError('LLM source 应为 hf、r2 或 drive');
+  if (next.llm.url) safeEndpoint(next.llm.url);
   if (next.llm.sha256 && !/^[a-fA-F0-9]{64}$/.test(next.llm.sha256)) throw new StudioError('模型 SHA256 应为 64 位十六进制摘要');
   if (next.llm.size !== undefined && (!Number.isSafeInteger(next.llm.size) || next.llm.size < 1 || next.llm.size > 500 * 1024 ** 3)) throw new StudioError('模型文件大小无效');
   if (next.llm.model !== undefined && !/^[A-Za-z0-9_.:/-]{1,120}$/.test(next.llm.model)) throw new StudioError('模型别名无效');
-  if (next.llm.filename && (!/\.gguf$/i.test(next.llm.filename) || /[\/\\]/.test(next.llm.filename))) throw new StudioError('请选择 GGUF 文件名');
+  if (next.llm.filename && (!/\.gguf$/i.test(next.llm.filename) || !modelRelative(next.llm.filename) || next.llm.filename.startsWith('/'))) throw new StudioError('请选择安全的 GGUF 文件路径');
   for (const key of ['max_gb','low_watermark_gb']) if (typeof next.cache[key] !== 'number' || !Number.isFinite(next.cache[key]) || next.cache[key] < 0 || next.cache[key] > 10000) throw new StudioError('缓存容量无效');
   if (next.cache.low_watermark_gb > next.cache.max_gb || !Array.isArray(next.cache.sources) || next.cache.sources.length > 100) throw new StudioError('缓存水位或来源无效');
   text(next.cache.drive_root || '', 4096);
@@ -57,7 +59,7 @@ function cleanSettings(value, previous) {
 function cleanCollection(kind, value, previous = {}) {
   if (!object(value)) throw new StudioError('记录格式无效');
   const next = { ...previous }; const secret = {};
-  const allowed = { conversations: ['title','messages','model','system_prompt'], cards: ['name','prompt','negative_prompt','reference_images','loras'], nodes: ['name','provider','url','enabled','vram_gb','load','cost_per_hour','capabilities','max_concurrency','account_id','api_key','managed','accelerator','high_ram','auto_queue','min_vram_gb','dual_port','model_dataset'], notifications: ['name','type','enabled','events','url','token','chat_id'] }[kind];
+  const allowed = { conversations: ['title','messages','model','system_prompt'], cards: ['name','prompt','negative_prompt','reference_images','loras'], nodes: ['name','provider','url','enabled','vram_gb','load','cost_per_hour','capabilities','max_concurrency','account_id','api_key','managed','accelerator','high_ram','auto_queue','min_vram_gb','dual_port','model_dataset','deploy_profile'], notifications: ['name','type','enabled','events','url','token','chat_id'] }[kind];
   if (Object.keys(value).some(key => ![...allowed,'id','created_at','updated_at','configured','key_configured','health','last_delivery','route_score','routed_load'].includes(key))) throw new StudioError('记录包含未支持字段');
   for (const key of allowed) if (value[key] !== undefined) next[key] = value[key];
   if (kind === 'conversations') {
@@ -77,6 +79,7 @@ function cleanCollection(kind, value, previous = {}) {
     if (next.provider === 'external') { if (next.url) next.url = safeEndpoint(next.url); else if (next.enabled !== false) throw new StudioError('请配置外部节点地址'); } else delete next.url;
     if(['provider','managed','url','account_id'].some(key=>next[key]!==previous[key]))delete next.health;
     next.enabled ??= true; next.capabilities = strings(next.capabilities || ['image']);
+    if (next.deploy_profile !== undefined && !['hybrid','llm-only','image-lite','video'].includes(next.deploy_profile)) throw new StudioError('节点 deploy_profile 无效');
     if (typeof next.enabled !== 'boolean' || next.capabilities.some(item => !['image','video','llm'].includes(item))) throw new StudioError('节点能力无效');
     for (const key of ['vram_gb','load','cost_per_hour']) { next[key] ??= 0; if (typeof next[key] !== 'number' || !Number.isFinite(next[key]) || next[key] < 0 || next[key] > 10000) throw new StudioError('节点资源数值无效'); }
     next.max_concurrency ??= 1; if (!Number.isInteger(next.max_concurrency) || next.max_concurrency < 1 || next.max_concurrency > 8) throw new StudioError('节点并发数无效');
@@ -227,11 +230,27 @@ export async function handleStudioApi(context, path) {
       if (method === 'PUT') { const previous=await settingsFor(env);const settings = cleanSettings(body.settings || body, previous); await saveRecord(env, 'settings', 'main', settings); if(JSON.stringify(settings.budgets)!==JSON.stringify(previous.budgets))await reconcileBudgetGuard(env,settings.budgets); return json({ ok: true, settings }); }
     }
     if (subpath === '/chat' && method === 'POST') return await chat(context, body, true);
-    if (/^\/(llm|cache)\/(status|config|start|stop|fetch|cleanup)$/.test(subpath)) {
+    if (/^\/(llm|cache)\/(status|config|start|stop|switch|fetch|cleanup|persist|resolve-hf)$/.test(subpath)) {
       const [, section, action] = subpath.split('/'); const settings = await settingsFor(env); const nodeId = body.node_id || url.searchParams.get('node_id') || '';
       if (action === 'status' && method === 'GET') return json(await gpuJson(context, subpath, 'GET', undefined, nodeId));
+      if (section === 'cache' && action === 'resolve-hf' && method === 'POST') {
+        const repo = String(body.repo || '').trim();
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new StudioError('HF repo 必须为 owner/repository');
+        const res = await (context.fetcher || fetch)('https://huggingface.co/api/models/' + repo + '?blobs=true', { headers: { 'user-agent': 'Koma-Studio/1.0' }, signal: AbortSignal.timeout(15000) });
+        if (res.status === 404) throw new StudioError('未找到该 Hugging Face 模型仓库', 404);
+        if (!res.ok) throw new StudioError('读取 Hugging Face 模型列表失败', 502);
+        const data = await res.json();
+        const files = (data.siblings || []).filter(item => item && modelRelative(item.rfilename)).map(item => ({ filename: item.rfilename, size: item.lfs?.size || item.size || null, sha256: /^[a-fA-F0-9]{64}$/.test(item.lfs?.sha256 || '') ? item.lfs.sha256 : '' })).sort((a, b) => a.filename.localeCompare(b.filename)).slice(0, 100);
+        return json({ ok: true, repo, files });
+      }
       if (action === 'config' && method === 'PUT') { const next = cleanSettings({ [section]: body[section] || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')) }, settings); await saveRecord(env, 'settings', 'main', next); return json(await gpuJson(context, subpath, 'POST', next[section], nodeId)); }
-      if (method === 'POST' && ['start','stop','fetch','cleanup'].includes(action)) { if (action === 'start' || action === 'fetch') await gpuJson(context, '/' + section + '/config', 'POST', settings[section], nodeId); return json(await gpuJson(context, subpath, 'POST', Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')), nodeId)); }
+      if (section === 'llm' && action === 'switch' && method === 'POST') {
+        if (await budgetBlocked(env)) throw new StudioError('CU 预算保护已暂停操作，请调整预算后重试', 409);
+        const payload = body.llm || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id'));
+        const next = cleanSettings({ llm: payload }, settings); await saveRecord(env, 'settings', 'main', next);
+        return json(await gpuJson(context, '/llm/switch', 'POST', next.llm, nodeId));
+      }
+      if (method === 'POST' && ['start','stop','fetch','cleanup','persist'].includes(action)) { if (action === 'start' || action === 'fetch') await gpuJson(context, '/' + section + '/config', 'POST', settings[section], nodeId); return json(await gpuJson(context, subpath, 'POST', Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')), nodeId)); }
     }
     if (subpath === '/usage' && method === 'GET') return json(await usageSummary(env, url.searchParams.get('period') || 'day'));
     if (subpath === '/usage/sample' && method === 'POST') { if (Object.keys(body).some(key => !['mode','node_id'].includes(key))) throw new StudioError('用量必须由官方账户接口采样'); if (!env.KOMA_RUNTIMES) throw new StudioError('官方用量采样暂不可用', 503); const node=body.node_id?await getRecord(env,'nodes',body.node_id):null;if(body.node_id&&!node?.managed)throw new StudioError('请选择托管 Colab 节点');const stub = node?await runtimeForNode(context,node):env.KOMA_RUNTIMES.getByName(context.provider);const selectedProvider=node?.provider||context.provider; const sample = await stub.sampleUsage(selectedProvider, body.mode || 'idle'); return json({ ok: true, ...await recordUsage({...context,runtimeState:await stub.publicSnapshot(selectedProvider),requestPowerOff:()=>stub.power(selectedProvider,'off',context.origin,context.base)}, sample) }); }

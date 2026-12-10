@@ -22,10 +22,15 @@ export async function runtimeForNode(context, node) {
 }
 
 export function routeRequirements(value = {}) {
-  if (!object(value) || Object.keys(value).some(key => !['min_vram','needs_video','needs_llm','mode','node_id'].includes(key))) throw new StudioError('节点路由条件无效');
+  if (!object(value) || Object.keys(value).some(key => !['min_vram','needs_video','needs_llm','mode','node_id','preferred_models'].includes(key))) throw new StudioError('节点路由条件无效');
   const result = { min_vram: value.min_vram ?? 0, needs_video: value.needs_video ?? false, needs_llm: value.needs_llm ?? false, mode: value.mode || 'image' };
   if (typeof result.min_vram !== 'number' || !Number.isFinite(result.min_vram) || result.min_vram < 0 || result.min_vram > 2048 || typeof result.needs_video !== 'boolean' || typeof result.needs_llm !== 'boolean' || !['image','video','llm','idle','cheapest','balanced'].includes(result.mode)) throw new StudioError('节点路由条件无效');
-  if (value.node_id !== undefined) result.node_id = value.node_id; return result;
+  if (value.node_id !== undefined) result.node_id = value.node_id;
+  if (value.preferred_models !== undefined) {
+    if (!Array.isArray(value.preferred_models) || value.preferred_models.length > 20 || value.preferred_models.some(m => typeof m !== 'string' || m.length > 240)) throw new StudioError('preferred_models 格式无效');
+    result.preferred_models = value.preferred_models.map(m => m.trim()).filter(Boolean);
+  }
+  return result;
 }
 export async function nodeTarget(context, node) {
   if (node.provider !== 'external') {
@@ -51,7 +56,7 @@ export async function healthNode(context, node) {
     const raw = response.ok ? await response.json() : {};
     const declared=Array.isArray(raw.capabilities)?raw.capabilities:node.capabilities||[];
     const capabilities=(node.capabilities||[]).filter(capability=>declared.includes(capability) && (capability==='llm'?raw.llm_ready!==false:raw.comfy_ready!==false));
-    health = { online: response.ok && raw.ok !== false && raw.status!=='degraded' && capabilities.length>0, capabilities, checked_at: Date.now(), vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? node.vram_gb ?? 0), load: Number(raw.load ?? node.load ?? 0) };
+    health = { online: response.ok && raw.ok !== false && raw.status!=='degraded' && capabilities.length>0, capabilities, checked_at: Date.now(), vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? node.vram_gb ?? 0), load: Number(raw.load ?? node.load ?? 0), cached_models: Array.isArray(raw.cached_models) ? raw.cached_models.slice(0, 100).map(String) : [], loaded_llm: typeof raw.loaded_llm === 'string' ? raw.loaded_llm : null };
     if (!Number.isFinite(health.vram_gb) || !Number.isFinite(health.load)) throw new Error();
   } catch { health = { online: false, checked_at: Date.now(), vram_gb: node.vram_gb || 0, load: node.load || 0 }; }
   // Preserve concurrent management edits and never resurrect a deleted record.
@@ -74,7 +79,10 @@ export async function selectNode(context, raw = {}, { health = true } = {}) {
     const active = Number((await context.env.KOMA_DB.prepare("SELECT COUNT(*) AS n FROM generation_queue WHERE status IN ('queued','running') AND json_extract(snapshot_json,'$.assigned_node_id')=?").bind(node.id).first())?.n || 0);
     const load = Math.max(0, Number(node.health.load ?? node.load ?? 0)) + active;
     if (load >= Number(node.max_concurrency || 1)) continue;
-    candidates.push({ ...node, route_score: requirements.mode === 'cheapest' ? Number(node.cost_per_hour || 0) * 1000 + load : load * 1000 + Number(node.cost_per_hour || 0), routed_load: load });
+    const preferred = new Set(requirements.preferred_models || []);
+    const cached = new Set([...(node.health.cached_models || []), ...(node.health.loaded_llm ? [node.health.loaded_llm] : [])]);
+    const affinity = preferred.size === 0 || [...preferred].some(m => cached.has(m)) ? 0 : 1000000;
+    candidates.push({ ...node, route_score: affinity + (requirements.mode === 'cheapest' ? Number(node.cost_per_hour || 0) * 1000 + load : load * 1000 + Number(node.cost_per_hour || 0)), routed_load: load });
   }
   candidates.sort((left, right) => left.route_score - right.route_score || left.id.localeCompare(right.id));
   if (!candidates.length) throw new StudioError('没有满足显存、能力和负载条件的在线节点', 409);

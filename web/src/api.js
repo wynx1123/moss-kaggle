@@ -396,6 +396,12 @@ export const StudioApi = {
 
   getPromptCatalog: () => apiRequest('api/prompt-library', { timeoutMs: 20000 }),
 
+  resolveHfRepo: (repo) => apiRequest('api/studio/cache/resolve-hf', { method: 'POST', json: { repo }, timeoutMs: 20000 }),
+  persistModelCache: (name, nodeId = '') => apiRequest('api/studio/cache/persist', { method: 'POST', json: { name, ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 120000 }),
+  getCacheStatus: (nodeId = '') => apiRequest('api/studio/cache/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
+  getLlmStatus: (nodeId = '') => apiRequest('api/studio/llm/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
+  switchLlm: (payload) => apiRequest('api/studio/llm/switch', { method: 'POST', json: payload, timeoutMs: 180000 }),
+
   listWorkflows: () => apiRequest('api/workflows', { timeoutMs: 15000 }),
   saveWorkflow: (payload) => apiRequest('api/workflows', { method: 'POST', json: payload, timeoutMs: 25000 }),
   checkWorkflow: (payload) => apiRequest('api/workflows/check', { method: 'POST', json: payload, timeoutMs: 25000 }),

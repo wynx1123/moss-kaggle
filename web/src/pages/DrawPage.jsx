@@ -12,6 +12,7 @@ import {
 } from '../mossPresets.js';
 import { cleanTextConflictsFromNegative } from '../mossLayout.js';
 import { applyArtistPrompt } from '../promptTools.js';
+import ModelSwitcherBar from '../components/ModelSwitcherBar.jsx';
 
 export default function DrawPage({
   form,
@@ -176,6 +177,7 @@ export default function DrawPage({
             </span>
           )}
         </button>
+        <ModelSwitcherBar kind="media" onToast={onToast} />
       </div>
 
       <div className="ms-draw-grid">

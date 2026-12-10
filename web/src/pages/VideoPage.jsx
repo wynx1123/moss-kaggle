@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Film, Sparkles, Upload, ArrowUp, ArrowDown, X, RefreshCw, Play, Layers, Plus, SlidersHorizontal } from 'lucide-react';
 import { StudioApi } from '../api.js';
+import ModelSwitcherBar from '../components/ModelSwitcherBar.jsx';
 import { getVideoCapabilities, snap32, snapFrameCount, framesToSeconds, secondsToFrames, validateVideoRequest } from '../videoUtils.js';
 import { buildMediaSnapshot } from '../mediaJobs.js';
 import { formatDuration, isVideoMedia, mediaReference } from '../mediaUtils.js';

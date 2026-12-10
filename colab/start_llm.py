@@ -19,8 +19,20 @@ def install(work, *, cpu=False):
     source = work / 'llama.cpp'
     executable = source / 'build/bin/llama-server'
     stamp = source / '.koma-revision'
-    if executable.is_file() and stamp.is_file() and stamp.read_text() == LLAMA_REVISION + ('-cpu' if cpu else '-cuda'):
+    target_tag = LLAMA_REVISION + ('-cpu' if cpu else '-cuda')
+    if executable.is_file() and stamp.is_file() and stamp.read_text() == target_tag:
         return executable
+    drive_root = os.environ.get('KOMA_DRIVE_ROOT', '').strip()
+    if drive_root:
+        cached_bin = Path(drive_root) / 'bin' / target_tag / 'llama-server'
+        if cached_bin.is_file():
+            executable.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.copy2(cached_bin, executable)
+            executable.chmod(0o755)
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(target_tag)
+            return executable
     subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], check=True)
     if not (source / '.git').is_dir():
         subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', 'https://github.com/ggml-org/llama.cpp.git', str(source)], check=True)
@@ -29,7 +41,15 @@ def install(work, *, cpu=False):
     subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
                     '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF', '-DGGML_CUDA=' + ('OFF' if cpu else 'ON')], check=True)
     subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], check=True)
-    stamp.write_text(LLAMA_REVISION + ('-cpu' if cpu else '-cuda'))
+    stamp.write_text(target_tag)
+    if drive_root:
+        try:
+            cached_bin = Path(drive_root) / 'bin' / target_tag / 'llama-server'
+            cached_bin.parent.mkdir(parents=True, exist_ok=True)
+            import shutil
+            shutil.copy2(executable, cached_bin)
+        except OSError:
+            pass
     return executable
 
 

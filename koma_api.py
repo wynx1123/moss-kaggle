@@ -199,7 +199,10 @@ _COMFY_PORT_PICK_LOCK = asyncio.Lock()
 async def _acquire_comfy_port():
     llm = globals().get('LLM_MANAGER')
     if llm and not llm.image_allowed():
-        raise InputError('当前处于大模型独占模式，请先停止 LLM 再运行图像或视频')
+        if os.environ.get('KOMA_LLM_AUTO_YIELD', '1') == '1' and llm.active_chats == 0 and llm.phase == 'ready':
+            await llm.stop()
+        else:
+            raise InputError('当前处于大模型独占模式，请先停止 LLM 再运行图像或视频')
     async with GPU_LOCK:
         if llm and not llm.image_allowed():
             raise InputError('大模型正在切换独占模式，请稍后重试')
@@ -1398,6 +1401,8 @@ async def health():
     return {"status": "ok" if ok else "degraded", "comfy": COMFY, "comfy_ready": comfy_ok,
             "llm_ready": llm_ready, "capabilities": (['image','video'] if comfy_ok else []) + (['llm'] if llm_ready else []),
             "comfy_ports": list(COMFY_URLS), "max_concurrency": len(COMFY_URLS),
+            "cached_models": [item["name"] for item in MODEL_CACHE.status().get("items", [])] if globals().get("MODEL_CACHE") else [],
+            "loaded_llm": LLM_MANAGER.config.get("model") if llm_ready else None,
             **gpu_info,
             "unet": UNET, "clip": CLIP, "vae": VAE, "lora": LORA, "lora_strength": LORA_STR,
             "lora_clip": LORA_CLIP_STR, "turbo": TURBO,

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#111110" />
+  <title>Koma Studio · 画格工坊</title>
+  <base href="__BASE__/">
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="studio.css?v=703e8976e0f8" />
+  <link rel="stylesheet" href="studio-app.css?v=703e8976e0f8" />
+  <script src="studio.js?v=703e8976e0f8"></script>
+  <script src="power_controls.js?v=703e8976e0f8"></script>
+  <script src="progress.js?v=703e8976e0f8"></script>
+  <script src="artist_library.js?v=703e8976e0f8"></script>
+<link rel="stylesheet" href="cloudflare.css?v=703e8976e0f8">
+<script src="cloudflare-routes.js?v=703e8976e0f8"></script>
+<script defer src="cloudflare.js?v=703e8976e0f8"></script>
+</head>
+<body class="ms-v2-host">
+  <div id="root"></div>
+  <script>
+    (function () {
+      'use strict';
+      const PHASES = {
+        checking:  ["检查状态中", "busy", "正在核对平台状态"],
+        off:       ["已关机",     "off",  "点击启动 GPU"],
+        booting:   ["开机中",     "busy", "正在申请 GPU"],
+        deploying: ["部署中",     "busy", "正在准备运行环境"],
+        ready:     ["就绪",       "ok",   "可以生图"],
+        stopping:  ["关机中",     "busy", "正在等待平台确认释放 GPU"],
+        error:     ["出错",       "err",  "请查看引擎状态提示"]
+      };
+      window.galleryIdentity = window.galleryIdentity || function (it) {
+        if (!it) return '';
+        if (it.provider && it.name) return it.provider + ':' + it.name;
+        return String(it.id || it.name || it.url || '');
+      };
+      window.KomaStudioBridge = {
+        PHASES: PHASES,
+        presentStatus: function (s) {
+          const runtimeView = window.KomaRuntimeStatus.presentation(s);
+          const entry = PHASES[s && s.phase] || ["未知", "", ""];
+          const label = runtimeView.queued ? runtimeView.phaseLabel : entry[0];
+          return Object.assign({}, runtimeView, { label: label, tone: entry[1], fallbackHint: entry[2] });
+        }
+      };
+      window.KomaEdgeRoutes.install();
+/* ---------------- 启动 ---------------- */
+    })();
+  </script>
+  <script type="module" src="studio-app.js?v=703e8976e0f8"></script>
+</body>
+</html>

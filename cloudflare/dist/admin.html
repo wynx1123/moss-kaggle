@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<base href="__BASE__/">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#111110" />
+<title>Koma Studio · 管理</title>
+<style>
+  :root{
+    --bg:#111110; --panel:#191917; --panel2:#141413; --line:rgba(240,238,232,.11);
+    --txt:#f0eee8; --muted:#9a968c; --accent:#e2623c; --accent2:#c7512e;
+    --ok:#36b37e; --warn:#d99a26; --bad:#e05252;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{
+    margin:0;background:var(--bg);
+    color:var(--txt);font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    padding:14px 14px 40px;max-width:860px;margin:0 auto;
+  }
+  h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.01em}
+  .top{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+  .logo{width:30px;height:30px;border-radius:7px;background:#1e1d1b;border:1px solid var(--line);color:var(--accent);display:grid;place-items:center;font-size:14px;font-weight:750}
+  .pill{font-size:12px;padding:5px 10px;border-radius:999px;background:#1b2434;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+  .pill.on{color:#0b2c1c;background:var(--ok);border-color:transparent;font-weight:700}
+  .pill.busy{color:#3a2a00;background:var(--warn);border-color:transparent;font-weight:700}
+  .pill.err{color:#3a0b0b;background:var(--bad);border-color:transparent;font-weight:700}
+  .actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:0 0 auto}
+  .navbtn{font:inherit;font-size:12.5px;line-height:1;padding:8px 10px;border-radius:10px;background:var(--panel2);
+    border:1px solid var(--line);color:var(--muted);text-decoration:none;font-weight:600;cursor:pointer;
+    white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+  .navbtn:hover{color:var(--txt);border-color:var(--accent)}
+  .navbtn:active{transform:scale(.97)}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+  .row{display:flex;gap:10px}
+  .row>*{flex:1}
+  button{font:inherit;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--txt);
+    padding:12px;font-weight:600;cursor:pointer}
+  button:active{transform:scale(.985)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .btn-primary{background:#f0eee8;border:none;color:#111110}
+  .btn-on{background:#16301f;border-color:#24512f;color:#9df3c2}
+  .btn-off{background:#2d1a1c;border-color:#5a2a2f;color:#ffb3b3}
+
+  .meta{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);margin-top:10px;gap:8px;flex-wrap:wrap}
+  .meta:first-child{margin-top:0}
+  .hint{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.5}
+  .kv{display:flex;gap:12px;justify-content:space-between;padding:7px 0;border-bottom:1px dashed #1c2637;font-size:13.5px}
+  .kv:last-of-type{border-bottom:0}
+  .kv span{color:var(--muted);flex:none}
+  .kv b{font-weight:600;text-align:right;word-break:break-all}
+
+  .wfrow{border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px;background:var(--panel2)}
+  .wfhead{display:flex;gap:8px;align-items:center}
+  .wfname{flex:1;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wfname.active{color:var(--ok);font-weight:650}
+  .wftag{font-size:11px;color:#0b2c1c;background:var(--ok);border-radius:999px;padding:2px 7px;font-weight:700;flex:none}
+  .wfbtns{display:flex;gap:6px;flex:none}
+  .wfbtns button{padding:6px 9px;font-size:12px;border-radius:9px}
+  .wfmsg{font-size:12px;margin-top:8px;color:var(--muted);white-space:pre-wrap;word-break:break-all}
+  .wfmsg.good{color:var(--ok)}
+  .wfmsg.bad{color:var(--warn)}
+
+  .logbox{background:#080c13;border:1px solid var(--line);border-radius:12px;padding:10px;
+    font:11.5px/1.55 ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;color:#b9c8e2;
+    max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:8px 0 0}
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;background:#0a1119;
+    border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:12px;word-break:break-all}
+  .copyline{background:#080c13;border:1px solid var(--line);border-radius:10px;padding:9px 10px;margin-top:4px;
+    overflow:auto;white-space:nowrap}
+  .copyline code{background:transparent;border:0;padding:0}
+  .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;background:#22182a;border:1px solid #4a2b52;
+    color:#ffd9f2;padding:10px 14px;border-radius:12px;font-size:13px;max-width:88vw;display:none;z-index:99}
+</style>
+<link rel="stylesheet" href="studio.css?v=703e8976e0f8" />
+<script src="studio.js?v=703e8976e0f8"></script>
+<script src="power_controls.js?v=703e8976e0f8"></script>
+<link rel="stylesheet" href="cloudflare.css?v=703e8976e0f8">
+<script src="cloudflare-routes.js?v=703e8976e0f8"></script>
+<script defer src="cloudflare.js?v=703e8976e0f8"></script>
+</head>
+<body class="admin-page">
+
+<div class="top">
+  <div class="logo">K</div>
+  <h1>Koma Studio · 管理</h1>
+  <div class="actions">
+    <a class="navbtn" href="./">首页</a>
+    <button class="navbtn" id="btnLogout" style="padding:8px 10px">退出</button>
+  </div>
+  <div class="pill" id="pill">读取中…</div>
+</div>
+
+<!-- 状态 -->
+<div class="card">
+  <div class="row" style="margin-bottom:10px">
+    <button class="btn-on"  id="btnOn">开机</button>
+    <button class="btn-off" id="btnOff">关机</button>
+  </div>
+  <div class="kv"><span>当前 phase</span><b id="stPhase">—</b></div>
+  <div class="kv"><span id="stPlatformLabel">Kaggle kernel</span><b id="stKernel">—</b></div>
+  <div class="kv"><span>上游 URL</span><b id="stUrl">—</b></div>
+  <div class="kv"><span>运行时长</span><b id="stElapsed">—</b></div>
+  <div class="kv"><span>详情</span><b id="stDetail">—</b></div>
+  <a class="btn" id="adminCancelLink" hidden target="_blank" rel="noopener">到平台确认停止 ↗</a>
+  <div class="hint" id="stError"></div>
+</div>
+
+<!-- 工作流管理 -->
+<div class="card">
+  <div class="meta"><span>工作流管理</span><span id="wfActive">—</span></div>
+  <div id="wfList"></div>
+  <div class="row" style="margin-top:10px">
+    <button id="wfRefresh">刷新列表</button>
+    <button id="wfCheckAll" class="btn-primary">校验当前</button>
+    <button id="wfOff">切回内置</button>
+  </div>
+  <div class="hint">工作流保存在当前部署的存储中；「校验」不会切换当前流程，检查通过才能启用。下载来源、名称映射及导出分享可在首页「工作流」卡片管理。</div>
+</div>
+
+<!-- 运行信息 -->
+<div class="card">
+  <div class="meta"><span>运行信息</span><button class="navbtn" id="btnInfoRefresh">刷新</button></div>
+  <div class="kv"><span>控制台版本</span><b id="ifVersion">—</b></div>
+  <div class="kv"><span>启动时间</span><b id="ifStart">—</b></div>
+  <div class="kv"><span>已运行</span><b id="ifUptime">—</b></div>
+  <div class="kv"><span>Python 版本</span><b id="ifPython">—</b></div>
+  <div class="kv"><span>KOMA_KERNEL</span><b id="ifKernel">—</b></div>
+  <div class="kv"><span>上游健康检查</span><b id="ifHealth">—</b></div>
+  <div class="kv"><span>Bearer 通道</span><b id="ifApiKey">—</b></div>
+  <div class="hint">面板最近 100 行日志（INFO 及以上，环形缓冲 200 行）：</div>
+  <pre class="logbox" id="ifLog">加载中…</pre>
+</div>
+
+<!-- 危险操作 -->
+<div class="card">
+  <div class="meta"><span>危险操作</span><span>POST /api/admin/force-power</span></div>
+  <div class="row" style="margin-top:10px">
+    <button class="btn-on"  id="btnForceOn">强制开机</button>
+    <button class="btn-off" id="btnForceOff">强制关机</button>
+  </div>
+  <div class="hint" id="forcePowerHint">开机由当前平台分配 GPU 并准备模型；关机保存停止请求，以所属平台确认释放为准。</div>
+</div>
+
+<!-- API 用法 -->
+<div class="card">
+  <div class="meta"><span>API 用法</span><button class="navbtn" id="btnCopyCurl">复制 curl</button></div>
+  <div class="hint" style="margin-top:4px">Base URL</div>
+  <div class="copyline"><code id="apiBase">—</code></div>
+  <div class="hint" style="margin-top:12px">curl 示例（生图接口，Bearer 鉴权，第三方客户端用）：</div>
+  <pre class="logbox" id="apiCurl">—</pre>
+  <div class="hint">OpenAI 客户端 Base URL 使用上方地址加 <code>/v1</code>；NovelAI 协议客户端使用上方地址。标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;KOMA_API_KEY&gt;</code>。<code>/api/generate</code> 用于网页，强制返回图片直链；标准接口保留请求的返回格式。管理接口只认登录 cookie。</div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const PHASES = {
+  checking:  ["检查中", "pill busy"],
+  off:       ["已关机", "pill"],
+  booting:   ["启动中", "pill busy"],
+  deploying: ["部署中", "pill busy"],
+  ready:     ["就绪", "pill on"],
+  stopping:  ["关机中", "pill busy"],
+  error:     ["出错", "pill err"]
+};
+
+let busy = false;
+let toastTimer = null;
+let lastWorkflow = null;
+let apiCurlText = "";
+const wfNotes = {};          // 工作流名 -> {cls, text}
+
+function toast(msg, ms) {
+  const t = $("#toast");
+  t.textContent = window.KomaRuntimeStatus.errorMessage(msg);
+  t.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.display = "none"; }, ms || 3600);
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+  const m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  if (d) return d + " 天 " + h + " 小时";
+  if (h) return h + " 小时 " + m + " 分";
+  if (m) return m + " 分 " + s + " 秒";
+  return s + " 秒";
+}
+
+async function apiFetch(url, opts) {
+  const r = await fetch(url, opts || {});
+  if (r.status === 401) {
+    location.href = "login";
+    throw new Error("unauthorized");
+  }
+  return r;
+}
+
+async function apiJson(url, opts) {
+  const r = await apiFetch(url, opts);
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = { error: "HTTP " + r.status }; }
+  return { r: r, j: j };
+}
+
+/* ---------------- 状态 ---------------- */
+let statusPending = null;
+let currentRuntimeProvider = window.KomaRuntimeStatus.providerOf();
+function refreshStatus() {
+  if (!statusPending) statusPending = readStatus().finally(() => { statusPending = null; });
+  return statusPending;
+}
+async function readStatus() {
+  try {
+    const res = await apiJson("api/status", {signal:AbortSignal.timeout(8000)});
+    if (!res.r.ok) throw new Error("HTTP " + res.r.status);
+    const s = res.j;
+    const runtimeView = window.KomaRuntimeStatus.presentation(s);
+    currentRuntimeProvider = runtimeView.provider;
+    const p = PHASES[s.phase] || ["未知", "pill"];
+    const pill = $("#pill");
+    pill.textContent = runtimeView.queued ? runtimeView.phaseLabel : p[0];
+    pill.className = p[1];
+    $("#stPhase").textContent = s.phase || "—";
+    $("#stKernel").textContent = s.kernel || s.kaggle || "—";
+    $("#stPlatformLabel").textContent = currentRuntimeProvider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
+    $("#stUrl").textContent = s.url || "—";
+    $("#stElapsed").textContent = s.phase === "off" ? "—" : fmtDur(s.elapsed);
+    $("#stDetail").textContent = window.KomaRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || "—";
+    $("#stError").textContent = runtimeView.error ? ("最近错误：" + runtimeView.error) : "";
+    const link = $("#adminCancelLink"); link.hidden = !runtimeView.showStopLink;
+    link.href = runtimeView.stopLink; link.textContent = runtimeView.stopLabel;
+    $("#forcePowerHint").textContent = runtimeView.powerSummary;
+    $("#btnOn").disabled  = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || (s.phase !== "off" && s.phase !== "error");
+    $("#btnOff").disabled = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
+    $("#btnForceOn").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
+    $("#btnForceOff").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
+    $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : (runtimeView.queued && s.phase !== "ready") || s.phase === "booting" ? "取消排队" : "关机";
+  } catch (e) {
+    if (String(e.message) === "unauthorized") return;
+    const pill = $("#pill");
+    pill.textContent = "离线";
+    pill.className = "pill err";
+  }
+}
+
+async function power(action) {
+  if (busy) return;
+  busy = true;
+  try {
+    const res = await apiJson("api/power", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: action })
+    });
+    toast(res.j.msg || res.j.error || "已发送");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("请求失败：" + e.message);
+  } finally {
+    busy = false;
+    refreshStatus();
+  }
+}
+
+async function forcePower(action) {
+  if (busy) return;
+  if (!confirm((action === "on" ? "强制开机" : "强制关机") + "？将请求 " + (currentRuntimeProvider === 'colab' ? 'Colab' : 'Kaggle') + " 处理本部署的 GPU；释放仍需平台确认。")) return;
+  busy = true;
+  try {
+    const res = await apiJson("api/admin/force-power", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: action })
+    });
+    toast(res.j.msg || res.j.error || "已发送");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("请求失败：" + e.message);
+  } finally {
+    busy = false;
+    refreshStatus();
+  }
+}
+
+/* ---------------- 工作流 ---------------- */
+function renderWorkflow(j) {
+  lastWorkflow = j;
+  let offlineSelection = false;
+  try {offlineSelection = JSON.parse(document.getElementById('koma-edge-config')?.textContent || '{}').deployment === 'cloudflare';} catch {}
+  const canSelect = j.online || offlineSelection;
+  $("#wfActive").textContent = j.active ? (j.runtime_verified ? "GPU 已确认生效：" : "已保存选择，待 GPU 验证：") + j.active : "内置流程";
+  const list = $("#wfList");
+  if (!j.names || !j.names.length) {
+    list.innerHTML = '<div class="hint" style="margin:10px 0 0">还没有上传过工作流（回到首页「工作流」卡片上传即可）。</div>';
+    return;
+  }
+  list.innerHTML = j.names.map(function (name) {
+    const n = esc(name);
+    const note = wfNotes[name];
+    return '<div class="wfrow">' +
+      '<div class="wfhead">' +
+        '<span class="wfname' + (name === j.active ? " active" : "") + '" title="' + n + '">' + n + '</span>' +
+        (name === j.active ? '<span class="wftag">' + (j.runtime_verified ? '已生效' : '待恢复') + '</span>' : "") +
+        '<span class="wfbtns">' +
+          '<button data-use="' + n + '"' + (canSelect ? '' : ' disabled') + '>' + (!j.online && offlineSelection ? '选择待开机' : '启用') + '</button>' +
+          '<button data-check="' + n + '">校验</button>' +
+          '<button data-del="' + n + '">删除</button>' +
+        '</span>' +
+      '</div>' +
+      (note ? '<div class="wfmsg ' + note.cls + '">' + esc(note.text) + '</div>' : "") +
+    '</div>';
+  }).join("");
+  list.querySelectorAll("[data-use]").forEach(function (b) { b.onclick = function () { wfUse(b.dataset.use); }; });
+  list.querySelectorAll("[data-check]").forEach(function (b) { b.onclick = function () { wfCheck(b.dataset.check); }; });
+  list.querySelectorAll("[data-del]").forEach(function (b) { b.onclick = function () { wfDelete(b.dataset.del); }; });
+}
+
+async function loadWorkflow() {
+  try {
+    const res = await apiJson("api/workflows");
+    if (res.j.error) {
+      $("#wfActive").textContent = res.j.error;
+      $("#wfList").innerHTML = "";
+      return;
+    }
+    renderWorkflow(res.j);
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") {
+      $("#wfActive").textContent = "读不到工作流（上游不可达）";
+    }
+  }
+}
+
+async function wfUse(name) {
+  try {
+    const res = await apiJson("api/workflows/use", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: name })
+    });
+    toast(res.j.error || (res.j.runtime_verified === false ? "已保存选择，GPU 开机后验证并应用：" + name : "GPU 已确认启用：" + name));
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("启用失败：" + e.message);
+  }
+  loadWorkflow();
+}
+
+async function wfCheck(name) {
+  wfNotes[name] = { cls: "", text: "校验中…" };
+  if (lastWorkflow) renderWorkflow(lastWorkflow);
+  try {
+    const res = await apiJson("api/workflows/check", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({name: name})
+    });
+    const j = res.j;
+    if (j.error) {
+      wfNotes[name] = { cls: "bad", text: j.error };
+    } else {
+      const miss = [];
+      if (j.missing_nodes && j.missing_nodes.length) miss.push("缺节点：" + j.missing_nodes.join(", "));
+      if (j.missing_models && j.missing_models.length) miss.push("缺模型：" + j.missing_models.join(", "));
+      if (!j.verified) miss.push("机器未运行或校验失败，依赖尚未确认");
+      if (j.invalid_inputs && j.invalid_inputs.length) miss.push(j.invalid_inputs.join("\n"));
+      if (j.unverified_models && j.unverified_models.length) miss.push("部分自定义模型输入尚未确认");
+      wfNotes[name] = miss.length
+        ? { cls: "bad", text: miss.join("\n") }
+        : { cls: "good", text: "节点和模型齐全，可以直接跑" };
+    }
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") wfNotes[name] = { cls: "bad", text: "校验失败：" + e.message };
+  }
+  loadWorkflow();
+}
+
+async function wfDelete(name) {
+  if (!confirm("删除工作流 " + name + "？")) return;
+  try {
+    const res = await apiJson("api/workflows/" + encodeURIComponent(name), { method: "DELETE" });
+    toast(res.j.error || "已删除");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("删除失败：" + e.message);
+  }
+  delete wfNotes[name];
+  loadWorkflow();
+}
+
+async function wfOff() {
+  try {
+    const res = await apiJson("api/workflows/off", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    });
+    toast(res.j.error || "已切回内置流程");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("操作失败：" + e.message);
+  }
+  loadWorkflow();
+}
+
+async function wfCheckActive() {
+  try {
+    const j = (await apiJson("api/workflows")).j;
+    if (j.error) { toast(j.error); return; }
+    if (!j.active) { toast("当前用的是内置流程，没有可校验的工作流"); return; }
+    wfCheck(j.active);
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("校验失败：" + e.message);
+  }
+}
+
+/* ---------------- 运行信息 ---------------- */
+async function loadInfo() {
+  try {
+    const res = await apiJson("api/admin/info");
+    const j = res.j;
+    $("#ifVersion").textContent = j.version || "—";
+    $("#ifStart").textContent = j.started_at_text || "—";
+    $("#ifUptime").textContent = fmtDur(j.uptime);
+    $("#ifPython").textContent = j.python || "—";
+    $("#ifKernel").textContent = j.kernel || "—";
+    const h = j.upstream_health || {};
+    if (!h.at) {
+      $("#ifHealth").textContent = "尚未检查（机器没在跑时不做健康检查）";
+    } else {
+      $("#ifHealth").textContent = (h.ok ? "正常" : "异常") + " · " + (h.at_text || "") +
+        (h.detail ? " · " + h.detail : "");
+      $("#ifHealth").style.color = h.ok ? "var(--ok)" : "var(--warn)";
+    }
+    $("#ifApiKey").textContent = j.api_key_enabled
+      ? "已开启（标准生图接口及 /api/generate 接受 Bearer）"
+      : "未设置 KOMA_API_KEY（只接受登录 cookie）";
+    const lines = j.logs || [];
+    const box = $("#ifLog");
+    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    box.textContent = lines.length ? lines.join("\n") : "（暂无日志）";
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    if (String(e.message) === "unauthorized") return;
+    $("#ifLog").textContent = "读取运行信息失败：" + e.message;
+  }
+}
+
+/* ---------------- API 用法 ---------------- */
+function buildApiUsage() {
+  const base = new URL(".", document.baseURI).href.replace(/\/$/, "");
+  $("#apiBase").textContent = base;
+  const payload = '{"model":"moss-image","prompt":"an anime key visual, 1girl, silver hair, rooftop at dusk",' +
+    '"n":1,"size":"1024x1024","steps":8,"response_format":"url"}';
+  apiCurlText = [
+    "curl -X POST '" + base + "/api/generate' \\",
+    "  -H 'Content-Type: application/json' \\",
+    "  -H 'Authorization: Bearer $KOMA_API_KEY' \\",
+    "  -d '" + payload + "' \\",
+    "  -o out.json"
+  ].join("\n");
+  $("#apiCurl").textContent = apiCurlText;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e2) { /* ignore */ }
+    ta.remove();
+  }
+  toast("已复制");
+}
+
+/* ---------------- 绑定 ---------------- */
+$("#btnOn").onclick = function () { power("on"); };
+$("#btnOff").onclick = function () { power("off"); };
+$("#btnForceOn").onclick = function () { forcePower("on"); };
+$("#btnForceOff").onclick = function () { forcePower("off"); };
+$("#btnLogout").onclick = function () { location.href = "logout"; };
+$("#btnInfoRefresh").onclick = function () { loadInfo(); };
+$("#btnCopyCurl").onclick = function () { copyText(apiCurlText); };
+$("#wfRefresh").onclick = function () { loadWorkflow(); };
+$("#wfCheckAll").onclick = function () { wfCheckActive(); };
+$("#wfOff").onclick = function () { wfOff(); };
+
+buildApiUsage();
+refreshStatus();
+loadWorkflow();
+loadInfo();
+setInterval(refreshStatus, 3000);
+setInterval(function () { if (!document.hidden) loadInfo(); }, 10000);
+</script>
+<script src="runtime_switch.js?v=703e8976e0f8"></script>
+</body>
+</html>

@@ -104,7 +104,7 @@ def _endpoint(value):
 
 
 def validate_requirements(value):
-    if not isinstance(value, dict) or any(k not in ('min_vram', 'needs_video', 'needs_llm', 'mode') for k in value):
+    if not isinstance(value, dict) or any(k not in ('min_vram', 'needs_video', 'needs_llm', 'mode', 'preferred_models') for k in value):
         raise StudioError(400, '节点路由条件无效')
     out = {'min_vram': _number(value.get('min_vram', 0), 'min_vram', 0, 2048),
            'needs_video': _boolean(value.get('needs_video', False), 'needs_video'),
@@ -113,6 +113,11 @@ def validate_requirements(value):
     if mode not in ('image', 'video', 'llm', 'cheapest', 'balanced'):
         raise StudioError(400, '路由 mode 无效')
     out['mode'] = mode
+    if 'preferred_models' in value:
+        models = value['preferred_models']
+        if not isinstance(models, list) or len(models) > 20 or any(not isinstance(m, str) or len(m) > 240 for m in models):
+            raise StudioError(400, 'preferred_models 格式无效')
+        out['preferred_models'] = [m.strip() for m in models if m.strip()]
     return out
 
 
@@ -133,7 +138,7 @@ def validate_settings(value, previous=None):
     if not isinstance(value, dict) or any(k not in DEFAULT_SETTINGS for k in value):
         raise StudioError(400, '工作室设置格式无效')
     out = copy.deepcopy(previous or DEFAULT_SETTINGS)
-    allowed = {'llm': {'repo', 'filename', 'sha256', 'size', 'context_length', 'gpu_layers', 'mode', 'model'},
+    allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'size', 'context_length', 'gpu_layers', 'mode', 'model'},
                'cache': {'max_gb', 'low_watermark_gb', 'sources', 'drive_root', 'prefetch'},
                'budgets': {'enabled', 'daily_cu', 'session_cu', 'low_remaining_cu', 'low_remaining_kaggle_hours'}}
     for group, patch in value.items():
@@ -141,16 +146,27 @@ def validate_settings(value, previous=None):
             raise StudioError(400, f'{group} 设置字段无效')
         out[group].update(copy.deepcopy(patch))
     llm, cache, budget = out['llm'], out['cache'], out['budgets']
-    for key in ('repo', 'filename', 'model'):
+    for key in ('source', 'repo', 'filename', 'model'):
         if key in llm:
             llm[key] = _text(llm[key], key, 300)
+    if llm.get('source', 'hf') not in ('hf', 'r2', 'drive'):
+        raise StudioError(400, 'LLM source 应为 hf、r2 或 drive')
+    if 'url' in llm and llm['url']:
+        llm['url'] = _endpoint(llm['url'])
+        if urllib.parse.urlsplit(llm['url']).query:
+            raise StudioError(400, 'LLM 下载地址不能包含查询凭据')
     llm['sha256'] = _text(llm.get('sha256', ''), 'sha256', 64).lower()
     if llm['sha256'] and not re.fullmatch('[0-9a-f]{64}', llm['sha256']):
         raise StudioError(400, 'sha256 应为 64 位十六进制摘要')
     llm['context_length'] = _number(llm['context_length'], 'context_length', 512, 262144, True)
     llm['gpu_layers'] = _number(llm['gpu_layers'], 'gpu_layers', 0, 999, True)
-    if llm.get('filename') and (not llm['filename'].lower().endswith('.gguf') or '/' in llm['filename'] or '\\' in llm['filename']):
-        raise StudioError(400, '请选择 GGUF 文件名')
+    if llm.get('filename'):
+        fn = llm['filename']
+        parts = fn.split('/')
+        if (len(fn) > 240 or '\\' in fn or ':' in fn or fn.startswith('/')
+                or any(not part or part.startswith('.') for part in parts)
+                or not fn.lower().endswith('.gguf')):
+            raise StudioError(400, '请选择安全的 GGUF 文件路径')
     if 'size' in llm:
         llm['size'] = _number(llm['size'], 'size', 1, 500 * 1024**3, True)
     if llm['mode'] not in ('exclusive', 'coexist'):
@@ -364,6 +380,11 @@ class StudioStore:
                     out['account_id'] = _text(incoming['account_id'], 'account_id', 100, False)
                 for key, maximum in (('vram_gb', 2048), ('load', 1), ('cost_per_hour', 1e6)):
                     out[key] = _number(incoming.get(key, 0), key, 0, maximum)
+                if 'deploy_profile' in incoming:
+                    dp = incoming.get('deploy_profile') or 'hybrid'
+                    if dp not in ('hybrid', 'llm-only', 'image-lite', 'video'):
+                        raise StudioError(400, '节点 deploy_profile 无效')
+                    out['deploy_profile'] = dp
                 caps = incoming.get('capabilities', ['image'])
                 if not isinstance(caps, list) or any(v not in ('image', 'video', 'llm') for v in caps):
                     raise StudioError(400, '节点 capabilities 无效')
@@ -678,7 +699,9 @@ class StudioService:
                                 and (value not in ('image', 'video') or info.get('comfy_ready') is not False)]
                 health = {'online': online, 'checked_at': checked_at, 'capabilities': capabilities,
                           'vram_gb': _number(info.get('vram_total_gb', info.get('vram_gb', info.get('gpu_vram_gb', node.get('vram_gb', 0)))), 'vram_gb', 0, 2048),
-                          'load': _number(info.get('load', node.get('load', 0)), 'load', 0, 10000)}
+                          'load': _number(info.get('load', node.get('load', 0)), 'load', 0, 10000),
+                          'cached_models': [str(m) for m in (info.get('cached_models') or [])[:100] if isinstance(m, str)],
+                          'loaded_llm': info.get('loaded_llm') if isinstance(info.get('loaded_llm'), str) else None}
             except (httpx.HTTPError, ValueError, TypeError):
                 pass
         updated = self.store.put('nodes', node['id'], {**node, 'health': health})
@@ -689,6 +712,18 @@ class StudioService:
             raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
         requirements = validate_requirements(requirements)
         capability = 'llm' if requirements['needs_llm'] or requirements['mode'] == 'llm' else 'video' if requirements['needs_video'] or requirements['mode'] == 'video' else 'image'
+        stale = []
+        now_ms = time.time() * 1000
+        for node in self.store.listing('nodes'):
+            if node_id and node['id'] != node_id:
+                continue
+            if not node.get('enabled') or capability not in node.get('capabilities', []):
+                continue
+            if now_ms - node.get('health', {}).get('checked_at', 0) > 30000:
+                stale.append(node)
+        for node in stale:
+            self.health_node(node)
+        preferred = set(requirements.get('preferred_models') or [])
         with self.node_lock:
             candidates = []
             for node in self.store.listing('nodes'):
@@ -697,16 +732,17 @@ class StudioService:
                 if not node.get('enabled') or capability not in node.get('capabilities', []):
                     continue
                 health = node.get('health', {})
-                if time.time() * 1000 - health.get('checked_at', 0) > 30000:
-                    node = self.health_node(node)['item']
-                    health = node['health']
                 active = sum(1 for value in self.node_jobs.values() if value == node['id'])
                 load = health.get('load', node.get('load', 0)) + active
                 if (not health.get('online') or health.get('vram_gb', node.get('vram_gb', 0)) < requirements['min_vram']
                         or capability not in health.get('capabilities', node.get('capabilities', []))
                         or load >= node.get('max_concurrency', 1)):
                     continue
-                score = (node.get('cost_per_hour', 0), load) if requirements['mode'] == 'cheapest' else (load, node.get('cost_per_hour', 0))
+                cached = set(health.get('cached_models') or [])
+                if health.get('loaded_llm'):
+                    cached.add(health['loaded_llm'])
+                affinity = 0 if not preferred or preferred.intersection(cached) else 1
+                score = (affinity, node.get('cost_per_hour', 0), load) if requirements['mode'] == 'cheapest' else (affinity, load, node.get('cost_per_hour', 0))
                 candidates.append((score, node['id'], node))
             if not candidates:
                 raise StudioError(503, '没有符合显存、能力和负载条件的在线节点')
@@ -1556,12 +1592,24 @@ class StudioService:
             action = parts[1]
             node_id = body.get('node_id') or request.query_params.get('node_id')
             payload = {key: value for key, value in body.items() if key != 'node_id'}
-            if (domain == 'llm' and action not in ('status', 'config', 'start', 'stop')) or (domain == 'cache' and action not in ('status', 'config', 'fetch', 'cleanup')):
+            if (domain == 'llm' and action not in ('status', 'config', 'start', 'stop', 'switch')) or (domain == 'cache' and action not in ('status', 'config', 'fetch', 'cleanup', 'persist', 'resolve-hf')):
                 raise StudioError(404, '工作室操作不存在')
             if action == 'status' and method == 'GET':
                 return await asyncio.to_thread(self.call, 'GET', '/' + path, node_id=node_id)
             if method not in ('POST', 'PUT'):
                 raise StudioError(405, '请求方法不支持')
+            if domain == 'cache' and action == 'resolve-hf':
+                from model_cache import resolve_hf_repo
+                try:
+                    return await resolve_hf_repo(payload.get('repo', ''))
+                except ValueError as exc:
+                    raise StudioError(400, str(exc)) from None
+            if action == 'switch':
+                if self.budget_tripped:
+                    raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
+                saved = self.store.save_settings({'llm': payload.get('llm', payload)})
+                config = saved['llm']
+                return await asyncio.to_thread(self.call, 'POST', '/llm/switch', config, node_id=node_id)
             if action in ('config', 'start', 'fetch'):
                 if action == 'start' and self.budget_tripped:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')

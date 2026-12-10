@@ -112,11 +112,12 @@ class StudioNodes:
             if not access_path.exists():
                 _write_private_json(access_path, {'password': secrets.token_urlsafe(24),
                     'api_key': secret['api_key'], 'session_secret': secrets.token_urlsafe(32)})
+            deploy_profile = node.get('deploy_profile') or 'hybrid'
             kaggle = self.panel.ENGINE_SETUP.creds_dir / 'kaggle.json'
             if not kaggle.is_file():
                 kaggle = Path(self.panel.CFG['kaggle_cfg']) / 'kaggle.json'
-            if not kaggle.is_file() and create:
-                raise StudioError(409, '请先配置用于下载模型的 Kaggle 凭据')
+            if not kaggle.is_file() and create and deploy_profile != 'llm-only' and node.get('model_dataset') != 'none':
+                raise StudioError(409, '请先配置用于下载模型的 Kaggle 凭据（纯 LLM 节点无需 Kaggle 凭据）')
             env = dict(os.environ)
             env.update(GOOGLE_APPLICATION_CREDENTIALS=str(credentials_path),
                 KOMA_COLAB_STATE=str(state), KOMA_POWER_STATE_FILE=str(power_path),
@@ -128,6 +129,7 @@ class StudioNodes:
                 KOMA_COLAB_AUTO_QUEUE='1' if node.get('auto_queue') else '0',
                 KOMA_COLAB_MIN_VRAM_GB=str(node.get('min_vram_gb', 0)),
                 KOMA_DUAL_PORT='1' if node.get('dual_port') else '0',
+                KOMA_DEPLOY_PROFILE=deploy_profile,
                 KOMA_COLAB_MODEL_DATASET=node.get('model_dataset') or self.panel.ENGINE_SETUP.load_state().get('model_dataset') or DEFAULT_MODEL_DATASET)
             env['KOMA_COLAB_EXIT_WHEN_OFF'] = '1'
             control = ColabControl(state, python, Path(__file__).resolve().parents[1], power, env=env)

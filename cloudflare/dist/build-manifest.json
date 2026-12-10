@@ -1,0 +1,188 @@
+{
+  "revision": "703e8976e0f8",
+  "built_at": "2026-12-10T10:22:56.006Z",
+  "files": [
+    {
+      "path": "admin.html",
+      "bytes": 22774,
+      "sha256": "11ca0ff901b0c2f4238328c2fc1cfa3f7d2b81024135327950492c37ab2dff94",
+      "source_bytes": 22566,
+      "source_sha256": "21fcb298c8a7a2eae879e62f985fa029f7c1c584b8092312b1c5a8d7ae897b1c"
+    },
+    {
+      "path": "artist_library.js",
+      "bytes": 17075,
+      "sha256": "9c6d6cfe7e0250bbe59c5938e2bdd8fa7a8dabbe3a81279d3c63857cd67d053a",
+      "source_bytes": 17075,
+      "source_sha256": "9c6d6cfe7e0250bbe59c5938e2bdd8fa7a8dabbe3a81279d3c63857cd67d053a"
+    },
+    {
+      "path": "index.html",
+      "bytes": 2378,
+      "sha256": "64be0e28258f539f543cff9b77740fe7f115506d6ba501f76e1ac4efc15798f1",
+      "source_bytes": 2116,
+      "source_sha256": "c6c779db91bc887daab1e2a4fc509e70301d3dadb859b7a65f3a2a914cb01abb"
+    },
+    {
+      "path": "login.html",
+      "bytes": 3710,
+      "sha256": "eff7a93d7056f6c0cb1470a4e2eb237e3c7f3391dc6d92bc541841b0b4bead4d",
+      "source_bytes": 3508,
+      "source_sha256": "9e64e6e5c9ea307fbccf49affb2918a47e30dfbe2659d2dac05e90e119d5d479"
+    },
+    {
+      "path": "manifest.webmanifest",
+      "bytes": 481,
+      "sha256": "b747d124884ba30acc2242204a1e89923168813004c0ee1d3fe4243cd08e4f84",
+      "source_bytes": 481,
+      "source_sha256": "b747d124884ba30acc2242204a1e89923168813004c0ee1d3fe4243cd08e4f84"
+    },
+    {
+      "path": "power_controls.js",
+      "bytes": 10866,
+      "sha256": "890369771fb0787effac4c9ab4b83713528f1e3f0db98d35a1c82eadfd93b592",
+      "source_bytes": 10866,
+      "source_sha256": "890369771fb0787effac4c9ab4b83713528f1e3f0db98d35a1c82eadfd93b592"
+    },
+    {
+      "path": "progress.js",
+      "bytes": 5792,
+      "sha256": "921b9fcd00936c76c760941256f5ab9a109034e643b7d9c8aa271023ed5e6924",
+      "source_bytes": 5792,
+      "source_sha256": "921b9fcd00936c76c760941256f5ab9a109034e643b7d9c8aa271023ed5e6924"
+    },
+    {
+      "path": "prompt_library.js",
+      "bytes": 11910,
+      "sha256": "09f94361a0f9a6abf5acb88e0054c5356cad315b9bd9e460d0ea5de455539b88",
+      "source_bytes": 11910,
+      "source_sha256": "09f94361a0f9a6abf5acb88e0054c5356cad315b9bd9e460d0ea5de455539b88"
+    },
+    {
+      "path": "runtime_switch.js",
+      "bytes": 1021,
+      "sha256": "51d555970d269cd130e3cf265e84900eb4e0cc8b60accaa22e21022e47d048d6",
+      "source_bytes": 1021,
+      "source_sha256": "51d555970d269cd130e3cf265e84900eb4e0cc8b60accaa22e21022e47d048d6"
+    },
+    {
+      "path": "studio-app.css",
+      "bytes": 39528,
+      "sha256": "2e0b10b901152c9da4cc90019d40a1f9310bb008790f4ae08c38473b6dfcd870",
+      "source_bytes": 39528,
+      "source_sha256": "2e0b10b901152c9da4cc90019d40a1f9310bb008790f4ae08c38473b6dfcd870"
+    },
+    {
+      "path": "studio-app.js",
+      "bytes": 559508,
+      "sha256": "8fc657bb754732e48b32cfd0c3d73c0179724b82bda9caa194d3f7bde29de19d",
+      "source_bytes": 559508,
+      "source_sha256": "8fc657bb754732e48b32cfd0c3d73c0179724b82bda9caa194d3f7bde29de19d"
+    },
+    {
+      "path": "studio.css",
+      "bytes": 24320,
+      "sha256": "7b7f557083db1dd88596597e5b2587d27047f492a946b7cdf9e46e003d111b37",
+      "source_bytes": 24320,
+      "source_sha256": "7b7f557083db1dd88596597e5b2587d27047f492a946b7cdf9e46e003d111b37"
+    },
+    {
+      "path": "studio.js",
+      "bytes": 16126,
+      "sha256": "a898aa6158a7c9117bb08fcd25da2894df39edc87b36cc6c48c273a4c21d0aca",
+      "source_bytes": 16126,
+      "source_sha256": "a898aa6158a7c9117bb08fcd25da2894df39edc87b36cc6c48c273a4c21d0aca"
+    },
+    {
+      "path": "workflow_install.js",
+      "bytes": 9956,
+      "sha256": "5f9a48c182063f2ca37772d2ba5b4e17273bc38159479f91f82062e87914b65d",
+      "source_bytes": 9956,
+      "source_sha256": "5f9a48c182063f2ca37772d2ba5b4e17273bc38159479f91f82062e87914b65d"
+    },
+    {
+      "path": "prompt_catalog.json",
+      "bytes": 382363,
+      "sha256": "786192caf20abe440828c63eee6a80b5e9c85bfea2da7b3d4ffabe55a8819f3d",
+      "source_bytes": 382363,
+      "source_sha256": "786192caf20abe440828c63eee6a80b5e9c85bfea2da7b3d4ffabe55a8819f3d"
+    },
+    {
+      "path": "prompt-library.js",
+      "bytes": 11910,
+      "sha256": "09f94361a0f9a6abf5acb88e0054c5356cad315b9bd9e460d0ea5de455539b88",
+      "source_bytes": 11910,
+      "source_sha256": "09f94361a0f9a6abf5acb88e0054c5356cad315b9bd9e460d0ea5de455539b88"
+    },
+    {
+      "path": "wallpapers/anime.webp",
+      "bytes": 70704,
+      "sha256": "dbd3f9b89894a94345827e3a3aa365f2da37bbe848e82b6df58b3e9fbaefe8d1",
+      "source_bytes": 70704,
+      "source_sha256": "dbd3f9b89894a94345827e3a3aa365f2da37bbe848e82b6df58b3e9fbaefe8d1"
+    },
+    {
+      "path": "wallpapers/dusk.svg",
+      "bytes": 1059,
+      "sha256": "7dfe2c56a6c791beead31b93ecf6d37905e1e3166b37e39db9752686e1558a8f",
+      "source_bytes": 1059,
+      "source_sha256": "7dfe2c56a6c791beead31b93ecf6d37905e1e3166b37e39db9752686e1558a8f"
+    },
+    {
+      "path": "wallpapers/mist.svg",
+      "bytes": 875,
+      "sha256": "cbc873cfab3acc906278f9f83a018a7c38997f5dbd3aff9d4f4e38be569f3b9e",
+      "source_bytes": 875,
+      "source_sha256": "cbc873cfab3acc906278f9f83a018a7c38997f5dbd3aff9d4f4e38be569f3b9e"
+    },
+    {
+      "path": "cloudflare.html",
+      "bytes": 5955,
+      "sha256": "5bba710ca7de8a4207c1ade4b01dc9b1b2a34f4610533a53aed4685e70783e61",
+      "source_bytes": 5895,
+      "source_sha256": "a39ce6ad4d1b099d1e298cd7e8fb9904d20276bdbdaa290803f06c5304991f3d"
+    },
+    {
+      "path": "cloudflare.css",
+      "bytes": 10667,
+      "sha256": "02f3c6b1a46c1bc53ec8749d35bcf09a49d736f00b5666426a18bca6db0b6fb8",
+      "source_bytes": 10667,
+      "source_sha256": "02f3c6b1a46c1bc53ec8749d35bcf09a49d736f00b5666426a18bca6db0b6fb8"
+    },
+    {
+      "path": "cloudflare.js",
+      "bytes": 6308,
+      "sha256": "f3a798b1e7890628dbed7425313f5e19f6c25ea755c63b9cc53a62db99d6b085",
+      "source_bytes": 6308,
+      "source_sha256": "f3a798b1e7890628dbed7425313f5e19f6c25ea755c63b9cc53a62db99d6b085"
+    },
+    {
+      "path": "cloudflare-routes.js",
+      "bytes": 1797,
+      "sha256": "e39a14d0898188bd0ca7c6f37db951de798f56f5743a63d5013e20b3ad0540a1",
+      "source_bytes": 1797,
+      "source_sha256": "e39a14d0898188bd0ca7c6f37db951de798f56f5743a63d5013e20b3ad0540a1"
+    },
+    {
+      "path": "setup.html",
+      "bytes": 9277,
+      "sha256": "ba765190c23e9ca20db0dc7954b4044fdde8a86f3485f3093f19c07e91754133",
+      "source_bytes": 9037,
+      "source_sha256": "b30d653ae0092e9dfcabc5fd65c4786409db9e8b53510ae17f0fda2595cb7ec1"
+    },
+    {
+      "path": "setup.js",
+      "bytes": 13667,
+      "sha256": "276eb7d02d5998f7836c3a5413469385e7760ac65202c85f6870e3ab5315fcd1",
+      "source_bytes": 13667,
+      "source_sha256": "276eb7d02d5998f7836c3a5413469385e7760ac65202c85f6870e3ab5315fcd1"
+    },
+    {
+      "path": "setup.css",
+      "bytes": 5337,
+      "sha256": "3a397caf74e958393e268f59cb215b64242f24cc7e57b6f5a777c9002d06aa75",
+      "source_bytes": 5337,
+      "source_sha256": "3a397caf74e958393e268f59cb215b64242f24cc7e57b6f5a777c9002d06aa75"
+    }
+  ]
+}
