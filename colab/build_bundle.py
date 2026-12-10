@@ -2,9 +2,11 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,11 +48,11 @@ def source_path(root, relative):
     excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output", ".kaggle",
                 "node_modules", "dist", ".wrangler", "test-results", "_klog", ".wfout",
                 ".playwright-mcp", "workflow_data", "server-data", "colab-private", "kaggle-private",
-                "credentials", "docker-data"}
+                "credentials", "docker-data", ".gradle", "build", "demo-dist"}
     if excluded.intersection(part.lower() for part in name.parts) or relative.lower().startswith("dataset/moss-models/"):
         return None
     filename = name.name.lower()
-    if (filename in {"kaggle.json", ".secret", ".panel.env", ".colab-panel.env", ".env", ".dev.vars",
+    if (filename in {"local.properties", "kaggle.json", ".secret", ".panel.env", ".colab-panel.env", ".env", ".dev.vars",
                      ".deploy.secrets.json", "wrangler.deploy.jsonc", "wrangler.local.jsonc",
                      "runtime-source.tar.gz", "runtime-source-manifest.json"}
             or filename.startswith(".env.") and filename != ".env.example"
@@ -99,15 +101,22 @@ def build_archive(root=ROOT):
     paths = source_files(root)
     manifest = json.dumps(paths, ensure_ascii=False, indent=2).encode("utf-8")
     # Keep fallback available in GitHub downloads as well as nested Colab archives.
-    (root / "colab/source-files.json").write_bytes(manifest)
-    output = root / "output/colab/koma-project.tar.gz"
+    manifest_path = root / "colab/source-files.json"
+    descriptor, temporary = tempfile.mkstemp(prefix='.sources-', dir=manifest_path.parent)
+    with os.fdopen(descriptor, 'wb') as stream:
+        stream.write(manifest)
+    Path(temporary).replace(manifest_path)
+    output = Path(os.environ.get('KOMA_COLAB_BUNDLE_PATH') or str(Path(os.environ.get('KOMA_COLAB_OUTPUT_DIR', str(root / 'output/colab'))) / 'koma-project.tar.gz'))
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(output, "w:gz") as archive:
+    descriptor, temporary = tempfile.mkstemp(prefix='.bundle-', dir=output.parent)
+    os.close(descriptor)
+    with tarfile.open(temporary, "w:gz") as archive:
         for relative in paths:
             archive.add(root / relative, arcname=relative, recursive=False)
         info = tarfile.TarInfo("colab/source-files.json")
         info.size = len(manifest)
         archive.addfile(info, io.BytesIO(manifest))
+    Path(temporary).replace(output)
     return {"archive": str(output), "files": len(paths), "bytes": output.stat().st_size}
 
 

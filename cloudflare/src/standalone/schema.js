@@ -12,7 +12,11 @@ CREATE TABLE IF NOT EXISTS gallery_projects (name TEXT PRIMARY KEY, created_at I
 CREATE TABLE IF NOT EXISTS generation_queue (id TEXT PRIMARY KEY, provider TEXT NOT NULL CHECK(provider IN ('kaggle','colab')), title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued', snapshot_json TEXT NOT NULL, progress_json TEXT, result_json TEXT, error TEXT NOT NULL DEFAULT '', do_job_id TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, started_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_generation_queue_order ON generation_queue(created_at DESC);
 CREATE TABLE IF NOT EXISTS queue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-INSERT OR IGNORE INTO queue_meta VALUES ('concurrency','1');`;
+INSERT OR IGNORE INTO queue_meta VALUES ('concurrency','1');
+CREATE TABLE IF NOT EXISTS studio_records (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
+CREATE TABLE IF NOT EXISTS usage_ledger (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, mode TEXT NOT NULL, timestamp INTEGER NOT NULL, remaining REAL, burn_rate REAL NOT NULL DEFAULT 0, consumed REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS usage_time ON usage_ledger(timestamp);
+`;
 const initialized = new WeakMap();
 export async function ensureSchema(env){
   if(!env.KOMA_DB)throw new Error('KOMA_DB binding is required');

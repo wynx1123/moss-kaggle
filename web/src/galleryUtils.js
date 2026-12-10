@@ -2,6 +2,7 @@
  * Pure utility helpers for Koma Studio v2.2 Gallery, Project Folders,
  * Tagging, Cloud Share Links, and Client-Side Filtering.
  */
+import { isVideoMedia } from './mediaUtils.js';
 
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const SLASH_RE = /[/\\]/;
@@ -95,6 +96,7 @@ export function filterGalleryItems(
     tagFilter = '',
     onlyFav = false,
     onlyCloud = false,
+    mediaFilter = 'all',
   } = {},
 ) {
   if (!Array.isArray(items)) return [];
@@ -103,6 +105,8 @@ export function filterGalleryItems(
 
   return items.filter((it) => {
     if (!it) return false;
+    if (mediaFilter === 'video' && !isVideoMedia(it)) return false;
+    if (mediaFilter === 'image' && isVideoMedia(it)) return false;
     if (providerFilter && providerFilter !== 'all' && (it.provider || 'kaggle') !== providerFilter) {
       return false;
     }

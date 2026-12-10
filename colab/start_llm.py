@@ -1,0 +1,94 @@
+"""Install a pinned CUDA llama-server and start an independent Colab LLM workspace."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+LLAMA_REVISION = '0a59041a37667478c8dd35f5b37ed264455372ef'
+
+
+def install(work, *, cpu=False):
+    source = work / 'llama.cpp'
+    executable = source / 'build/bin/llama-server'
+    stamp = source / '.koma-revision'
+    if executable.is_file() and stamp.is_file() and stamp.read_text() == LLAMA_REVISION + ('-cpu' if cpu else '-cuda'):
+        return executable
+    subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], check=True)
+    if not (source / '.git').is_dir():
+        subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', 'https://github.com/ggml-org/llama.cpp.git', str(source)], check=True)
+    subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], check=True)
+    subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], check=True)
+    subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
+                    '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF', '-DGGML_CUDA=' + ('OFF' if cpu else 'ON')], check=True)
+    subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], check=True)
+    stamp.write_text(LLAMA_REVISION + ('-cpu' if cpu else '-cuda'))
+    return executable
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', type=Path, required=True, help='Private JSON: repo, filename, sha256, size, context_length, gpu_layers')
+    parser.add_argument('--work', type=Path, default=Path('/content/koma-llm'))
+    parser.add_argument('--cpu', action='store_true')
+    args = parser.parse_args(argv)
+    config = json.loads(args.config.read_text(encoding='utf-8'))
+    args.work.mkdir(parents=True, exist_ok=True)
+    executable = install(args.work, cpu=args.cpu)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', str(ROOT / 'requirements.txt')], check=True)
+    access = args.work / 'access.json'
+    if not access.exists():
+        access.write_text(json.dumps({'password': secrets.token_urlsafe(20), 'api_key': secrets.token_urlsafe(32), 'session_secret': secrets.token_urlsafe(32)}))
+        access.chmod(0o600)
+    keys = json.loads(access.read_text())
+    env = dict(os.environ, PYTHONPATH=str(ROOT), KOMA_LLAMA_SERVER=str(executable), KOMA_LLM_ONLY='1',
+               KOMA_ENABLE_JOBS='1', KOMA_MODEL_CACHE=str(args.work / 'model-cache'), KOMA_OUT_DIR=str(args.work / 'api_out'),
+               KOMA_WF_DIR=str(args.work / 'workflows'), KOMA_API_KEY=keys['api_key'])
+    # PIDs are owned here and retained in private state; never adopt a process at an occupied port.
+    import socket
+    for port in (8000, 8090, 8081):
+        with socket.socket() as check:
+            if check.connect_ex(('127.0.0.1', port)) == 0:
+                raise RuntimeError('Port already occupied; stop the previous workspace before launching')
+    log = (args.work / 'gateway.log').open('ab')
+    gateway = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1', '--port', '8000'], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+    try:
+        for _ in range(120):
+            try:
+                urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()
+                break
+            except OSError:
+                if gateway.poll() is not None:
+                    raise RuntimeError('Gateway startup failed; inspect private gateway.log')
+                time.sleep(.5)
+        else:
+            raise RuntimeError('Gateway startup timed out')
+        def post(path, data):
+            request = urllib.request.Request('http://127.0.0.1:8000' + path, data=json.dumps(data).encode(), headers={'Authorization': 'Bearer ' + keys['api_key'], 'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=1800) as response:
+                return json.load(response)
+        post('/llm/config', config)
+        post('/llm/start', {})
+        env.update(KOMA_GATEWAY_KEY=keys['api_key'], KOMA_PANEL_PASSWORD=keys['password'], KOMA_SECRET=keys['session_secret'],
+                   KOMA_FORCE_URL='http://127.0.0.1:8000', KOMA_DATA_DIR=str(args.work / 'panel'), KOMA_RUNTIME_PROVIDER='colab')
+        panel = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'panel.panel:app', '--host', '0.0.0.0', '--port', '8081'], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+        (args.work / 'pids.json').write_text(json.dumps({'gateway': gateway.pid, 'panel': panel.pid}))
+    except BaseException:
+        gateway.terminate()
+        try: gateway.wait(timeout=20)
+        except subprocess.TimeoutExpired: gateway.kill(); gateway.wait()
+        raise
+    finally:
+        log.close()
+    print('LLM workspace ready on 8081; credentials are in ' + str(access))
+
+
+if __name__ == '__main__':
+    main()

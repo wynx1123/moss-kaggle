@@ -3,6 +3,7 @@ import {
   Layers, Upload, CheckCircle2, AlertTriangle, Download, Trash2, Play, RefreshCw, KeyRound, Wrench,
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
+import WorkflowForm from '../components/WorkflowForm.jsx';
 
 const SYNC_LABELS = {
   active: '已保存 · GPU 已确认生效',
@@ -240,7 +241,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
 
       {workflowState.sync_error && <div className="ms-alert warn">恢复异常：{workflowState.sync_error}</div>}
 
-      <div className="ms-draw-grid" style={{ gridTemplateColumns: 'minmax(280px, 0.85fr) minmax(0, 1.35fr)' }}>
+      <div className="ms-draw-grid ms-workflows-grid">
         {/* Left: Saved list & Upload form */}
         <div className="ms-stack">
           <div className="ms-card ms-stack">
@@ -516,6 +517,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
           )}
         </div>
       </div>
+      <WorkflowForm wf={selectedName} onToast={onToast}/>
     </div>
   );
 }

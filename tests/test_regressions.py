@@ -119,7 +119,7 @@ def test_compute_and_management_reject_anonymous(services, method, path, body):
     assert client.request(method, path, json=body).status_code == 401
 
 
-def test_authenticated_workflow_use_and_public_image(services, monkeypatch):
+def test_authenticated_workflow_use_and_private_image(services, monkeypatch):
     gateway, _ = services
     client = TestClient(gateway.app)
     headers = {"Authorization": "Bearer " + KEY}
@@ -130,8 +130,11 @@ def test_authenticated_workflow_use_and_public_image(services, monkeypatch):
     assert client.post("/workflow", json={"name": "saved", "workflow": wf, "use": False}, headers=headers).status_code == 200
     assert client.post("/workflow/use", json={"name": "saved"}, headers=headers).status_code == 200
     assert gateway.active_workflow_name() == "saved"
-    (gateway.OUT_DIR / "sample.png").write_bytes(b"png")
-    assert client.get("/files/sample.png").content == b"png"
+    name = "koma_123_12345678.png"
+    (gateway.OUT_DIR / name).write_bytes(b"png")
+    assert client.get("/files/" + name).status_code == 401
+    assert client.get("/files/" + name, headers=headers).content == b"png"
+    assert client.get("/files/sample.png", headers=headers).status_code == 404
 
 
 @pytest.mark.parametrize("body", [

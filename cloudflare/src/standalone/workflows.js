@@ -289,15 +289,17 @@ export async function runtimeFor(context) {
   return stub.snapshot(context.provider);
 }
 export async function gatewayFetch(context, path, { method = 'GET', body, runtime } = {}) {
-  runtime ??= await runtimeFor(context);
+  runtime ??= context.runtime || await runtimeFor(context);
   if (runtime.phase !== 'ready' || !runtime.url || !runtime.gateway_key) throw new WorkflowError('GPU 尚未就绪，请等待部署完成', 503);
   const target = new URL(runtime.url);
   if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.search || target.hash || target.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) throw new WorkflowError('GPU 网关地址无效', 503);
-  target.pathname = target.pathname.replace(/\/$/, '') + path;
+  const queryAt=path.indexOf('?');
+  target.pathname = target.pathname.replace(/\/$/, '') + (queryAt<0?path:path.slice(0,queryAt));
+  target.search=queryAt<0?'':path.slice(queryAt);
   const headers = { authorization: 'Bearer ' + runtime.gateway_key, accept: context.request?.headers.get('accept') ?? '*/*', 'x-koma-public-base': context.origin + context.base };
   if (body !== undefined) headers['content-type'] = 'application/json';
   // No retries or caller AbortSignal: a disconnect does not resubmit accepted compute.
-  const response = await fetch(target, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual' });
+  const response = await (context.fetcher || fetch)(target, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual' });
   if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw new WorkflowError('GPU 网关返回了非预期跳转', 502); }
   return response;
 }

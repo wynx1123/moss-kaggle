@@ -2,6 +2,7 @@
  * Unified API Client for both Python Server (FastAPI) and Standalone Cloudflare Workers.
  * Uses relative paths resolved against <base href="__BASE__/"> and reads #koma-edge-config.
  */
+import { inspectVideoFile, isVideoMedia, videoFileMime } from './mediaUtils.js';
 
 export function readEdgeConfig() {
   if (typeof document === 'undefined') return {};
@@ -82,6 +83,7 @@ function resolveProviderBasePrefix(provider, edgeConfig) {
 
 export function resolveGalleryImageUrl(item, statusProvider = 'kaggle', edgeConfig = readEdgeConfig()) {
   if (!item) return '';
+  if (globalThis.KOMA_DEMO_MODE && globalThis.KOMA_DEMO_IMAGE) return isVideoMedia(item) ? globalThis.KOMA_DEMO_VIDEO || '' : globalThis.KOMA_DEMO_IMAGE(item.name);
   if (item.url && /^(files\/|\/|https?:\/\/)/.test(item.url)) return item.url;
   const provider = item.provider || statusProvider || 'kaggle';
   const name = item.name;
@@ -92,6 +94,11 @@ export function resolveGalleryImageUrl(item, statusProvider = 'kaggle', edgeConf
 
 export function resolveGalleryThumbUrl(item, statusProvider = 'kaggle', edgeConfig = readEdgeConfig()) {
   if (!item) return '';
+  if (globalThis.KOMA_DEMO_MODE && globalThis.KOMA_DEMO_IMAGE) return globalThis.KOMA_DEMO_IMAGE(item.poster_name || item.name);
+  if (isVideoMedia(item)) {
+    if (!/^koma_\d{1,13}_[0-9a-f]{8}\.png$/i.test(item.poster_name || '')) return '';
+    return resolveGalleryThumbUrl({ ...item, name: item.poster_name, media_type: 'image', mime_type: 'image/png' }, statusProvider, edgeConfig);
+  }
   const name = item.name;
   if (!name) return resolveGalleryImageUrl(item, statusProvider, edgeConfig);
   const provider = item.provider || statusProvider || 'kaggle';
@@ -101,6 +108,8 @@ export function resolveGalleryThumbUrl(item, statusProvider = 'kaggle', edgeConf
 
 export function resolveGalleryPreviewUrl(item, statusProvider = 'kaggle', edgeConfig = readEdgeConfig()) {
   if (!item) return '';
+  if (globalThis.KOMA_DEMO_MODE && globalThis.KOMA_DEMO_IMAGE) return resolveGalleryImageUrl(item, statusProvider, edgeConfig);
+  if (isVideoMedia(item)) return resolveGalleryImageUrl(item, statusProvider, edgeConfig);
   const name = item.name;
   if (!name) return resolveGalleryImageUrl(item, statusProvider, edgeConfig);
   const provider = item.provider || statusProvider || 'kaggle';
@@ -122,7 +131,7 @@ export function extractFilenameFromUrl(url) {
     const parsed = new URL(url, typeof document !== 'undefined' ? document.baseURI : 'http://localhost/');
     const seg = parsed.pathname.split('/').filter(Boolean).pop() || '';
     const decoded = decodeURIComponent(seg);
-    return /^koma_\d+_[0-9a-f]{8}\.png$/i.test(decoded) ? decoded : null;
+    return /^koma_\d{1,13}_[0-9a-f]{8}\.(png|mp4|webm)$/i.test(decoded) ? decoded : null;
   } catch {
     return null;
   }
@@ -143,6 +152,53 @@ export async function generateWithProgress(payload, { signal, onProgress, onHear
 }
 
 export const StudioApi = {
+  getStudioSettings: () => apiRequest('api/studio/settings'),
+  saveStudioSettings: data => apiRequest('api/studio/settings', { method:'PUT', json:data }),
+  listConversations: () => apiRequest('api/studio/conversations'),
+  createConversation: data => apiRequest('api/studio/conversations', { method:'POST', json:data }),
+  getConversation: id => apiRequest('api/studio/conversations/'+encodeURIComponent(id)),
+  saveConversation: (id,data) => apiRequest('api/studio/conversations/'+encodeURIComponent(id), { method:'PUT', json:data }),
+  deleteConversation: id => apiRequest('api/studio/conversations/'+encodeURIComponent(id), { method:'DELETE' }),
+  getUsage: period => apiRequest('api/studio/usage?period='+encodeURIComponent(period || 'week')),
+  sampleUsage: data => apiRequest('api/studio/usage/sample', { method:'POST', json:data || {} }),
+  listStudioItems: kind => apiRequest('api/studio/'+kind),
+  createStudioItem: (kind,data) => apiRequest('api/studio/'+kind, { method:'POST', json:data }),
+  updateStudioItem: (kind,id,data) => apiRequest('api/studio/'+kind+'/'+encodeURIComponent(id), { method:'PUT', json:data }),
+  deleteStudioItem: (kind,id) => apiRequest('api/studio/'+kind+'/'+encodeURIComponent(id), { method:'DELETE' }),
+  studioAction: (kind,id,action,data={}) => apiRequest('api/studio/'+kind+(id?'/'+encodeURIComponent(id):'')+'/'+action, { method:'POST', json:data, timeoutMs:30000 }),
+  getWorkflowForm: wf => apiRequest('api/studio/workflow-form?wf='+encodeURIComponent(wf || '')),
+  saveWorkflowForm: data => apiRequest('api/studio/workflow-form', { method:'POST', json:data }),
+  getLineage: id => apiRequest('api/studio/lineage?id='+encodeURIComponent(id)),
+  exportBackup: () => apiRequest('api/studio/backup', { timeoutMs:60000 }),
+  importBackup: data => apiRequest('api/studio/backup', { method:'POST', json:data, timeoutMs:60000 }),
+  exportBackupArchive: async () => {
+    const response=await fetch('api/studio/backup?format=zip',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(300000)});
+    if(!response.ok){let error;try{error=await response.json();}catch{}throw new Error(extractErrorMessage(error?.error || error?.detail,'整站备份导出失败'));}
+    return response.blob();
+  },
+  importBackupArchive: file => apiRequest('api/studio/backup/archive',{method:'POST',body:file,headers:{'content-type':'application/zip'},timeoutMs:300000}),
+  getNodeStatus: id => apiRequest('api/studio/nodes/'+encodeURIComponent(id)+'/status',{timeoutMs:30000}),
+  getVideoProfiles: () => apiRequest('api/video/profiles', { timeoutMs: 15000 }),
+  getVideoCapabilities: () => apiRequest('api/video/capabilities', { timeoutMs: 20000 }),
+  validateVideo: (parameters) => apiRequest('api/video/validate', { method: 'POST', json: parameters }),
+  extractVideoFrames: (parameters) => apiRequest('api/video/extract-frames', { method: 'POST', json: parameters, timeoutMs: 120000 }),
+  stitchVideos: (parameters) => apiRequest('api/video/stitch', { method: 'POST', json: parameters, timeoutMs: 180000 }),
+  importGalleryMedia: async (file, { project = '' } = {}) => {
+    if (!videoFileMime(file)) return StudioApi.importGalleryImage(file, { project });
+    const inspected = await inspectVideoFile(file);
+    const posterResult = await StudioApi.importGalleryImage(new File([inspected.poster], 'video-poster.png', { type: 'image/png' }), { project });
+    const poster = posterResult.item || posterResult.items?.[0];
+    if (!poster?.name) throw new Error('封面未能保存到图库');
+    const metadata = { ...inspected.metadata, poster_name: poster.name, project };
+    const encoded = encodeURIComponent(JSON.stringify(metadata));
+    if (encoded.length > 16 * 1024) throw new Error('视频元数据超过 16 KiB');
+    try {
+      return await apiRequest('api/gallery/media', { method: 'POST', body: file, headers: { 'Content-Type': videoFileMime(file), 'X-Koma-Metadata': encoded }, timeoutMs: 180000 });
+    } catch (error) {
+      try { await StudioApi.deleteGalleryItem(poster); } catch {}
+      throw error;
+    }
+  },
   getStatus: () => apiRequest('api/status', { timeoutMs: 12000 }),
   getRecentResults: async () => {
     const response = await fetch('api/recent-results', {

@@ -12,3 +12,6 @@ CREATE TABLE IF NOT EXISTS generation_queue (id TEXT PRIMARY KEY, provider TEXT 
 CREATE INDEX IF NOT EXISTS idx_generation_queue_order ON generation_queue(created_at DESC);
 CREATE TABLE IF NOT EXISTS queue_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO queue_meta VALUES ('concurrency','1');
+CREATE TABLE IF NOT EXISTS studio_records (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
+CREATE TABLE IF NOT EXISTS usage_ledger (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, mode TEXT NOT NULL, timestamp INTEGER NOT NULL, remaining REAL, burn_rate REAL NOT NULL DEFAULT 0, consumed REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS usage_time ON usage_ledger(timestamp);

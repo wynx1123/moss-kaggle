@@ -6,15 +6,23 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test src/*.test.js"
+    "build:demo": "vite build --mode demo",
+    "test": "node --test src/*.test.js",
+    "test:e2e": "playwright test",
+    "test:visual": "playwright test tests/e2e/studio.visual.spec.js",
+    "test:visual:update": "playwright test tests/e2e/studio.visual.spec.js --update-snapshots",
+    "test:visual:guard": "node scripts/verify-visual-guard.mjs"
   },
   "dependencies": {
+    "fflate": "0.8.4",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@vitejs/plugin-react": "^4.3.4",
+    "openai": "6.37.0",
     "vite": "^6.0.0"
   }
 }

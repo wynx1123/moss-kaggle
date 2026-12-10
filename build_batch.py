@@ -6,7 +6,14 @@ import pathlib
 import textwrap
 
 HERE = pathlib.Path(__file__).parent
+JOBS_SRC = (HERE / "gateway_jobs.py").read_text(encoding="utf-8")
 API_SRC = (HERE / "koma_api.py").read_text(encoding="utf-8")
+CACHE_SRC = (HERE / "model_cache.py").read_text(encoding="utf-8")
+LLM_SRC = (HERE / "llm_runtime.py").read_text(encoding="utf-8")
+FORMS_SRC = (HERE / "workflow_forms.py").read_text(encoding="utf-8")
+MEDIA_SRC = (HERE / "media_runtime.py").read_text(encoding="utf-8")
+VIDEO_SRC = (HERE / "video_support.py").read_text(encoding="utf-8")
+VIDEO_RULES_SRC = (HERE / "panel/video_constraints.py").read_text(encoding="utf-8")
 SECURITY_SRC = (HERE / "koma_security.py").read_text(encoding="utf-8")
 WORKFLOW_SRC = (HERE / "workflow_support.py").read_text(encoding="utf-8")
 INSTALL_SRC = (HERE / "workflow_install.py").read_text(encoding="utf-8")
@@ -26,8 +33,9 @@ def md(t: str) -> dict:
 
 
 def code(t: str) -> dict:
+    source = t if t.startswith('%%writefile ') else t.strip("\n")
     return {"cell_type": "code", "execution_count": None, "metadata": {}, "outputs": [],
-            "source": t.strip("\n").splitlines(keepends=True)}
+            "source": source.splitlines(keepends=True)}
 
 
 CONFIG = f'''
@@ -109,7 +117,7 @@ import os, sys, subprocess, pathlib, time
 setup_started = time.perf_counter()
 print(subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv"],
                      capture_output=True, text=True).stdout)
-subprocess.run([sys.executable, "-m", "pip", "install", "-q", "fastapi>=0.115", "pydantic>=2,<3", "uvicorn[standard]", "httpx", "websockets>=15,<17"], check=True)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "fastapi>=0.115", "pydantic>=2,<3", "uvicorn[standard]", "httpx", "anyio>=4,<5", "websockets>=15,<17", "Pillow>=10,<12", "imageio-ffmpeg>=0.6,<1"], check=True)
 if not pathlib.Path(f"{COMFY_DIR}/main.py").exists():
     subprocess.run(["git", "clone", "--depth", "1",
                     "https://github.com/comfyanonymous/ComfyUI.git", COMFY_DIR], check=True)
@@ -371,6 +379,7 @@ import os, subprocess, sys, time, urllib.request
 
 env = dict(os.environ)
 env.update({
+    "KOMA_ENABLE_JOBS": "1",
     "COMFY_URL": f"http://127.0.0.1:{COMFY_PORT}",
     "KOMA_COMFY_ROOT": COMFY_DIR, "KOMA_COMFY_LOG": f"{WORK}/comfy.log",
     "KOMA_COMFY_PID_FILE": f"{WORK}/comfy.pid",
@@ -529,6 +538,13 @@ cells = [
     code("%%writefile /kaggle/working/koma_cleanup_guard.py\n" + CLEANUP_SRC),
     code("%%writefile /kaggle/working/koma_progress.py\n" + PROGRESS_SRC),
     code("%%writefile /kaggle/working/koma_api.py\n" + API_SRC),
+    code("%%writefile /kaggle/working/media_runtime.py\n" + MEDIA_SRC),
+    code("%%writefile /kaggle/working/video_support.py\n" + VIDEO_SRC),
+    code("%%writefile /kaggle/working/video_constraints.py\n" + VIDEO_RULES_SRC),
+    code("%%writefile /kaggle/working/model_cache.py\n" + CACHE_SRC),
+    code("%%writefile /kaggle/working/llm_runtime.py\n" + LLM_SRC),
+    code("%%writefile /kaggle/working/gateway_jobs.py\n" + JOBS_SRC),
+    code("%%writefile /kaggle/working/workflow_forms.py\n" + FORMS_SRC),
     md("## 6 启动网关"),
     code(GATEWAY),
     md("## 7 可选热身自测（默认跳过，首次用户任务再加载模型）"),

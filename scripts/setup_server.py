@@ -127,9 +127,11 @@ def prepare_batch(root, directory, kernel, dataset, control_url, topic):
         raise SetupError('Kernel 和模型数据集必须采用 账户/名称 格式')
     with tempfile.TemporaryDirectory(prefix='koma-server-build-') as stage:
         stage = Path(stage)
-        for name in ('build_batch.py', 'koma_api.py', 'koma_security.py', 'workflow_support.py',
+        for name in ('build_batch.py', 'koma_api.py', 'gateway_jobs.py', 'media_runtime.py', 'video_support.py', 'model_cache.py', 'llm_runtime.py', 'workflow_forms.py', 'koma_security.py', 'workflow_support.py',
                      'workflow_install.py', 'koma_cleanup_guard.py', 'koma_progress.py', 'koma_power.py'):
             shutil.copy2(root / name, stage / name)
+        (stage / 'panel').mkdir()
+        shutil.copy2(root / 'panel/video_constraints.py', stage / 'panel/video_constraints.py')
         checked([sys.executable, stage / 'build_batch.py'], stage)
         notebook = read_json(stage / 'batch/koma_batch.ipynb')
         found = 0

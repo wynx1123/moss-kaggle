@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const require=createRequire(new URL('../web/package.json',import.meta.url));
+const OpenAI=require('openai').default;
+const client=new OpenAI({apiKey:process.env.KOMA_TEST_SDK_KEY,baseURL:process.env.KOMA_TEST_SDK_URL,maxRetries:0});
+const request={model:'koma-llm',messages:[{role:'user',content:'hello'}]};
+const result=await client.chat.completions.create(request);
+assert.equal(result.choices[0].message.content,'world');
+const stream=await client.chat.completions.create({...request,stream:true});
+const chunks=[];
+for await (const chunk of stream)chunks.push(chunk);
+assert.equal(chunks[0].choices[0].delta.content,'world');
+assert.equal(chunks.at(-1).choices[0].finish_reason,'stop');
+const models=await client.models.list();
+assert.ok(models.data.some(item=>item.id==='koma-llm'));
+console.log('OpenAI JS SDK: nonstream, SSE and models passed');

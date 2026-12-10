@@ -107,7 +107,7 @@ def main():
                KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1.0', KOMA_SAMPLER='euler',
                KOMA_SCHEDULER='simple', KOMA_API_KEY=access['api_key'], KOMA_KERNEL=KERNEL,
                KOMA_OUT_DIR=str(WORK / 'api_out'), KOMA_WF_DIR=str(WORK / 'workflows'),
-               KOMA_TIMEOUT='1800')
+               KOMA_ENABLE_JOBS='1', KOMA_TIMEOUT='1800')
     start('gateway', [sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1',
                      '--port', '8000', '--log-level', 'warning'], ROOT, env,
           'http://127.0.0.1:8000/health')

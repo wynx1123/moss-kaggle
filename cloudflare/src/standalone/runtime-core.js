@@ -33,6 +33,7 @@ export function publicRuntime(state) {
   const { provider, phase, detail, endpoint, desired, policy, boot_at, since, confirmed_at, activity, quota,
     request_id, instance, last_error, runtime_url, queue_attempt, next_retry_at, gpu_accelerator, gpu_vram_gb, max_concurrency } = state;
   return { runtime_provider: provider, runtime_managed: true, provider, phase, detail, endpoint,
+    ...(state.node_id ? { node_id: state.node_id, account_id: state.account_id } : {}),
     desired, policy, power_policy: { ...policy, desired }, boot_at, since, confirmed_at, activity, quota, request_id, instance, last_error,
     runtime_url, stop_requested: desired === 'off' && phase !== 'off',
     queue_attempt: Number(queue_attempt || 0), next_retry_at: Number(next_retry_at || 0),
@@ -123,6 +124,36 @@ export class RuntimeController {
     return snapshot;
   }
   async publicSnapshot(provider) { return publicRuntime(await this.initialize(provider)); }
+  async bindManagedNode(nodeId) {
+    if (typeof nodeId !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(nodeId)) throw new RuntimeApiError('managed node id', 400);
+    const node = await (await import('./studio-store.js')).getRecord(this.env, 'nodes', nodeId);
+    if (!node?.managed || node.provider !== 'colab') throw new RuntimeApiError('managed Colab node unavailable', 404);
+    const state = await this.initialize('colab');
+    if (state.node_id && state.node_id !== nodeId || state.node_id && state.account_id !== node.account_id && (!['off','error'].includes(state.phase) || state.endpoint || state.pending_allocation)) throw new RuntimeApiError('managed node binding in use', 409);
+    await this.update({ node_id: nodeId, account_id: node.account_id,
+      ...(state.account_id !== node.account_id ? { start_config: {}, boot_at: 0 } : {}) }); return { ok: true };
+  }
+  async sampleUsage(provider, mode = 'idle') {
+    const state = await this.initialize(provider);
+    if (provider !== 'colab' || !['image','video','llm','idle'].includes(mode)) throw new RuntimeApiError('Colab consumption sampling unavailable', 400);
+    const config = state.node_id
+      ? { ...this.env, KOMA_COLAB_OAUTH: JSON.stringify(await (await import('./colab-oauth.js')).getColabAccountCredentials(this.env, state.account_id)) }
+      : { ...this.env, ...await this.configLoader(), ...state.start_config };
+    const client = new ColabClient(config, this.ctx.storage, this.fetch);
+    const raw = await client.call('ccu-info');
+    const remaining = raw.currentBalance ?? raw.current_balance ?? raw.remainingBalance ?? raw.remaining_balance ?? raw.balance ?? raw.ccu_balance ?? raw.remaining ?? raw.computeUnits ?? raw.compute_units;
+    const burn_rate = raw.consumptionRateHourly ?? raw.burnRate ?? raw.burn_rate ?? raw.consumptionRate ?? raw.consumption_rate ?? raw.currentConsumptionRate ?? 0;
+    if (typeof remaining !== 'number' || !Number.isFinite(remaining) || remaining < 0 || typeof burn_rate !== 'number' || !Number.isFinite(burn_rate) || burn_rate < 0) throw new RuntimeApiError('Colab consumption schema', 502);
+    let credentials; try { credentials = typeof config.KOMA_COLAB_OAUTH === 'string' ? JSON.parse(config.KOMA_COLAB_OAUTH) : config.KOMA_COLAB_OAUTH; } catch {}
+    const account_id = state.account_id || await (await import('./colab-oauth.js')).findColabAccountId(this.env, credentials) || 'colab_' + (await digest(credentials?.refresh_token || 'unconfigured')).slice(0, 16);
+    if(this.env.KOMA_DB){
+      const {saveRecord}=await import('./studio-store.js');
+      await saveRecord(this.env,'usage-node-mode',state.node_id||'primary-colab',{account_id,mode,timestamp:this.now(),boot_at:state.boot_at||0});
+      const active=(await this.env.KOMA_DB.prepare("SELECT json_extract(value,'$.mode') AS mode FROM studio_records WHERE kind='usage-node-mode' AND json_extract(value,'$.account_id')=? AND json_extract(value,'$.timestamp')>=?").bind(account_id,this.now()-150000).all()).results||[];
+      mode=['video','image','llm','idle'].find(candidate=>active.some(item=>item.mode===candidate))||mode;
+    }
+    return { account_id, mode, timestamp: this.now(), remaining, burn_rate };
+  }
   async settings(provider, changes) {
     const state = await this.initialize(provider);
     if (changes) await this.update({ policy: { ...state.policy, ...validatePolicy(changes) } });
@@ -141,13 +172,22 @@ export class RuntimeController {
       });
       await this.schedule(); return { ok: true, confirmed: state.phase === 'off' && Boolean(state.confirmed_at), action };
     }
+    if (await (await import('./studio-store.js')).budgetBlocked(this.env)) throw new RuntimeApiError('CU 预算保护已暂停开机，请调整预算后重试',409);
     if (state.phase !== 'off' && state.phase !== 'error') return { ok: true, confirmed: state.phase === 'ready', action, message: '当前开机请求已记录' };
     if (state.endpoint || state.pending_allocation || state.submit_uncertain) throw new RuntimeApiError('previous ownership unresolved', 409);
     const configured = { ...this.env, ...await this.configLoader() };
+    if (state.node_id) {
+      const node = await (await import('./studio-store.js')).getRecord(this.env, 'nodes', state.node_id);
+      if (!node?.managed || node.provider !== 'colab' || node.account_id !== state.account_id) throw new RuntimeApiError('managed node binding changed', 409);
+      const credentials = await (await import('./colab-oauth.js')).getColabAccountCredentials(this.env, node.account_id);
+      Object.assign(configured, { KOMA_COLAB_OAUTH: JSON.stringify(credentials), KOMA_COLAB_ACCELERATOR: node.accelerator || 'T4', KOMA_COLAB_HIGH_RAM: node.high_ram ? '1' : '0', KOMA_COLAB_AUTO_QUEUE: node.auto_queue ? '1' : '0', KOMA_COLAB_MIN_VRAM_GB: String(node.min_vram_gb || 0), KOMA_DUAL_PORT: node.dual_port ? '1' : '0', ...(node.model_dataset ? { KOMA_MODEL_DATASET: node.model_dataset } : {}) });
+    }
     const keys = ['KOMA_COLAB_OAUTH', 'KOMA_KAGGLE_CREDENTIALS', 'KOMA_KAGGLE_USERNAME', 'KOMA_KAGGLE_KEY', 'KOMA_KAGGLE_API_TOKEN',
       'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET', 'KOMA_COLAB_ACCELERATOR', 'KOMA_COLAB_HIGH_RAM', 'KOMA_COLAB_AUTO_QUEUE',
       'KOMA_COLAB_MIN_VRAM_GB', 'KOMA_DUAL_PORT', 'KOMA_RUNTIME_SOURCE_URL', 'KOMA_RUNTIME_SOURCE_SHA256'];
     const config = Object.fromEntries(keys.filter(key => configured[key] !== undefined).map(key => [key, configured[key]]));
+    let accountId = state.node_id ? state.account_id : '';
+    if (provider === 'colab' && !accountId) { let oauth; try { oauth = typeof config.KOMA_COLAB_OAUTH === 'string' ? JSON.parse(config.KOMA_COLAB_OAUTH) : config.KOMA_COLAB_OAUTH; } catch {} accountId = await (await import('./colab-oauth.js')).findColabAccountId(this.env, oauth); }
     // Validate source and essential credentials before applying any GPU request.
     config.KOMA_RUNTIME_SOURCE_URL ||= new URL('/api/runtime-source', origin).href;
     if (!config.KOMA_RUNTIME_SOURCE_SHA256 && this.env.KOMA_IMAGES) {
@@ -167,10 +207,10 @@ export class RuntimeController {
     const source = new URL(origin);
     if (source.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(source.hostname)) throw new RuntimeApiError('HTTPS controller required', 400);
     const requestId = randomId(), ticket = randomId() + randomId();
-    const next = { desired: 'on', phase: 'booting', detail: '正在申请 GPU 并部署独立网关', request_id: requestId,
+    const next = { desired: 'on', phase: 'booting', detail: '正在申请 GPU 并部署独立网关', request_id: requestId, account_id: accountId,
       instance: randomId(), gateway_key: randomId() + randomId(), bootstrap_ticket: ticket, bootstrap_hash: await digest(ticket),
       bootstrap_expires: this.now() / 1000 + state.policy.startup_minutes * 60,
-      start_config: config, origin: source.origin, base, control_url: source.origin + (base || ''),
+      start_config: config, origin: source.origin, base, control_url: source.origin + (base || '') + (state.node_id ? '/__node/' + state.node_id : ''),
       boot_at: this.now() / 1000, confirmed_at: 0, ready_at: 0, last_error: null, bootstrap_claimed: false,
       deploy_dispatched: false, deployment_uncertain: false, allocation_started: false, allocation_inflight_until: 0,
       submit_uncertain: false, kaggle_version: null, kaggle_session_id: null, kaggle_owned_latest: false,
@@ -212,6 +252,7 @@ export class RuntimeController {
     });
     const sourceUrl = new URL(config.KOMA_RUNTIME_SOURCE_URL);
     sourceUrl.searchParams.set('provider', state.provider);
+    if (state.node_id) sourceUrl.searchParams.set('node_id', state.node_id);
     sourceUrl.searchParams.set('request_id', state.request_id);
     sourceUrl.searchParams.set('source_token', sourceTicket);
     return { provider: state.provider, request_id: state.request_id, instance: state.instance, kernel: state.provider === 'colab' ? 'colab:koma-cloudflare' : new KaggleClient(config).ref(),
@@ -248,6 +289,7 @@ export class RuntimeController {
         ...(typeof health?.vram_total_gb === 'number' ? { gpu_vram_gb: health.vram_total_gb } : {}),
         ...(typeof health?.max_concurrency === 'number' ? { max_concurrency: health.max_concurrency } : {}),
         runtime_url: state.provider === 'kaggle' ? 'https://www.kaggle.com/code/' + this.clients(state).kaggle.ref() : 'https://colab.research.google.com/' });
+      if (this.env.KOMA_DB && state.phase !== 'ready') await (await import('./studio-pool.js')).emitStudioEvent({ env: this.env, provider: state.provider, origin: state.origin, base: state.base, fetcher: this.fetch }, 'gpu_ready', { message: 'GPU 已就绪' }, 'ready_' + state.request_id);
     } else if (body.phase === 'error') await this.update({ phase: 'stopping', desired: 'off', detail: body.error_type === 'ModelDatasetAccessError' ? '模型数据集不可访问，请授权或在配置页更换；正在释放 GPU' : details[body.detail], last_error: { type: /^[A-Za-z0-9_]+$/.test(body.error_type || '') ? body.error_type : 'RuntimeError' } });
     else await this.update({ phase: 'deploying', detail: details[body.detail], model_progress: body.verified_models ? { verified: body.verified_models, total: body.model_count } : null });
     await this.schedule(); return { ok: true };
@@ -303,6 +345,7 @@ export class RuntimeController {
   async finishOff() {
     await this.update({ desired: 'off', phase: 'off', detail: '官方平台已确认本控制台 GPU 运行结束',
       endpoint: '', pending_allocation: '', url: '', assignment: null, confirmed_at: this.now() / 1000,
+      start_config: {}, boot_at: 0, allocation_started: false,
       bootstrap_hash: '', bootstrap_ticket: '', submit_uncertain: false, allocation_inflight_until: 0 });
     const jobs = await this.ctx.storage.list({ prefix: 'job:' });
     for (const [key, job] of jobs) if (!['complete', 'error'].includes(job.phase)) await this.ctx.storage.put(key, { ...job, phase: 'error', error: { message: 'GPU 已停止，任务未完成；未重复提交' } });
@@ -336,7 +379,16 @@ export class RuntimeController {
       if (state.allocation_started) return; // Uncertain allocation only reconciles; never blindly repeats POST.
       if (!result.token) throw new RuntimeApiError('colab allocation handshake', 502);
       await this.update({ allocation_started: true, allocation_inflight_until: this.now() + 15 * 60 * 1000 });
-      const assignment = await colab.allocate(state.pending_allocation, result.token);
+      let assignment;
+      try { assignment = await colab.allocate(state.pending_allocation, result.token); }
+      catch (error) {
+        // A definite refusal still requires an official query before dropping ownership.
+        if (error instanceof RuntimeApiError && [402,403,412,429].includes(error.status)) {
+          const reconciled = await colab.reconcile(state.pending_allocation);
+          if (reconciled.endpoint) assignment = reconciled;
+          else { error.allocation_rejected = Boolean(reconciled.token); throw error; }
+        } else throw error;
+      }
       const checked = await this.guardAssignedColabVram(colab, state, assignment, { minVramGb, autoQueue });
       if (!checked) return;
       await this.update({ endpoint: assignment.endpoint, assignment, pending_allocation: '', allocation_inflight_until: 0,
@@ -408,6 +460,9 @@ export class RuntimeController {
     try {
       let state = await this.read();
       if (state.phase === 'off' && !state.endpoint && !state.pending_allocation && !state.submit_uncertain) return;
+      if(state.desired!=='off'&&await (await import('./studio-store.js')).budgetBlocked(this.env)){
+        await this.power(state.provider,'off',state.origin,state.base);state=await this.read();
+      }
       if (state.desired === 'off') await this.stop(state);
       else {
         if (!state.ready_at && this.now() / 1000 - state.boot_at >= state.policy.startup_minutes * 60 ||
@@ -435,7 +490,26 @@ export class RuntimeController {
             return;
           }
           const hasJobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].some(job => !['complete', 'error'].includes(job.phase));
+          if (state.provider === 'kaggle' && this.env.KOMA_DB && this.now() / 1000 - (state.quota_sampled_at || 0) >= 60) {
+            await this.update({ quota_sampled_at: this.now() / 1000 });
+            try {
+              const quota = await this.clients(state).kaggle.quota(); await this.update({quota});
+              const budget=(await (await import('./studio-store.js')).settingsFor(this.env)).budgets;
+              if(budget.enabled && budget.low_remaining_kaggle_hours>0 && quota.available_seconds/3600<=budget.low_remaining_kaggle_hours) await (await import('./studio-pool.js')).emitStudioEvent(this.context(state),'quota_low',{message:'Kaggle 剩余 GPU 配额低于设置阈值'},'kaggle_quota_'+Math.floor(this.now()/3600000));
+            } catch {}
+          }
+          if (state.provider === 'colab' && this.env.KOMA_DB && this.now() / 1000 - (state.usage_sampled_at || 0) >= 60) {
+            await this.update({ usage_sampled_at: this.now() / 1000 });
+            try {
+              const jobs = [...(await this.ctx.storage.list({ prefix: 'job:' })).values()].filter(job => !['complete','error'].includes(job.phase));
+              const mode = jobs.some(job => ['video','seedvr2'].includes(job.body?.job_type)) ? 'video' : jobs.length ? 'image' : Number(activity.llm?.active_chats)>0 ? 'llm' : 'idle';
+              const sample = await this.sampleUsage(state.provider, mode);
+              await (await import('./studio-pool.js')).recordUsage({ env: this.env, provider: state.provider, origin: state.origin, base: state.base, fetcher: this.fetch, runtimeState: state, requestPowerOff: () => this.power(state.provider, 'off', state.origin, state.base) }, sample);
+              if ((await this.read()).desired === 'off') return;
+            } catch {}
+          }
           if (!hasJobs && state.policy.idle_minutes && activity.ready && !activity.pending && activity.idle_seconds >= state.policy.idle_minutes * 60) {
+            if (this.env.KOMA_DB) await (await import('./studio-pool.js')).emitStudioEvent({ env: this.env, provider: state.provider, origin: state.origin, base: state.base, fetcher: this.fetch }, 'idle_shutdown', { message: 'GPU 空闲阈值已到，即将关机' }, 'idle_' + state.request_id);
             let stopped;
             try { stopped = await this.gateway(state, '/shutdown-if-idle', 'POST', { idle_seconds: state.policy.idle_minutes * 60 }); }
             catch (error) {
@@ -461,6 +535,7 @@ export class RuntimeController {
       const permanent = error instanceof RuntimeApiError && [400, 401, 403, 412, 429].includes(error.status);
       const autoQueue = state.provider === 'colab' && ['1', 'true', 'yes'].includes(String(state.start_config?.KOMA_COLAB_AUTO_QUEUE || this.env.KOMA_COLAB_AUTO_QUEUE || '').trim().toLowerCase());
       const queueRetryable = autoQueue && state.desired === 'on' && state.phase !== 'ready' && !state.endpoint &&
+        (!state.allocation_started || error.allocation_rejected === true) &&
         error instanceof RuntimeApiError && [402, 403, 412, 429, 502, 503, 504].includes(error.status);
       if (queueRetryable) {
         const attempt = Number(state.queue_attempt || 0) + 1;
@@ -487,10 +562,11 @@ export class RuntimeController {
       }
     }
   }
-  context(state) { return { env: this.env, provider: state.provider, origin: state.origin, base: state.base,
+  context(state) { return { env: this.env, provider: state.provider, origin: state.origin, base: state.base, runtime: state, fetcher: this.fetch,
     request: new Request(state.control_url + '/', { headers: { Authorization: 'Bearer ' + this.env.KOMA_API_KEY } }) }; }
   async submitGeneration(input) {
-    if (!input || !['openai', 'nai'].includes(input.protocol) || !input.body || typeof input.body !== 'object') throw new RuntimeApiError('generation request', 400);
+    if (!input || !['openai', 'nai','media'].includes(input.protocol) || !input.body || typeof input.body !== 'object') throw new RuntimeApiError('generation request', 400);
+    if (await (await import('./studio-store.js')).budgetBlocked(this.env)) throw new RuntimeApiError('CU 预算保护已暂停生成，请调整预算后重试',409);
     const id = input.id || randomId();
     if (!/^[a-f0-9]{32}$/.test(id)) throw new RuntimeApiError('generation id', 400);
     const hash = await digest(JSON.stringify(sorted({ body: input.body, protocol: input.protocol })));
@@ -520,6 +596,14 @@ export class RuntimeController {
     const jobs = await this.ctx.storage.list({ prefix: 'job:' });
     return [...jobs.values()].map(job => ({ id: job.id, phase: job.phase, created_at: job.created_at, completed_at: job.completed_at, progress: job.progress })).sort((a, b) => b.created_at - a.created_at).slice(0, 100);
   }
+  async cancelGeneration(id){
+    if(!/^[a-f0-9]{32}$/.test(id))throw new RuntimeApiError('generation id',400);
+    const job=await this.ctx.storage.get('job:'+id);if(!job)throw new RuntimeApiError('generation not found',404);
+    if(['complete','error'].includes(job.phase))return {id,phase:job.phase};
+    await this.ctx.storage.put('job:'+id,{...job,phase:'error',cancelled:true,error:{message:'任务已取消',status:409}});
+    if(job.submitted){try{await this.gateway(await this.read(),'/koma-jobs/'+id+'/cancel','POST',{});}catch{}}
+    return {id,phase:'error',cancelled:true};
+  }
   async drainJobs(state) {
     const jobs = await this.ctx.storage.list({ prefix: 'job:' });
     const pending = [...jobs.values()].filter(job => !['complete', 'error'].includes(job.phase));
@@ -530,7 +614,7 @@ export class RuntimeController {
     if (job.instance !== state.instance) { await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: { message: '原 GPU 运行时已结束，未重复提交' } }); return; }
     const context = { ...this.context(state), origin: job.origin, base: job.base, job_id: job.id, created_at: job.created_at * 1000 };
     if (!job.submitted) {
-      try { await this.syncWorkflow(context); }
+      try { if(job.protocol==='media'){const {uploadMediaInputs}=await import('./media-jobs.js');await uploadMediaInputs(context,job.body,{...state,phase:'ready'});}else if(!job.body.workflow_bundle) await this.syncWorkflow(context); }
       catch (error) { await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: { message: error instanceof RuntimeApiError || error instanceof WorkflowError ? error.message : '工作流依赖未就绪，尚未提交生成', status: error.status || 409,
         ...(error instanceof WorkflowError && error.report ? { report: error.report } : {}) } }); return; }
       // Persist the id before HTTP submission. Gateway POST is itself idempotent;
@@ -550,7 +634,9 @@ export class RuntimeController {
       result = await this.gateway(state, '/koma-jobs', 'POST', { id: job.id, body: job.gateway_body, protocol: job.protocol });
     }
     if (result.phase === 'complete') {
+      const current=await this.ctx.storage.get('job:'+job.id);if(current?.cancelled)return;
       const saved = await this.persistResult(context, result.result, job.body);
+      const afterSave=await this.ctx.storage.get('job:'+job.id);if(afterSave?.cancelled)return;
       // Image payloads live in R2. Keep DO receipts small; protocol responses
       // reconstruct base64/ZIP from the verified R2 object when requested.
       const compact = value => {
@@ -558,8 +644,11 @@ export class RuntimeController {
         if (!value || typeof value !== 'object') return value;
         return Object.fromEntries(Object.entries(value).filter(([key]) => !(['b64_json', 'image'].includes(key) && value.url && value.name)).map(([key, child]) => [key, compact(child)]));
       };
-      await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'complete', result: compact(saved), completed_at: this.now() / 1000, progress: result.progress || job.progress });
-    } else if (result.phase === 'error') await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'error', error: result.error || { message: 'GPU 生成失败' } });
-    else await this.ctx.storage.put('job:' + job.id, { ...job, phase: 'running', progress: result.progress || null });
+      await this.ctx.storage.transaction(async storage=>{if((await storage.get('job:'+job.id))?.cancelled)return;await storage.put('job:' + job.id, { ...job, phase: 'complete', result: compact(saved), completed_at: this.now() / 1000, progress: result.progress || job.progress });});
+    } else await this.ctx.storage.transaction(async storage=>{
+      if((await storage.get('job:'+job.id))?.cancelled)return;
+      if(result.phase==='error')await storage.put('job:'+job.id,{...job,phase:'error',error:{message:'GPU 生成失败，请检查媒体工作流与运行时状态',status:502}});
+      else await storage.put('job:'+job.id,{...job,phase:'running',progress:result.progress||null});
+    });
   }
 }

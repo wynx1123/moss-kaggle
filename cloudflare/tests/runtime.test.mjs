@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { RuntimeController, publicRuntime, signed, bootstrapCode, digest } from '../src/standalone/runtime-core.js';
 import { ColabClient, KaggleClient, colabNotebookHash } from '../src/standalone/runtime-providers.js';
+import {readFile} from 'node:fs/promises';
+import {SCHEMA_SQL} from '../src/standalone/schema.js';
+
+test('schema SQL text matches its module including the final newline', async () => {
+  const sql = await readFile(new URL('../src/standalone/schema.sql',import.meta.url),'utf8');
+  assert.equal(SCHEMA_SQL,sql.replaceAll('\r\n','\n'));
+});
 
 class MemoryStorage {
   map = new Map(); alarm = null; queue = Promise.resolve();
@@ -32,6 +39,28 @@ function fixture(provider = 'colab', options = {}) {
   });
   return { controller, storage, calls, setNow: value => { now = value; }, now: () => now };
 }
+
+for (const status of [502, 503, 504, 0]) test(`P0-1 auto queue preserves allocation UUID after POST ${status || 'disconnect'}`, async () => {
+  const uuids = [], posts = [];
+  const f = fixture('colab', { loadCredentials: async () => ({ KOMA_COLAB_AUTO_QUEUE: '1' }), fetch: async (url, init) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'fake-access', expires_in: 3600 });
+    assert.ok(parsed.pathname.endsWith('/assign'));
+    uuids.push(parsed.searchParams.get('nbh'));
+    if (init.method === 'POST') { posts.push(uuids.at(-1)); if (!status) throw new Error('connection lost'); return new Response('upstream unavailable', { status }); }
+    return Response.json({ token: 'handshake' });
+  } });
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
+  await f.controller.advance();
+  const uuid = (await f.controller.read()).pending_allocation;
+  await f.controller.advance();
+  assert.equal((await f.controller.read()).pending_allocation, uuid);
+  assert.equal((await f.controller.read()).allocation_started, true);
+  f.setNow(f.now() + 61000);
+  await f.controller.advance(); await f.controller.advance();
+  assert.deepEqual(posts, [uuids[0]]);
+  assert.equal(new Set(uuids).size, 1);
+});
 
 test('Colab UUID format matches official CLI, refresh token never enters gateway state', async () => {
   assert.equal(colabNotebookHash('bf2abe95-560c-4a7f-beaa-466b4dfdfe75'), 'bf2abe95_560c_4a7f_beaa_466b4dfdfe75........');

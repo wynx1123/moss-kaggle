@@ -5,6 +5,7 @@ import {
   Users, Sparkles, Terminal,
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
+import StudioEngine from '../components/StudioEngine.jsx';
 
 const PHASE_NAMES = {
   off: '已关机',
@@ -1057,6 +1058,7 @@ export default function EnginePage({
           </div>
         </form>
       )}
+      <StudioEngine onToast={onToast}/>
     </div>
   );
 }

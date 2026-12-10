@@ -2,6 +2,8 @@
 
 Koma Studio 提供三种可任选的部署方式：**Docker 容器**（见 [Docker 部署指南](DOCKER.md)）、**自己的服务器**（本页），或 **独立 Cloudflare Worker**（见 [Cloudflare 指南](../cloudflare/README.md)）。服务器与 Docker 方式均不要求 Cloudflare 账号，不依赖 Worker、D1、R2 或 KV，直接保存工作流、画师库和图库并管理 Kaggle / Colab GPU。
 
+RunPod、Vast.ai、AutoDL 当前仅支持通过外部 API 节点纳管已运行的 Koma GPU 网关。请先在对应平台创建实例、启动网关并启用 `KOMA_ENABLE_JOBS=1`，再在节点池填写地址和访问令牌。实例的自动拉起和销毁属于后续扩展，计费实例的生命周期需在平台侧管理。
+
 ## 用安装向导部署服务器
 
 准备完整项目源码和 Python。Kaggle 模式需要 Python 3.10+；包含 Colab 时需要 Python 3.12+。向导和前台入口支持 Linux、macOS、Windows，Linux 还可安装当前用户的 systemd 服务。Windows 的 Colab CLI 需要系统凭据存储组件正常工作；跨平台进程锁与启动入口有离线回归测试，实际 GPU 权限、额度仍由对应平台决定。

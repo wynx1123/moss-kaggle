@@ -23,7 +23,9 @@ import {
   Tag,
   CheckCheck,
   Loader2,
+  Film,
 } from 'lucide-react';
+import { acceptsMediaFile, isVideoMedia, formatDuration } from '../mediaUtils.js';
 import GlassConfirmModal from '../components/GlassConfirmModal.jsx';
 import {
   collectGalleryTags,
@@ -62,6 +64,7 @@ export default function GalleryPage({
   const [tagFilter, setTagFilter] = useState('');
   const [onlyFav, setOnlyFav] = useState(false);
   const [onlyCloud, setOnlyCloud] = useState(false);
+  const [mediaFilter, setMediaFilter] = useState('all');
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState(() => new Set());
@@ -110,8 +113,9 @@ export default function GalleryPage({
         tagFilter,
         onlyFav,
         onlyCloud,
+        mediaFilter,
       }),
-    [items, query, providerFilter, projectFilter, tagFilter, onlyFav, onlyCloud],
+    [items, query, providerFilter, projectFilter, tagFilter, onlyFav, onlyCloud, mediaFilter],
   );
 
   const activeProjectTarget =
@@ -140,10 +144,10 @@ export default function GalleryPage({
     async (rawFiles) => {
       if (!onImportFiles || importing) return;
       const imageFiles = Array.from(rawFiles || []).filter(
-        (f) => f && (f.type?.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(f.name || '')),
+        acceptsMediaFile,
       );
       if (!imageFiles.length) {
-        onToast?.('请选择 PNG / JPG / WebP 图片文件', 'bad');
+        onToast?.('请选择 PNG / JPG / WebP 图片或 MP4 / WebM 视频', 'bad');
         return;
       }
       setImporting(true);
@@ -164,15 +168,15 @@ export default function GalleryPage({
       const files = [];
       if (cd.items) {
         for (const item of Array.from(cd.items)) {
-          if (item.kind === 'file' && item.type?.startsWith('image/')) {
+          if (item.kind === 'file') {
             const file = item.getAsFile();
-            if (file) files.push(file);
+            if (acceptsMediaFile(file)) files.push(file);
           }
         }
       }
       if (!files.length && cd.files?.length) {
         for (const f of Array.from(cd.files)) {
-          if (f.type?.startsWith('image/')) files.push(f);
+          if (acceptsMediaFile(f)) files.push(f);
         }
       }
       if (!files.length) return;
@@ -352,7 +356,7 @@ export default function GalleryPage({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,.mp4,.webm"
         multiple
         hidden
         onChange={(e) => {
@@ -606,6 +610,9 @@ export default function GalleryPage({
 
       {/* Search, Platform, Favorite, Cloud & Tag Filter Bar */}
       <div className="ms-card ms-stack" style={{ gap: 10 }}>
+        <div className="ms-row" aria-label="作品类型">
+          {[['all', '全部作品'], ['image', '图像'], ['video', '视频']].map(([id, label]) => <button key={id} type="button" className={`ms-chip ${mediaFilter === id ? 'active' : ''}`} onClick={() => setMediaFilter(id)}>{label}</button>)}
+        </div>
         <div className="ms-row" style={{ justifyContent: 'space-between' }}>
           <div className="ms-row" style={{ flex: 1, minWidth: 220 }}>
             <Search size={15} style={{ color: 'var(--ms-ink-3)' }} />
@@ -837,7 +844,7 @@ export default function GalleryPage({
           <p style={{ margin: 0, fontWeight: 600 }}>{loading ? '正在读取图库…' : '没有匹配的作品'}</p>
           {!loading && onImportFiles && (
             <p className="ms-hint" style={{ marginTop: 8 }}>
-              可以拖拽图片到此处、按 Ctrl+V 粘贴 PNG，或点击上方「上传导入」直接入库。
+              拖入图片或 MP4 / WebM 视频，按 Ctrl+V 粘贴，或点击上方「上传导入」。视频上限 100 MB。
             </p>
           )}
         </div>
@@ -846,7 +853,8 @@ export default function GalleryPage({
           {filtered.map((item) => {
             const k = keyOf(item);
             const checked = selectedKeys.has(k);
-            const thumbSrc = item.thumbUrl || item.url;
+            const video = isVideoMedia(item);
+            const thumbSrc = item.thumbUrl || (!video ? item.url : '');
             const providerLabel =
               item.provider === 'colab' ? 'Colab' : item.provider === 'imported' ? '导入' : 'Kaggle';
             const itemTags = Array.isArray(item.tags) ? item.tags : [];
@@ -861,18 +869,19 @@ export default function GalleryPage({
                   className="ms-gal-thumb"
                   onClick={() => (selectMode ? toggleSelect(item) : onOpenLightbox(item))}
                 >
-                  <img
+                  {thumbSrc ? <img
                     src={thumbSrc}
                     alt={item.basePrompt || item.prompt || item.name || ''}
                     loading="lazy"
                     decoding="async"
                     onError={(e) => {
-                      if (item.url && e.currentTarget.dataset.fallbackDone !== '1') {
+                      if (!video && item.url && e.currentTarget.dataset.fallbackDone !== '1') {
                         e.currentTarget.dataset.fallbackDone = '1';
                         e.currentTarget.src = item.url;
                       }
                     }}
-                  />
+                  /> : <div className="ms-media-placeholder"><Film size={42} /><span>视频作品</span></div>}
+                  {video && <span className="ms-gal-media-badge"><Film size={12} /> {item.name?.toLowerCase().endsWith('.webm') ? 'WEBM' : 'MP4'} · {formatDuration(item.duration_sec)}</span>}
 
                   {/* Top-left platform badge */}
                   <span className="ms-gal-badge-platform">{providerLabel}</span>
@@ -966,7 +975,7 @@ export default function GalleryPage({
                         style={{ padding: 4 }}
                         href={item.url}
                         download={item.name}
-                        title="下载原图"
+                        title="下载原文件"
                       >
                         <Download size={14} />
                       </a>

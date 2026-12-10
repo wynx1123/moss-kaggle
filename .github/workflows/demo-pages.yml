@@ -1,0 +1,46 @@
+name: Publish offline demo to GitHub Pages
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npx --prefix web playwright install chromium
+      - run: npm --prefix web run build:demo
+      - name: Verify offline APIs, chat, video and mobile layout
+        run: npm --prefix web run test:visual
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: demo-validation
+          path: output/playwright
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/demo-dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish validated offline artifact
+        id: deployment
+        uses: actions/deploy-pages@v4

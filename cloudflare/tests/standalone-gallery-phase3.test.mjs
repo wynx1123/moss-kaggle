@@ -64,7 +64,7 @@ function parseStoredZip(buffer) {
     assert.equal(view.getUint32(localOffset, true), 0x04034b50, 'Invalid local header signature');
     const localNameLen = view.getUint16(localOffset + 26, true);
     const localExtraLen = view.getUint16(localOffset + 28, true);
-    assert.equal(view.getUint32(localOffset + 14, true), crc);
+    if (!(view.getUint16(localOffset + 6, true) & 8)) assert.equal(view.getUint32(localOffset + 14, true), crc);
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
     const data = bytes.slice(dataStart, dataStart + uncompSize);
     files.set(name, { name, crc, bytes: data });

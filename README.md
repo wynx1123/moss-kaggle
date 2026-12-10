@@ -2,6 +2,10 @@
 
 支持 **Kaggle 和 Colab** 双算力的个人影像暗房与 AI 创作工作台（原生支持 MOSS-Image 与自定义 ComfyUI 工作流）：输入提示词、自由更换画师串、导入工作流、管理 GPU，并把图片与参数保存在项目图库或同步至 Cloudflare R2 云端图库。两个平台可以只用一个，也可以同时使用；各自的 GPU、开关机状态和工作流选择互不影响。
 
+## 视频、对话与算力工作台
+
+Phase 5–8 新增视频与 SeedVR2 精修、LLM 对话与分镜联动、CU 预算、角色卡/动态节点表单/作品血缘、多 Colab 节点池、模型缓存、通知和整站 ZIP 迁移。Windows/macOS 启动脚本在 scripts/；Android 构建在 mobile/；独立 LLM Notebook 在 colab/koma_llm.ipynb。实现、用法与尚未完成的真实平台验收见 [逐项核对记录](docs/IMPLEMENTATION_PROGRESS.md)。
+
 ## 选择部署方式
 
 | 方式 | 需要准备 | 配置与图片保存在哪里 |
@@ -89,7 +93,7 @@ python scripts/authorize_colab.py --output output/colab-credentials.json
 
 Kaggle / Colab 可能排队、额度不足、拒绝分配或提前结束运行时。模型下载、校验和冷加载需要时间；原六 LoRA、T4、512×512、8 步的历史热请求约 14–20 秒，冷请求约 94 秒，开机与下载另计。
 
-每个平台的单实例串行执行任务。关闭网页或网络断开不会自动重新提交；先查看状态与图库，再决定是否提交新任务。停止请求不等于已释放 GPU，网页会等待平台核实。独立 Cloudflare 的流式接口每次生成一张，单张 PNG 保存上限 32 MB；平台 API 与 Cloudflare 服务额度仍然适用。
+默认每节点串行执行；支持双端口并发和多个独立 Colab/外部节点按标签并行调度。关闭网页或网络断开不会自动重新提交；先查看状态与图库，再决定是否提交新任务。停止请求不等于已释放 GPU，网页会等待平台核实。独立 Cloudflare 的流式接口每次生成一张，单张 PNG 保存上限 32 MB；平台 API 与 Cloudflare 服务额度仍然适用。
 
 两种部署的数据各自独立，不自动共享数据库或图片；迁移时明确导出需要保留的数据。浏览器历史、预设和自定义壁纸还受当前域名与浏览器存储影响。
 
@@ -109,6 +113,8 @@ npm --prefix cloudflare run check
 自动测试使用本地 HTTP 服务、workerd / Miniflare 持久存储及模拟 GPU 边界，不需要申请 GPU。真实生图与平台开关机单独验证。
 
 - [工程交接书、验收标准与后续演进蓝图（v2.3 → v3.0）](docs/HANDOVER_AND_ROADMAP.md)
+- [Phase 5–8 实现与验收记录](docs/IMPLEMENTATION_PROGRESS.md)
+- [Phase 5 预检增量历史](docs/PHASE5_PROGRESS.md)
 - [Docker 部署指南](docs/DOCKER.md)
 - [服务器部署](docs/DEPLOYMENT.md)
 - [独立 Cloudflare 部署](cloudflare/README.md)

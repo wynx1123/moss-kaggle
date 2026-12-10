@@ -40,8 +40,9 @@ RUN python -m venv /opt/venv \
     && if [ "$INSTALL_KAGGLE" = "1" ]; then /opt/venv/bin/pip install --no-cache-dir "kaggle>=1.6,<2"; fi \
     && if [ "$INSTALL_COLAB" = "1" ]; then /opt/venv/bin/pip install --no-cache-dir "google-colab-cli==0.8.0"; fi
 
-COPY koma_api.py koma_cleanup_guard.py koma_power.py koma_progress.py koma_security.py ./
+COPY gateway_jobs.py koma_api.py koma_cleanup_guard.py koma_power.py koma_progress.py koma_security.py ./
 COPY workflow_install.py workflow_support.py download_utils.py build_batch.py ./
+COPY media_runtime.py video_support.py model_cache.py llm_runtime.py workflow_forms.py ./
 COPY batch/ ./batch/
 COPY colab/ ./colab/
 COPY panel/ ./panel/

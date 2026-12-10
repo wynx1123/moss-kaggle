@@ -361,6 +361,11 @@ def supervise():
                                              accelerator=acc, high_ram=high_ram,
                                              auto_queue=auto_queue, min_vram_gb=min_vram_gb)
                     manager.tick()
+                    state = read(state_path)
+                    if (_env_bool('KOMA_COLAB_EXIT_WHEN_OFF') and read(power_path).get('desired') == 'off'
+                            and state.get('phase') == 'off' and state.get('confirmed_at')
+                            and not state.get('endpoint') and not state.get('pending_allocation')):
+                        break
                 except Exception:
                     print('Colab credentials/state operation failed; private exception details omitted', flush=True)
                     # Keep one worker alive on auth/state errors rather than

@@ -1,0 +1,169 @@
+name: Regression gates
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  KOMA_DISABLE_QUEUE_WORKER: '1'
+  PYTHONUTF8: '1'
+  HTTP_PROXY: ''
+  HTTPS_PROXY: ''
+  ALL_PROXY: ''
+  GRPC_PROXY: ''
+  NO_PROXY: localhost,127.0.0.1,::1
+jobs:
+  python:
+    name: Python ${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix cloudflare ci
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q --junitxml=output/pytest/results.xml
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: pytest-${{ matrix.os }}-${{ matrix.python }}
+          path: output/pytest
+          retention-days: 7
+  javascript:
+    name: Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            cloudflare/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix cloudflare ci
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Shared panel scripts
+        run: node --test tests/progress.test.js tests/artists.test.js tests/power_controls.test.js tests/recent_results.test.js
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - name: Cloudflare build, Miniflare and Wrangler dry run
+        run: npm --prefix cloudflare run check
+  visual:
+    name: Chromium visual / ${{ matrix.viewport }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        viewport: [desktop, mobile]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npx --prefix web playwright install chromium
+      - run: npm --prefix web run build:demo
+      - name: Compare committed pixel baselines and exercise offline media
+        run: npm --prefix web run test:visual -- --project=${{ matrix.viewport }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: playwright-${{ matrix.viewport }}
+          path: output/playwright
+          retention-days: 14
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+          GITLEAKS_ENABLE_SUMMARY: 'true'
+  launchers:
+    name: Launcher / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate first-run plan without installing or starting services
+        run: python scripts/launch.py --dry-run
+      - name: Validate macOS and Termux shell launchers
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          sh -n scripts/launch_macos.command
+          bash -n scripts/install_termux.sh
+  android:
+    name: Android debug APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android/**/*.gradle
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK components
+        shell: bash
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: npm --prefix mobile ci
+      - run: npm --prefix mobile run sync
+      - name: Compile debug APK
+        working-directory: mobile/android
+        run: bash gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: koma-studio-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

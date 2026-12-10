@@ -31,7 +31,7 @@ function crc32(bytes,start=0,end=bytes.length){
   return (crc^0xffffffff)>>>0;
 }
 
-class ApiError extends Error{constructor(message,status=400,report=null){super(message);this.status=status;this.report=report;}}
+export class ApiError extends Error{constructor(message,status=400,report=null){super(message);this.status=status;this.report=report;}}
 
 export async function readBytes(request,maximum=MAX_JSON){
   if(Number(request.headers.get('content-length'))>maximum)throw new ApiError('上传内容过大',413);
@@ -47,7 +47,8 @@ async function bodyJson(request,maximum=MAX_JSON){
   return body;
 }
 function provider(value){if(!['kaggle','colab'].includes(value))throw new ApiError('图片来源无效');return value;}
-function imageName(value){if(typeof value!=='string'||!/^koma_[0-9]{1,13}_[0-9a-f]{8}\.png$/.test(value))throw new ApiError('图片文件名无效');return value;}
+export function imageName(value){if(typeof value!=='string'||!/^koma_[0-9]{1,13}_[0-9a-f]{8}\.(png|mp4|webm)$/.test(value))throw new ApiError('媒体文件名无效');return value;}
+export function mediaMime(name){imageName(name);return name.endsWith('.mp4')?'video/mp4':name.endsWith('.webm')?'video/webm':'image/png';}
 function decodePath(value){try{return decodeURIComponent(value);}catch{throw new ApiError('路径编码无效');}}
 export const imageKey=(source,name)=>'images/'+provider(source)+'/'+imageName(name);
 function providerBase(context,source){const value=source==='colab'?(context.env.KOMA_COLAB_PUBLIC_BASE_PATH||'/koma-colab'):(context.env.KOMA_PUBLIC_BASE_PATH||'/koma');return source===context.provider?context.base:value.replace(/\/$/,'');}
@@ -60,6 +61,8 @@ function item(context,row){
     provider:row.provider,
     name:row.name,
     ...meta,
+    media_type:meta.media_type||(row.name.endsWith('.png')?'image':'video'),
+    mime_type:meta.mime_type||mediaMime(row.name),
     t:row.t,
     id:row.provider+':'+row.name,
     url:providerBase(context,row.provider)+'/files/'+encoded,
@@ -67,6 +70,7 @@ function item(context,row){
     preview_url:context.base+'/api/gallery/'+row.provider+'/'+encoded+'/preview',
   };
 }
+export { item as galleryItem };
 
 export function validateProjectName(name){
   if(typeof name!=='string')throw new ApiError('项目名称必须是字符串');
@@ -109,9 +113,15 @@ function validateCloudUrl(raw){
 
 function text(value,name,max){if(value==null)return null;if(typeof value!=='string'||value.length>max||value.includes('\0'))throw new ApiError('图库 '+name+' 文字无效');return value.trim()?value:null;}
 
-function metadata(value={}){
+export function metadata(value={}){
   if(!value||typeof value!=='object'||Array.isArray(value))throw new ApiError('图库参数应为对象');
   const result={};
+  if(value.media_type!==undefined){if(!['image','video'].includes(value.media_type))throw new ApiError('media_type 无效');result.media_type=value.media_type;}
+  if(value.mime_type!==undefined){if(!['image/png','video/mp4','video/webm'].includes(value.mime_type))throw new ApiError('mime_type 无效');result.mime_type=value.mime_type;}
+  for(const [field,max] of [['duration_sec',86400],['fps',240],['frame_count',20736000]])if(value[field]!==undefined){const number=value[field];if(typeof number!=='number'||!Number.isFinite(number)||number<=0||number>max||(field==='frame_count'&&!Number.isInteger(number)))throw new ApiError(field+' 无效');result[field]=number;}
+  if(value.poster_name!==undefined){if(typeof value.poster_name!=='string'||!/^koma_\d{1,13}_[0-9a-f]{8}\.png$/.test(value.poster_name))throw new ApiError('poster_name 无效');result.poster_name=value.poster_name;}
+  if(value.parent_id!==undefined&&value.parent_id!==null&&value.parent_id!==''){if(typeof value.parent_id!=='string'||!/^(kaggle|colab):koma_\d{1,13}_[0-9a-f]{8}\.(png|mp4|webm)$/.test(value.parent_id))throw new ApiError('parent_id 无效');result.parent_id=value.parent_id;}
+  if(value.operation!==undefined){if(!['txt2img','img2img','inpaint','upscale','seedvr2','ref2v','storyboard','continuation','import','extract','stitch'].includes(value.operation))throw new ApiError('operation 无效');result.operation=value.operation;}
   for(const [name,max]of Object.entries({prompt:20000,basePrompt:20000,neg:20000,wf:160})){
     if(value[name]!=null){const v=text(value[name],name,max);if(v!==null)result[name]=v;}
   }
@@ -155,7 +165,7 @@ function metadata(value={}){
   return result;
 }
 
-function validateStrictPng(data,invalidStatus=415){
+export function validateStrictPng(data,invalidStatus=415){
   if(data.byteLength>MAX_IMAGE)throw new ApiError('图片不能超过 32 MB',413);
   if(data.byteLength<33||!PNG_MAGIC.every((v,i)=>data[i]===v))throw new ApiError('仅支持有效的 PNG 图片',invalidStatus);
   const view=new DataView(data.buffer,data.byteOffset,data.byteLength);
@@ -243,12 +253,16 @@ async function deleted(env,source,name){return !!await env.KOMA_DB.prepare('SELE
 
 export async function recordGenerated(context,{name,provider:source=context.provider,r2_key,metadata:values={}}){
   const key=imageKey(source,name);if(r2_key && r2_key!==key)throw new ApiError('图片存储路径无效');
-  const fields=metadata(values),specified=fields.t??null;delete fields.t;const epoch=Number(name.split('_')[1])*1000,fallback=epoch<=MAX_TIME?epoch:Date.now();
+  const fields=metadata(values),mime=mediaMime(name),type=mime.startsWith('video/')?'video':'image';
+  if(fields.mime_type&&fields.mime_type!==mime||fields.media_type&&fields.media_type!==type)throw new ApiError('媒体类型与文件后缀不一致');
+  if(type==='video'){fields.media_type=type;fields.mime_type=mime;}
+  const specified=fields.t??null;delete fields.t;const epoch=Number(name.split('_')[1])*1000,fallback=epoch<=MAX_TIME?epoch:Date.now();
   const row=await context.env.KOMA_DB.prepare(`INSERT INTO gallery_images(provider,name,t,metadata,r2_key) SELECT ?,?,COALESCE(?,(SELECT t FROM gallery_images WHERE provider=? AND name=?),?),?,? WHERE NOT EXISTS(SELECT 1 FROM gallery_deleted WHERE provider=? AND name=?) ON CONFLICT(provider,name) DO UPDATE SET t=excluded.t,metadata=json_patch(gallery_images.metadata,excluded.metadata),r2_key=excluded.r2_key RETURNING *`).bind(source,name,specified,source,name,fallback,JSON.stringify(fields),key,source,name).first();
   if(!row)throw new ApiError('作品已从图库删除',409);return {...item(context,row),r2_key:key};
 }
 
 export async function cacheImage(context,{name,provider:source=context.provider,bytes,metadata:values={}}){
+  if(!String(name).endsWith('.png'))throw new ApiError('图片文件名须为 PNG');
   const key=imageKey(source,name),data=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
   if(data.byteLength>MAX_IMAGE)throw new ApiError('图片不能超过 32 MB',413);
   if(data.length<24||!PNG_MAGIC.every((v,i)=>data[i]===v))throw new ApiError('图片内容无效',502);
@@ -406,7 +420,7 @@ async function imageResponse(context,name){
       const ranged=await env.KOMA_IMAGES.get(row.r2_key,{range:{offset:parsed.start,length:parsed.length}});
       if(!ranged||await deleted(env,source,name))throw new ApiError('图片不存在',404);
       const headers=new Headers({
-        'content-type':'image/png',
+        'content-type':mediaMime(name),
         'cache-control':'private, no-store',
         'x-content-type-options':'nosniff',
         'content-disposition':'inline; filename="'+name+'"',
@@ -422,7 +436,7 @@ async function imageResponse(context,name){
   const object=await env.KOMA_IMAGES.get(row.r2_key);
   if(!object||await deleted(env,source,name))throw new ApiError('图片不存在',404);
   const headers=new Headers({
-    'content-type':'image/png',
+    'content-type':mediaMime(name),
     'cache-control':'private, no-store',
     'x-content-type-options':'nosniff',
     'content-disposition':'inline; filename="'+name+'"',
@@ -456,6 +470,7 @@ async function mediaVariantResponse(context,source,name,variant){
   const {env,request}=context;
   provider(source);
   imageName(name);
+  if(!name.endsWith('.png'))return (await import('./media-storage.js')).videoPosterResponse(context,source,name,variant);
   if(await deleted(env,source,name))throw new ApiError('作品已删除',404);
   const row=await env.KOMA_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
   if(!row)throw new ApiError('图片不存在',404);
@@ -732,36 +747,7 @@ async function handleGalleryBatch(context){
     const selectRes=await env.KOMA_DB.batch(items.map(entry=>env.KOMA_DB.prepare(`SELECT * FROM gallery_images
       WHERE provider=? AND name=? AND NOT EXISTS(SELECT 1 FROM gallery_deleted d WHERE d.provider=gallery_images.provider AND d.name=gallery_images.name)`)
       .bind(entry.provider,entry.name)));
-    const entries=[];
-    const usedNames=new Set();
-    let totalBytes=0;
-    for(const res of selectRes){
-      const row=res.results[0];
-      if(!row)continue;
-      const obj=await env.KOMA_IMAGES.get(row.r2_key);
-      if(!obj)continue;
-      const pngBytes=new Uint8Array(await obj.arrayBuffer());
-      totalBytes+=pngBytes.byteLength;
-      if(totalBytes>MAX_ZIP_BYTES)throw new ApiError('批量导出体积超过 100 MB 上限，请减少选择数量',413);
-      let entryName=row.name;
-      if(usedNames.has(entryName))entryName=row.provider+'_'+row.name;
-      usedNames.add(entryName);
-      const stem=entryName.replace(/\.png$/i,'');
-      const sidecar=encoder.encode(JSON.stringify(item(context,row),null,2));
-      entries.push({name:entryName,bytes:pngBytes},{name:stem+'.json',bytes:sidecar});
-    }
-    if(!entries.length)throw new ApiError('没有可导出的图片',404);
-    const zipBytes=storedZipFiles(entries);
-    return new Response(zipBytes,{
-      status:200,
-      headers:{
-        'content-type':'application/zip',
-        'content-disposition':'attachment; filename="koma-gallery-export.zip"',
-        'content-length':String(zipBytes.byteLength),
-        'cache-control':'no-store',
-        'x-content-type-options':'nosniff',
-      },
-    });
+    return (await import('./media-storage.js')).streamGalleryZip(context,selectRes.map(result=>result.results[0]));
   }
 
   if(action==='cloud_push'){
@@ -776,6 +762,7 @@ async function handleGalleryBatch(context){
       const entry=items[i];
       const row=selectRes[i].results[0];
       if(!row){failed++;errors.push({provider:entry.provider,name:entry.name,error:'图片不存在'});continue;}
+      if(!row.name.endsWith('.png')){failed++;errors.push({provider:entry.provider,name:entry.name,error:'图片云图库不接受视频'});continue;}
       const obj=await env.KOMA_IMAGES.get(row.r2_key);
       if(!obj){failed++;errors.push({provider:entry.provider,name:entry.name,error:'图片文件不存在'});continue;}
       try{
@@ -945,6 +932,7 @@ async function handleCloudGalleryApi(context,path){
     if(await deleted(env,source,name))throw new ApiError('作品已删除',404);
     const row=await env.KOMA_DB.prepare('SELECT r2_key FROM gallery_images WHERE provider=? AND name=?').bind(source,name).first();
     if(!row)throw new ApiError('图片不存在',404);
+    if(!name.endsWith('.png'))throw new ApiError('图片云图库不接受视频',415);
     const cfg=await loadCloudGalleryConfig(env);
     if(!cfg.endpoint)throw new ApiError('请先配置云端图床地址',400);
     const object=await env.KOMA_IMAGES.get(row.r2_key);
@@ -982,7 +970,7 @@ async function handleCloudGalleryApi(context,path){
   throw new ApiError('Not found',404);
 }
 
-function artistEntries(entries){
+export function artistEntries(entries){
   if(!Array.isArray(entries)||entries.length>500)throw new ApiError('画师串库应为数组，最多 500 条');const ids=new Set(),names=new Set();
   return entries.map(row=>{if(!row||typeof row!=='object'||Array.isArray(row))throw new ApiError('每条画师串必须是对象');const result={};for(const [name,max]of Object.entries({id:160,name:120,prompt:10000})){const value=text(row[name],name,max);if(!value)throw new ApiError('画师串 '+name+' 不能为空');result[name]=value.trim();}if(ids.has(result.id)||names.has(result.name))throw new ApiError('画师串名称和标识不能重复');ids.add(result.id);names.add(result.name);return result;});
 }
@@ -1052,7 +1040,7 @@ export async function handleStorageApi(context,path){
   if(!auth.session && !(file&&['GET','HEAD'].includes(request.method)&&auth.bearer))return json({error:'请先登录'},401);
   if(!['GET','HEAD'].includes(request.method)&&!sameOrigin(request))return json({error:'跨站请求已拒绝'},403);
   try{
-    if(file){const name=decodePath(path.slice(7));if(['GET','HEAD'].includes(request.method))return await imageResponse(context,name);if(request.method==='PUT'){const result=await cacheImage(context,{name,bytes:await readBytes(request,MAX_IMAGE)});return json({ok:true,item:result});}throw new ApiError('Method not allowed',405);}
+    if(file){const name=decodePath(path.slice(7));if(['GET','HEAD'].includes(request.method))return await imageResponse(context,name);if(request.method==='PUT'){if(!name.endsWith('.png'))throw new ApiError('请使用媒体导入接口');const result=await cacheImage(context,{name,bytes:await readBytes(request,MAX_IMAGE)});return json({ok:true,item:result});}throw new ApiError('Method not allowed',405);}
     if(path==='/api/artist-library'){
       if(request.method==='GET'){const row=await env.KOMA_DB.prepare('SELECT revision,entries FROM artist_library WHERE id=1').first();return json({revision:row.revision,entries:JSON.parse(row.entries)});}
       if(request.method!=='PUT')throw new ApiError('Method not allowed',405);const body=await bodyJson(request),entries=artistEntries(body.entries);if(!Number.isInteger(body.revision)||body.revision<0)throw new ApiError('需要有效的 revision，请先读取画师串库');const row=await env.KOMA_DB.prepare('UPDATE artist_library SET revision=revision+1,entries=? WHERE id=1 AND revision=? RETURNING revision,entries').bind(JSON.stringify(entries),body.revision).first();if(!row)throw new ApiError('画师串库已在另一个面板更新，请重新读取后再保存',409);return json({revision:row.revision,entries:JSON.parse(row.entries)});
@@ -1071,7 +1059,7 @@ export async function handleStorageApi(context,path){
       if(body.provider&&body.provider!==context.provider)throw new ApiError('图片来源无效');
       if(!await env.KOMA_IMAGES.head(imageKey(context.provider,name)))throw new ApiError('图片尚未缓存',404);
       let recorded=await recordGenerated(context,{name,metadata:body});
-      if(!recorded.cloud_url){
+      if(!recorded.cloud_url&&name.endsWith('.png')){
         const cfg=await loadCloudGalleryConfig(env).catch(()=>null);
         if(cfg?.enabled&&cfg?.auto_sync&&cfg?.endpoint){
           try{
@@ -1088,6 +1076,7 @@ export async function handleStorageApi(context,path){
     if(path==='/api/gallery/projects'||path.startsWith('/api/gallery/projects/'))return await handleGalleryProjects(context,path);
     if(path==='/api/gallery/batch')return await handleGalleryBatch(context);
     if(path==='/api/gallery/import')return await handleGalleryImport(context);
+    if(path==='/api/gallery/media')return await (await import('./media-storage.js')).handleMediaImport(context);
     if(path.startsWith('/api/gallery/')){
       const parts=path.slice('/api/gallery/'.length).split('/');
       if(parts.length===3&&(parts[2]==='thumbnail'||parts[2]==='preview')){

@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle, Clock, Database, Layers } from 'lucide-react';
 
+function snapshotSummary(snapshot = {}) {
+  if (snapshot.job_type === 'seedvr2') return 'SeedVR2 · ' + (snapshot.target_short_edge ? '短边 '+snapshot.target_short_edge+'px' : (snapshot.scale || 2)+'×') + ' · ' + (snapshot.media_type === 'video' ? '视频精修' : '单图精修');
+  if (snapshot.job_type === 'video') return snapshot.width+'×'+snapshot.height+' · '+snapshot.frames+'帧 / '+snapshot.fps+'fps · '+({ref2v:'单图生视频',storyboard:'关键帧',continuation:'尾段续写'}[snapshot.mode] || '视频');
+  return snapshot.width+'×'+snapshot.height+' · '+snapshot.steps+'步 · CFG '+snapshot.cfg_scale;
+}
+
 export default function QueuePage({
   jobs,
   durable = false,
@@ -99,7 +105,7 @@ export default function QueuePage({
                 : job.progress?.phase || '等待 GPU 采样进度…'}
             </span>
             <span className="ms-mono">
-              {job.snapshot.width}×{job.snapshot.height} · {job.snapshot.steps}步 · CFG {job.snapshot.cfg_scale}
+              {snapshotSummary(job.snapshot)}
             </span>
           </div>
           <p className="ms-hint" style={{ margin: 0 }}>{job.snapshot.prompt}</p>
@@ -117,8 +123,7 @@ export default function QueuePage({
                 <div className="ms-row">
                   <span className="ms-tag ms-mono">#{idx + 1}</span>
                   <strong style={{ fontSize: '0.86rem' }}>{job.title}</strong>
-                  <span className="ms-tag ms-mono">{job.snapshot.width}×{job.snapshot.height}</span>
-                  <span className="ms-tag ms-mono">{job.snapshot.steps}步</span>
+                  <span className="ms-tag ms-mono">{snapshotSummary(job.snapshot)}</span>
                 </div>
                 <p className="ms-hint" style={{ margin: '4px 0 0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {job.snapshot.prompt}
@@ -149,12 +154,12 @@ export default function QueuePage({
                     <span className="ms-tag warn">已取消</span>
                   )}
                   <strong style={{ fontSize: '0.88rem' }}>{job.title}</strong>
-                  <span className="ms-tag ms-mono">{job.snapshot.width}×{job.snapshot.height} · {job.snapshot.steps}步</span>
+                  <span className="ms-tag ms-mono">{snapshotSummary(job.snapshot)}</span>
                 </div>
                 <div className="ms-row">
                   {job.result && (
                     <button type="button" className="ms-btn ms-btn-sm" onClick={() => onOpenLightbox(job.result)}>
-                      查看成图
+                      查看作品
                     </button>
                   )}
                   <button type="button" className="ms-btn ms-btn-sm" onClick={() => onReuseSnapshot(job.snapshot)}>

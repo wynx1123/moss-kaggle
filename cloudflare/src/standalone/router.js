@@ -4,6 +4,8 @@ import { handleRuntimeApi, getRuntime } from './runtime.js';
 import { handleGeneration } from './gateway.js';
 import { deploymentInfo, handleSetupApi } from './setup.js';
 import { handleQueueApi } from './queue.js';
+import { handleVideoApi } from './video.js';
+import { handleStudioApi, handleChatProtocol } from './studio.js';
 
 const PAGES = new Map([['/', 'index.html'], ['/index.html', 'index.html'], ['/admin', 'admin.html'], ['/admin/', 'admin.html'], ['/admin.html', 'admin.html'], ['/cloudflare', 'cloudflare.html'], ['/cloudflare/', 'cloudflare.html'], ['/cloudflare.html', 'cloudflare.html'], ['/setup', 'setup.html'], ['/setup/', 'setup.html'], ['/setup.html', 'setup.html'], ['/login', 'login.html'], ['/login/', 'login.html'], ['/login.html', 'login.html']]);
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'];
@@ -117,10 +119,14 @@ export async function handleRequest(request, env, ctx = {}) {
   const route = routes.find(item => url.pathname === item.base || url.pathname.startsWith(item.base + '/'));
   // GPU callbacks deliberately live outside either provider's browser route.
   const context = { request, env, ctx, origin: url.origin, routes, ...(route || { provider: url.searchParams.get('provider') || 'colab', base: '' }) };
-  const path = route ? url.pathname.slice(route.base.length) || '/' : url.pathname;
+  let path = route ? url.pathname.slice(route.base.length) || '/' : url.pathname;
+  const nodeCallback = /^\/__node\/([A-Za-z0-9_.-]{1,100})(\/api\/(?:runtime-(?:bootstrap|report|source)|power-(?:state|policy)))$/.exec(path);
+  if (nodeCallback) { context.node_id = nodeCallback[1]; path = nodeCallback[2]; }
   if (/%2f|%5c|%00/i.test(path) || path.includes('\\')) return json({ error: 'Invalid path' }, 400);
   if (!route && !/^\/api\/(runtime-|power-state|power-policy)/.test(path)) return json({ error: 'Not found' }, 404);
   if (route && url.pathname === route.base) return new Response(null, { status: 308, headers: { location: route.base + '/' + url.search } });
+  const videoResponse = await handleVideoApi(context, path);
+  if (videoResponse) return videoResponse;
   if (!env.KOMA_DB || !env.KOMA_CONFIG || !env.KOMA_IMAGES) return json({ error: '存储未绑定，请运行 npm run setup 自动准备 D1、KV 和 R2' }, 503);
   try {
     await ensureSchema(env);
@@ -143,7 +149,7 @@ export async function handleRequest(request, env, ctx = {}) {
     if (path === '/api/admin/info' && request.method === 'GET') return adminInfo(context);
     const comfyResp = await handleComfyProxy(context, path);
     if (comfyResp) return comfyResp;
-    for (const handler of [handleSetupApi, handleQueueApi, handleStorageApi, handleRuntimeApi, handleGeneration]) {
+    for (const handler of [handleStudioApi, handleChatProtocol, handleSetupApi, handleQueueApi, handleStorageApi, handleRuntimeApi, handleGeneration]) {
       const response = await handler(context, path);
       if (!response) continue;
       if (handler === handleRuntimeApi && path === '/api/status' && response.ok) return json({ ...await response.json(), provider_links: Object.fromEntries(routes.map(item => [item.provider, item.base + '/'])) });

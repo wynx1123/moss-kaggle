@@ -2,12 +2,24 @@
 from __future__ import annotations
 
 import json
+import copy
+import math
+import re
 from pathlib import Path
 import secrets
 import sqlite3
 import threading
 import time
 from typing import Any
+
+if __package__:
+    from .video_constraints import validate_video_request
+    from .media_cache import MEDIA_NAME
+    from .gallery_library import _metadata
+else:
+    from video_constraints import validate_video_request
+    from media_cache import MEDIA_NAME
+    from gallery_library import _metadata
 
 MAX_QUEUE_BATCH = 40
 MAX_QUEUE_HISTORY = 200
@@ -37,9 +49,36 @@ def _safe_json_loads(raw: str | None, fallback: Any) -> Any:
         return fallback
 
 
+def _validate_studio_fields(value):
+    if 'route_requirements' in value:
+        if __package__:
+            from .studio import validate_requirements, StudioError
+        else:
+            from studio import validate_requirements, StudioError
+        try:
+            value['route_requirements'] = validate_requirements(value['route_requirements'])
+        except StudioError as exc:
+            raise QueueError(exc.status, exc.message) from None
+    if 'workflow_values' in value:
+        fields = value['workflow_values']
+        if not isinstance(fields, dict) or len(fields) > 500:
+            raise QueueError(400, '工作流表单参数过多或格式无效')
+        for key, primitive in fields.items():
+            if (not isinstance(key, str) or not re.fullmatch(r'[0-9A-Za-z_.-]{1,80}\.[0-9A-Za-z_.-]{1,80}', key)
+                    or type(primitive) not in (str, int, float, bool)
+                    or (isinstance(primitive, str) and (len(primitive) > 100000 or '\x00' in primitive))
+                    or (type(primitive) in (int, float) and not math.isfinite(primitive))):
+                raise QueueError(400, '工作流表单仅允许有效的节点字段与基础值')
+        value['workflow_values'] = copy.deepcopy(fields)
+
+
 def validate_snapshot(raw: object) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise QueueError(400, '任务参数快照必须是 JSON 对象')
+    if raw.get('job_type') in ('video', 'seedvr2'):
+        return validate_media_snapshot(raw)
+    if 'job_type' in raw and raw['job_type'] != 'image':
+        raise QueueError(400, '不支持的任务类型')
     prompt = str(raw.get('prompt') or '').strip()
     if not prompt:
         raise QueueError(400, '任务正向提示词不能为空')
@@ -65,6 +104,7 @@ def validate_snapshot(raw: object) -> dict[str, Any]:
     if lora_strength < -4 or lora_strength > 4:
         raise QueueError(400, 'LoRA 权重必须在 -4 到 4 之间')
     out = dict(raw)
+    _validate_studio_fields(out)
     out.update(
         mode=mode,
         prompt=prompt,
@@ -76,6 +116,144 @@ def validate_snapshot(raw: object) -> dict[str, Any]:
         lora_strength=lora_strength,
         upscale=bool(raw.get('upscale', False)),
     )
+    return out
+
+
+def validate_media_asset(value):
+    if (not isinstance(value, dict) or set(value) != {'provider', 'name'}
+            or value.get('provider') not in ('colab', 'kaggle')
+            or not isinstance(value.get('name'), str) or not MEDIA_NAME.fullmatch(value['name'])):
+        raise QueueError(400, '来源媒体应为当前图库的 provider / name 标识')
+    return {'provider': value['provider'], 'name': value['name']}
+
+
+def validate_media_snapshot(raw):
+    job_type = raw['job_type']
+    common = {'job_type', 'wf', 'bindings', 'prompt', 'negative_prompt', 'seed', 'steps',
+              'cfg_scale', 'reference_images', 'source_media', 'parent_id', 'operation',
+              'title', 'project', 'tags', 'favorite', 'workflow_bundle', 'workflow_values', 'route_requirements', 'loras'}
+    video = {'profile', 'width', 'height', 'frames', 'fps', 'vram_gb', 'vae_tiling', 'offload',
+             'mode', 'keyframe_prompts', 'tail_frames', 'overlap_frames', 'motion_strength'}
+    refinement = {'media_type', 'scale', 'target_short_edge', 'denoise', 'color_correction',
+                  'tile_size', 'batch_size'}
+    if any(key not in common | (video if job_type == 'video' else refinement) for key in raw):
+        raise QueueError(400, '媒体任务包含未支持的字段')
+    preflight_keys = ({'job_type', 'profile', 'width', 'height', 'frames', 'fps', 'vram_gb', 'vae_tiling', 'offload'}
+                      if job_type == 'video' else {'job_type'} | refinement)
+    checked = validate_video_request({key: value for key, value in raw.items() if key in preflight_keys})
+    if not checked['ok']:
+        raise QueueError(400, checked['errors'][0]['message'])
+    out = {**checked['parameters'], 'job_type': job_type}
+    studio_fields = {key: raw[key] for key in ('route_requirements', 'workflow_values') if key in raw}
+    _validate_studio_fields(studio_fields)
+    out.update(studio_fields)
+    if 'loras' in raw:
+        from workflow_forms import validate_loras
+        try:
+            out['loras'] = validate_loras(raw['loras'])
+        except ValueError as error:
+            raise QueueError(400, str(error)) from None
+    out.pop('duration_sec', None)
+    wf = raw.get('wf')
+    if not isinstance(wf, str) or not re.fullmatch(r'[0-9A-Za-z_.\-\u4e00-\u9fff]{1,60}', wf) or wf in ('.', '..'):
+        raise QueueError(400, '请先选择已保存的视频或 SeedVR2 工作流')
+    out['wf'] = wf
+    bindings = raw.get('bindings', {})
+    if not isinstance(bindings, dict) or len(bindings) > 40:
+        raise QueueError(400, 'bindings 应为最多 40 个参数映射')
+    normalized = {}
+    for semantic, targets in bindings.items():
+        if not isinstance(semantic, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', semantic):
+            raise QueueError(400, '工作流参数映射名称无效')
+        targets = [targets] if isinstance(targets, dict) else targets
+        if not isinstance(targets, list) or not 1 <= len(targets) <= 64:
+            raise QueueError(400, '工作流参数映射目标无效')
+        normalized[semantic] = []
+        for target in targets:
+            if (not isinstance(target, dict) or set(target) != {'node_id', 'input'}
+                    or not isinstance(target['node_id'], (str, int)) or type(target['node_id']) is bool
+                    or not re.fullmatch(r'[0-9A-Za-z_.-]{1,80}', str(target['node_id']))
+                    or not isinstance(target['input'], str) or not re.fullmatch(r'[0-9A-Za-z_.-]{1,80}', target['input'])):
+                raise QueueError(400, '工作流参数映射目标无效')
+            normalized[semantic].append({'node_id': str(target['node_id']), 'input': target['input']})
+    out['bindings'] = normalized
+    if 'workflow_bundle' in raw:
+        bundle = raw['workflow_bundle']
+        if not isinstance(bundle, dict) or not isinstance(bundle.get('workflow'), dict):
+            raise QueueError(400, '冻结工作流格式无效')
+        out['workflow_bundle'] = copy.deepcopy(bundle)
+    for key in ('prompt', 'negative_prompt'):
+        value = raw.get(key, '')
+        if not isinstance(value, str) or len(value) > 20000 or '\x00' in value:
+            raise QueueError(400, '媒体提示词格式无效或超过 20000 字符')
+        out[key] = value.strip()
+    if job_type == 'video' and not out['prompt']:
+        raise QueueError(400, '视频任务正向提示词不能为空')
+    if raw.get('seed') not in (None, ''):
+        value = raw['seed']
+        if type(value) is int:
+            seed = value
+        elif isinstance(value, str) and re.fullmatch(r'[0-9]{1,20}', value):
+            seed = int(value)
+        else:
+            raise QueueError(400, 'seed 应为十进制非负整数')
+        if not 0 <= seed <= 2**64 - 1:
+            raise QueueError(400, 'seed 超出允许范围')
+        out['seed'] = str(seed)
+    for key, default, minimum, maximum, integer in [('steps', 20, 1, 1000, True), ('cfg_scale', 1, 0, 100, False)]:
+        value = raw.get(key, default)
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or not minimum <= value <= maximum or (integer and value != int(value))):
+            raise QueueError(400, f'{key} 超出允许范围')
+        out[key] = int(value) if integer else value
+    references = raw.get('reference_images', [])
+    if not isinstance(references, list) or len(references) > 6:
+        raise QueueError(400, '参考图应为最多 6 张图库图片')
+    out['reference_images'] = [validate_media_asset(asset) for asset in references]
+    if any(not asset['name'].endswith('.png') for asset in out['reference_images']):
+        raise QueueError(400, '参考帧仅支持图库 PNG 图片')
+    if 'source_media' in raw:
+        out['source_media'] = validate_media_asset(raw['source_media'])
+    if job_type == 'video':
+        mode = raw.get('mode', 'ref2v')
+        mode = 'continuation' if mode == 'tail' else mode
+        if mode not in ('ref2v', 'storyboard', 'continuation'):
+            raise QueueError(400, '不支持的视频模式')
+        out['mode'] = mode
+        if mode == 'ref2v' and len(references) != 1:
+            raise QueueError(400, 'Ref2V 需要一张参考帧')
+        if mode == 'storyboard' and not 2 <= len(references) <= 6:
+            raise QueueError(400, '分镜视频需要 2–6 张关键帧')
+        if mode == 'continuation' and (not out.get('source_media') or out['source_media']['name'].endswith('.png')):
+            raise QueueError(400, '续写需要图库 MP4 / WebM 视频')
+        prompts = raw.get('keyframe_prompts', [])
+        if (not isinstance(prompts, list) or len(prompts) > 5
+                or any(not isinstance(text, str) or len(text) > 20000 or '\x00' in text for text in prompts)
+                or (prompts and len(prompts) != max(0, len(references) - 1))):
+            raise QueueError(400, '过渡提示词应与关键帧接缝数量一致')
+        out['keyframe_prompts'] = list(prompts)
+        for key, default, minimum, maximum, integer in [('tail_frames', 5, 5, 9, True),
+                ('overlap_frames', 0, 0, out['frames'] - 1, True), ('motion_strength', 0.5, 0, 1, False)]:
+            if key == 'overlap_frames' and raw.get(key) is None:
+                continue
+            value = raw.get(key, default)
+            if (type(value) not in (int, float) or not math.isfinite(value)
+                    or not minimum <= value <= maximum or (integer and value != int(value))):
+                raise QueueError(400, f'{key} 超出允许范围')
+            out[key] = int(value) if integer else value
+    elif not out.get('source_media'):
+        raise QueueError(400, 'SeedVR2 精修需要来源图片或视频')
+    if job_type == 'seedvr2':
+        source_type = 'image' if out['source_media']['name'].endswith('.png') else 'video'
+        if source_type != out['media_type']:
+            raise QueueError(400, 'SeedVR2 媒体类型与来源不一致')
+    metadata = _metadata({key: raw[key] for key in ('parent_id', 'operation', 'project', 'tags', 'favorite') if key in raw})
+    out.update(metadata)
+    out.setdefault('operation', mode if job_type == 'video' else 'seedvr2')
+    if 'parent_id' not in out:
+        parent = out.get('source_media') or (out['reference_images'][0] if out['reference_images'] else None)
+        if parent:
+            out['parent_id'] = parent['provider'] + ':' + parent['name']
     return out
 
 
@@ -220,7 +398,7 @@ class QueueStore:
             row = conn.execute('SELECT * FROM generation_queue WHERE id = ?', (job_id,)).fetchone()
             return self._row_to_item(row) if row else None
 
-    def enqueue(self, entries: list[dict[str, Any]], *, provider: str = 'kaggle') -> list[dict[str, Any]]:
+    def enqueue(self, entries: list[dict[str, Any]], *, provider: str = 'kaggle', media_workflow_resolver=None) -> list[dict[str, Any]]:
         if not isinstance(entries, list) or not entries:
             raise QueueError(400, '至少需要提交一个生成任务')
         if len(entries) > MAX_QUEUE_BATCH:
@@ -233,8 +411,16 @@ class QueueStore:
                 if not isinstance(entry, dict):
                     raise QueueError(400, '队列任务项格式无效')
                 snap = validate_snapshot(entry.get('snapshot') if 'snapshot' in entry else entry)
+                if snap.get('wf') and media_workflow_resolver is not None:
+                    if 'workflow_bundle' in snap:
+                        raise QueueError(400, '命名工作流内容由服务端冻结，请只提交已保存的工作流名称')
+                    snap['workflow_bundle'] = copy.deepcopy(media_workflow_resolver(snap['wf']))
+                if snap.get('workflow_bundle') and snap.get('_locked_values'):
+                    snap['workflow_bundle']['locked_values'] = snap.pop('_locked_values')
                 raw_title = str(entry.get('title') or snap.get('title') or '').strip()
-                title = (raw_title or f"Koma 生图 · {snap['width']}×{snap['height']}")[:120]
+                default_title = (f"Koma SeedVR2 · {snap['media_type']}" if snap.get('job_type') == 'seedvr2'
+                                 else f"Koma {'视频' if snap.get('job_type') == 'video' else '生图'} · {snap['width']}×{snap['height']}")
+                title = (raw_title or default_title)[:120]
                 jid = f"job_{secrets.token_hex(8)}"
                 ts = base_ms + idx
                 conn.execute(
@@ -251,8 +437,10 @@ class QueueStore:
             self._prune_history_unlocked(conn)
         return created
 
-    def claim_next(self, *, max_running: int = 1) -> dict[str, Any] | None:
-        limit = max(1, min(int(max_running), 2))
+    def claim_next(self, *, max_running: int = 1, federation: bool = False) -> dict[str, Any] | None:
+        # The primary runtime has two ports at most. A federated pool may use
+        # every declared node slot; the dispatcher supplies that aggregate.
+        limit = max(1, int(max_running)) if federation else max(1, min(int(max_running), 2))
         now = _now_ms()
         with self._lock, self._connect() as conn:
             running = conn.execute("SELECT COUNT(*) AS cnt FROM generation_queue WHERE status = 'running'").fetchone()['cnt']

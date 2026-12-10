@@ -56,7 +56,7 @@ def command(*arguments, code=None, capture=False):
 
 
 subprocess.run([sys.executable, str(ROOT / 'colab/build_bundle.py')], cwd=ROOT, check=True)
-command('upload', '-s', args.session, str(ROOT / 'output/colab/koma-project.tar.gz'), '/content/koma-project.tar.gz')
+command('upload', '-s', args.session, str(Path(os.environ.get('KOMA_COLAB_BUNDLE_PATH') or str(OUTPUT / 'koma-project.tar.gz'))), '/content/koma-project.tar.gz')
 command('upload', '-s', args.session, str(args.kaggle_config.resolve()), '/content/kaggle.json')
 if args.access_file:
     command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/koma-access.json')
@@ -76,7 +76,9 @@ else:
     raise SystemExit('Setup timed out; inspect /content/koma-runtime/setup.log')
 if args.refresh_gateway:
     command('exec', '-s', args.session, '--timeout', '1900', '-f', str(ROOT / 'colab/reload_gateway.py'))
-code = 'import os, runpy\nos.environ["KOMA_COLAB_NOTEBOOK_URL"] = ' + repr(args.notebook_url) + '\n_ = runpy.run_path("/content/koma-studio/colab/start_services.py",run_name="__main__")'
+remote_env = {'KOMA_COLAB_NOTEBOOK_URL': args.notebook_url,
+              'KOMA_DUAL_PORT': os.environ.get('KOMA_DUAL_PORT', '0')}
+code = 'import os, runpy\nos.environ.update(' + repr(remote_env) + ')\n_ = runpy.run_path("/content/koma-studio/colab/start_services.py",run_name="__main__")'
 command('exec', '-s', args.session, '--timeout', '180', code=code)
 command('download', '-s', args.session, '/content/koma-runtime/access.json', str(OUTPUT / 'access.json'))
 if args.tunnel:

@@ -9,10 +9,11 @@ from colab.process_utils import lock_is_held, relay_private_log, terminate_tree
 
 
 class ColabControl:
-    def __init__(self, path, python, root, power):
+    def __init__(self, path, python, root, power, env=None):
         self.path, self.python, self.root, self.power = Path(path), python, Path(root), power
         self.worker = None
         self.retry_after = 0.0
+        self.env = dict(env) if env is not None else None
 
     def stop_worker(self):
         """Terminate our managed supervisor subprocess before reloading credentials or settings."""
@@ -44,13 +45,23 @@ class ColabControl:
         self.retry_after = time.monotonic() + 30
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.worker = subprocess.Popen([self.python, '-u', str(self.root/'colab/manager.py')],
-            cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        relay_private_log(self.worker, self.path.parent/'manager.log', os.environ)
+            cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
+            **({'env': self.env} if self.env is not None else {}))
+        relay_private_log(self.worker, self.path.parent/'manager.log', self.env or os.environ)
 
     def snapshot(self):
         try:
-            self.ensure_worker()
             data = json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else {}
+            intent = self.power.snapshot() if self.power is not None else {}
+            confirmed_off = (intent.get('desired') == 'off' and data.get('phase') == 'off'
+                             and bool(data.get('confirmed_at'))
+                             and not data.get('endpoint') and not data.get('pending_allocation'))
+            if confirmed_off:
+                self.power.update(boot_at=0.0, confirmed_at=data.get('confirmed_at', 0.0))
+                self.stop_worker()
+                return data
+            else:
+                self.ensure_worker()
         except (OSError, ValueError):
             return {'phase': 'error', 'detail': 'Colab 管理器或状态暂不可用；GPU 状态尚未确认'}
         if data and time.time() - data.get('updated_at', 0) > 90:

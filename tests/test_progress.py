@@ -83,7 +83,9 @@ def test_stream_final_and_error(services, monkeypatch):
     assert [p['seq'] for p in packets] == list(range(1, len(packets) + 1))
     assert len({p['job_id'] for p in packets}) == 1
     assert packets[-1]['data'][0]['seed'] == '18446744073709551615'
-    assert client.get(packets[-1]['data'][0]['url']).content == PNG
+    media_url = packets[-1]['data'][0]['url']
+    assert client.get(media_url).status_code == 401
+    assert client.get(media_url, headers={'Authorization': 'Bearer ' + KEY}).content == PNG
     async def fail(*args, progress):
         raise RuntimeError('real engine failure')
     monkeypatch.setattr(gateway, 'generate', fail)

@@ -197,7 +197,12 @@ _COMFY_PORT_PICK_LOCK = asyncio.Lock()
 
 @asynccontextmanager
 async def _acquire_comfy_port():
+    llm = globals().get('LLM_MANAGER')
+    if llm and not llm.image_allowed():
+        raise InputError('当前处于大模型独占模式，请先停止 LLM 再运行图像或视频')
     async with GPU_LOCK:
+        if llm and not llm.image_allowed():
+            raise InputError('大模型正在切换独占模式，请稍后重试')
         # Keep dynamic monkeypatches of COMFY working in single-port tests.
         ports = COMFY_URLS if len(COMFY_URLS) > 1 else [COMFY]
         chosen = ports[0]
@@ -208,8 +213,13 @@ async def _acquire_comfy_port():
                     break
             _COMFY_PORT_BUSY.add(chosen)
         try:
+            cache = globals().get('MODEL_CACHE')
+            if cache:
+                cache.active_jobs += 1
             yield chosen
         finally:
+            if cache:
+                cache.active_jobs -= 1
             async with _COMFY_PORT_PICK_LOCK:
                 _COMFY_PORT_BUSY.discard(chosen)
 from koma_power import ActivityTracker, ActivityStopping
@@ -257,7 +267,7 @@ async def _timeout_err(request: Request, exc: Exception):
 @app.exception_handler(RuntimeError)
 @app.exception_handler(json.JSONDecodeError)
 async def _backend_err(request: Request, exc: Exception):
-    return api_error(request, f"ComfyUI 请求失败：{str(exc)[:1000]}", 502)
+    return api_error(request, '引擎请求失败，请检查运行时与工作流状态', 502)
 
 
 # ------------------------------------------------------------------------ workflow
@@ -696,7 +706,9 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
                    explicit: dict[str, Any] | None = None, progress=None,
                    init_image: str | None = None, mask_image: str | None = None,
                    denoise: float | None = None, grow_mask_by: int = 6,
-                   loras: list[dict[str, Any]] | None = None) -> bytes:
+                   loras: list[dict[str, Any]] | None = None,
+                   workflow_values: dict | None = None,
+                   workflow_bundle: dict | None = None, workflow_name: str | None = None) -> bytes:
     w, h = _round16(width), _round16(height)
 
     init_name: str | None = None
@@ -710,8 +722,14 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
 
     eff_denoise = float(denoise) if denoise is not None else (0.85 if mask_name else (0.72 if init_name else 1.0))
 
-    tpl = load_active_workflow()
-    selected_name = active_workflow_name()
+    tpl = normalize_workflow(workflow_bundle)['workflow'] if workflow_bundle else load_active_workflow()
+    if workflow_values and tpl is not None:
+        from workflow_forms import apply_workflow_values
+        async with httpx.AsyncClient(timeout=20) as client:
+            reply = await client.get(COMFY+'/object_info')
+            reply.raise_for_status()
+        tpl = apply_workflow_values({'workflow': tpl}, reply.json(), workflow_values)['workflow']
+    selected_name = workflow_name if workflow_bundle else active_workflow_name()
     selected_hash = workflow_hash(tpl) if tpl is not None else None
     if tpl is not None:
         params: dict[str, Any] = {"%prompt%": prompt, "%negative%": negative,
@@ -738,6 +756,13 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
                             denoise=eff_denoise, grow_mask_by=grow_mask_by)
 
     wf = apply_lora_overrides(wf, loras)
+    locked_values = (workflow_bundle or {}).get('locked_values', {})
+    if locked_values:
+        from workflow_forms import apply_workflow_values
+        async with httpx.AsyncClient(timeout=20) as client:
+            reply = await client.get(COMFY+'/object_info')
+            reply.raise_for_status()
+        wf = apply_workflow_values({'workflow': wf}, reply.json(), locked_values)['workflow']
 
     # Bound queue wait as well as execution so a timed-out caller cannot leave
     # an unbounded backlog of jobs starting much later.
@@ -841,6 +866,9 @@ class GenerationParameters(BaseModel):
     denoise: Annotated[float, Field(ge=0.05, le=1.0)] | None = None
     grow_mask_by: Annotated[int, Field(ge=0, le=64)] = 6
     loras: Annotated[list[LoraOverride], Field(max_length=16)] | None = None
+    workflow_values: dict[str, Any] | None = None
+    workflow_bundle: dict[str, Any] | None = None
+    workflow_name: StrictStr | None = None
 
 
 class OpenAIRequest(GenerationParameters):
@@ -945,7 +973,8 @@ async def v1_models(request: Request):
         "data": [
             {"id": "moss-image", "object": "model", "created": now, "owned_by": "openmoss"},
             {"id": "moss-image-anime", "object": "model", "created": now, "owned_by": "openmoss"},
-        ],
+        ] + ([{"id": LLM_MANAGER.config['model'], "object": "model", "created": now,
+               "owned_by": "llama.cpp"}] if globals().get('LLM_MANAGER') and LLM_MANAGER.status()['running'] else []),
     }
 
 
@@ -993,6 +1022,10 @@ async def images_generations(request: Request):
             extra_kwargs["grow_mask_by"] = body["grow_mask_by"]
         if body.get("loras"):
             extra_kwargs["loras"] = body["loras"]
+        if body.get('workflow_values'):
+            extra_kwargs['workflow_values'] = body['workflow_values']
+        if body.get('workflow_bundle'):
+            extra_kwargs.update(workflow_bundle=body['workflow_bundle'],workflow_name=body.get('workflow_name') or body.get('wf'))
         png = await generate(
             prompt, negative, width, height, steps, cfg, seed, lora_str, upscale, explicit, **extra_kwargs
         )
@@ -1085,6 +1118,8 @@ async def images_edits(request: Request):
             init_image=body.get("init_image"), mask_image=body.get("mask_image"),
             denoise=body.get("denoise"), grow_mask_by=body.get("grow_mask_by", 6),
             loras=body.get("loras"),
+            workflow_values=body.get('workflow_values'),
+            workflow_bundle=body.get('workflow_bundle'), workflow_name=body.get('workflow_name') or body.get('wf'),
         )
         if resp_fmt == "url":
             name = save_png(png)
@@ -1169,6 +1204,10 @@ async def images_progress_stream(request: Request):
                     extra_kwargs['grow_mask_by'] = body['grow_mask_by']
                 if body.get('loras'):
                     extra_kwargs['loras'] = body['loras']
+                if body.get('workflow_values'):
+                    extra_kwargs['workflow_values'] = body['workflow_values']
+                if body.get('workflow_bundle'):
+                    extra_kwargs.update(workflow_bundle=body['workflow_bundle'],workflow_name=body.get('workflow_name') or body.get('wf'))
                 png = await generate(body['prompt'].strip(),
                     body['negative_prompt'] if body['negative_prompt'] is not None else DEFAULT_NEG,
                     width, height, steps, cfg, seed, body['lora_strength'], body['upscale'], explicit, **extra_kwargs)
@@ -1213,11 +1252,24 @@ async def images_progress_stream(request: Request):
 
 
 @app.get("/files/{name}")
-async def files(name: str):
+async def files(name: str, request: Request):
+    check_auth(request)
     p = (OUT_DIR / name).resolve()
     if not p.is_relative_to(OUT_DIR.resolve()) or not p.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
-    return FileResponse(p, media_type="image/png")
+    from video_support import MEDIA_NAME, MIMES
+    if not MEDIA_NAME.fullmatch(name):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if request.query_params.get('format') == 'webp' and p.suffix == '.png':
+        from PIL import Image
+        def preview():
+            output = io.BytesIO()
+            with Image.open(p) as image:
+                image.thumbnail((512, 512))
+                image.save(output, format='WEBP', quality=82)
+            return output.getvalue()
+        return Response(await asyncio.to_thread(preview), media_type='image/webp')
+    return FileResponse(p, media_type=MIMES.get(p.suffix, 'application/octet-stream'))
 
 
 # ------------------------------------------------------------------------ nai api
@@ -1332,14 +1384,19 @@ async def identity(challenge: str):
 
 @app.get("/health")
 async def health():
-    ok = await comfy_ready()
-    gpu_info = await _comfy_gpu_info() if ok else {}
+    llm_only = os.environ.get('KOMA_LLM_ONLY') == '1'
+    llm_ready = bool(globals().get('LLM_MANAGER') and LLM_MANAGER.status()['running'])
+    image_allowed = not llm_only and (not globals().get('LLM_MANAGER') or LLM_MANAGER.image_allowed())
+    comfy_ok = image_allowed and await comfy_ready()
+    ok = comfy_ok or llm_ready
+    gpu_info = await _comfy_gpu_info() if ok and not llm_only else {}
     metrics = {}
     try:
         metrics = json.loads(Path(os.environ.get('KOMA_STARTUP_METRICS', '/kaggle/working/startup_metrics.json')).read_text())
     except (OSError, ValueError):
         pass
-    return {"status": "ok" if ok else "degraded", "comfy": COMFY, "comfy_ready": ok,
+    return {"status": "ok" if ok else "degraded", "comfy": COMFY, "comfy_ready": comfy_ok,
+            "llm_ready": llm_ready, "capabilities": (['image','video'] if comfy_ok else []) + (['llm'] if llm_ready else []),
             "comfy_ports": list(COMFY_URLS), "max_concurrency": len(COMFY_URLS),
             **gpu_info,
             "unet": UNET, "clip": CLIP, "vae": VAE, "lora": LORA, "lora_strength": LORA_STR,
@@ -1448,12 +1505,15 @@ async def activity_stopping(request: Request, exc: ActivityStopping):
 @app.get('/activity')
 async def activity_state(request: Request):
     check_auth(request)
-    queued = await comfy_queue_size()
-    if queued is not None and await comfy_ready():
+    llm = LLM_MANAGER.status()
+    llm['mode'] = llm['config']['mode']
+    llm_only = os.environ.get('KOMA_LLM_ONLY') == '1' or not LLM_MANAGER.image_allowed()
+    queued = 0 if llm_only else await comfy_queue_size()
+    if llm_only and llm['running'] or not llm_only and queued is not None and await comfy_ready():
         ACTIVITY.mark_ready()
     snapshot = ACTIVITY.snapshot()
     return {**snapshot, 'ready': snapshot['ready'] and queued is not None,
-            'pending': max(snapshot['pending'], queued or 0), 'comfy_jobs': queued}
+            'pending': max(snapshot['pending'], queued or 0, llm['active_chats']), 'comfy_jobs': queued, 'llm': llm}
 
 
 @app.get('/diagnostics')
@@ -1504,8 +1564,12 @@ async def idle_shutdown(request: Request):
     seconds = body.get('idle_seconds') if isinstance(body, dict) else None
     if type(seconds) is not int or not 1 <= seconds <= 86400:
         raise InputError('idle_seconds 必须为 1–86400 的整数')
-    queued = await comfy_queue_size()
-    if queued is None or queued > 0:
+    llm = LLM_MANAGER.status()
+    llm_only = os.environ.get('KOMA_LLM_ONLY') == '1' or not LLM_MANAGER.image_allowed()
+    queued = 0 if llm_only else await comfy_queue_size()
+    if llm_only and llm['running']:
+        ACTIVITY.mark_ready()
+    if queued is None or queued > 0 or llm['active_chats']:
         return JSONResponse({'stopping': False, 'comfy_jobs': queued, **ACTIVITY.snapshot()}, status_code=409)
     if not ACTIVITY.stop_if_idle(seconds):
         return JSONResponse({'stopping': False, **ACTIVITY.snapshot()}, status_code=409)
@@ -1774,3 +1838,18 @@ async def root():
         },
         "health": "/health",
     }
+
+
+import sys as _sys
+from media_runtime import attach_media as _attach_media
+_attach_media(_sys.modules[__name__])
+from model_cache import attach_cache as _attach_cache
+from llm_runtime import attach_llm as _attach_llm
+_attach_cache(_sys.modules[__name__])
+_attach_llm(_sys.modules[__name__])
+from workflow_forms import attach_forms as _attach_forms
+_attach_forms(_sys.modules[__name__])
+
+if os.environ.get("KOMA_ENABLE_JOBS") == "1":
+    from gateway_jobs import attach_jobs as _attach_jobs
+    _attach_jobs(_sys.modules[__name__])

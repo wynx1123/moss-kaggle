@@ -7,6 +7,8 @@ export class KomaRuntime extends DurableObject {
   constructor(ctx, env) { super(ctx, env); this.controller = new RuntimeController(ctx, env); }
   async snapshot(provider) { return this.controller.snapshot(provider); }
   async publicSnapshot(provider) { return this.controller.publicSnapshot(provider); }
+  async sampleUsage(provider, mode) { return this.controller.sampleUsage(provider, mode); }
+  async bindManagedNode(nodeId) { return this.controller.bindManagedNode(nodeId); }
   async settings(provider, changes) { return this.controller.settings(provider, changes); }
   async power(provider, action, origin, base) { return this.controller.power(provider, action, origin, base); }
   async bootstrap(body) { return this.controller.bootstrap(body); }
@@ -16,6 +18,7 @@ export class KomaRuntime extends DurableObject {
   async submitGeneration(input) { return this.controller.submitGeneration(input); }
   async getGeneration(id) { return this.controller.getGeneration(id); }
   async listGenerations() { return this.controller.listGenerations(); }
+  async cancelGeneration(id) { return this.controller.cancelGeneration(id); }
   async comfyProxyTarget(provider) {
     const state = await this.controller.initialize(provider);
     return { ready: state.phase === 'ready' && Boolean(state.url), url: state.url || '', gateway_key: state.gateway_key || '' };
@@ -23,9 +26,11 @@ export class KomaRuntime extends DurableObject {
   async alarm() { await this.controller.advance(); }
 }
 
-export async function getRuntime(env, provider) {
+export async function getRuntime(env, provider, nodeId = '') {
   if (!['kaggle', 'colab'].includes(provider) || !env.KOMA_RUNTIMES) throw new RuntimeApiError('runtime binding', 503);
-  const stub = env.KOMA_RUNTIMES.getByName(provider);
+  if (nodeId && !/^[A-Za-z0-9_.-]{1,100}$/.test(nodeId)) throw new RuntimeApiError('managed node id', 400);
+  const stub = env.KOMA_RUNTIMES.getByName(nodeId ? 'node:' + nodeId : provider);
+  if (nodeId) await stub.bindManagedNode(nodeId);
   await stub.snapshot(provider);
   return stub;
 }
@@ -47,7 +52,7 @@ export async function handleRuntimeApi(context, path) {
     if (path === '/api/runtime-source' && ['GET', 'HEAD'].includes(request.method)) {
       const url = new URL(request.url), provider = url.searchParams.get('provider');
       if (!['kaggle', 'colab'].includes(provider)) return json({ error: '源码访问票据无效' }, 403);
-      const stub = await getRuntime(env, provider);
+      const stub = await getRuntime(env, provider, context.node_id || url.searchParams.get('node_id') || '');
       if (!await stub.checkSourceTicket(url.searchParams.get('source_token'), url.searchParams.get('request_id')))
         return json({ error: '源码访问票据无效或已过期' }, 403);
       const source = await env.KOMA_IMAGES.get('runtime/source.tar.gz');
@@ -58,7 +63,7 @@ export async function handleRuntimeApi(context, path) {
     const url = new URL(request.url);
     const body = request.method === 'POST' || request.method === 'PUT' ? await readBody(request) : {};
     const provider = body.provider || context.provider || url.searchParams.get('provider') || 'colab';
-    const stub = await getRuntime(env, provider);
+    const stub = await getRuntime(env, provider, context.node_id || url.searchParams.get('node_id') || '');
     if (path === '/api/runtime-bootstrap' && request.method === 'POST') return json(await stub.bootstrap(body));
     if (path === '/api/runtime-report' && request.method === 'POST') return json(await stub.runtimeReport(body, /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || ''));
     if (['/api/power-policy', '/api/power-state'].includes(path) && request.method === 'GET') return json(await stub.policyProof(url.searchParams.get('challenge'), url.searchParams.get('kernel'), path.endsWith('policy') ? 'policy' : 'state'));

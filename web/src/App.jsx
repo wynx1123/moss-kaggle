@@ -13,7 +13,7 @@ import {
   resolveGalleryThumbUrl,
 } from './api.js';
 import { MOSS_PROFILES, parseAndExpandSeeds } from './mossPresets.js';
-import { buildLoraOverridesPayload, mergeWorkflowLoraSlots } from './loraSlots.js';
+import { buildLoraOverridesPayload, buildStoryboardLoraPayload, mergeWorkflowLoraSlots } from './loraSlots.js';
 import { appendTagDedup, applyArtistPrompt, applyStyleTemplate } from './promptTools.js';
 import {
   createRecentResultsController,
@@ -23,6 +23,11 @@ import {
   mergeSingleResultIntoHistory,
 } from './recentResults.js';
 import DrawPage from './pages/DrawPage.jsx';
+import VideoPage from './pages/VideoPage.jsx';
+import ChatPage from './pages/ChatPage.jsx';
+import CharacterCards from './components/CharacterCards.jsx';
+import { creativePrompt, normalizeWorkflowForm } from './studioUtils.js';
+import { isVideoMedia } from './mediaUtils.js';
 import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
@@ -69,8 +74,13 @@ export default function App() {
   const isCloudflare = edgeConfig.deployment === 'cloudflare';
 
   const [tab, setTab] = useState('draw');
+  const [creationMode, setCreationMode] = useState('image');
+  const [mediaIntent, setMediaIntent] = useState(null);
+  const [batchSource, setBatchSource] = useState('');
+  const [characterCard, setCharacterCard] = useState(null);
   const [form, setForm] = useState(loadDraft);
   const [initImage, setInitImage] = useState('');
+  const [editParent, setEditParent] = useState(null);
   const [maskImage, setMaskImage] = useState('');
   const [loraSlots, setLoraSlots] = useState([]);
   const [profileId, setProfileId] = useState('dmd8');
@@ -195,8 +205,9 @@ export default function App() {
           }
         }
         if (newlyDone) {
-          setLatestImage(newlyDone);
-          setSessionHistory((prev) => mergeSingleResultIntoHistory(prev, newlyDone, { maxItems: 30 }));
+          const hydrated = hydrateGalleryItemRef.current ? hydrateGalleryItemRef.current(newlyDone) : newlyDone;
+          setLatestImage(hydrated);
+          setSessionHistory((prev) => mergeSingleResultIntoHistory(prev, hydrated, { maxItems: 30 }));
           void refreshGalleryRef.current?.();
           addToast('服务端队列任务生成完成', 'good');
         }
@@ -448,6 +459,12 @@ export default function App() {
 
   // Enqueue frozen snapshot jobs (prefers server-side persistent queue so jobs survive refresh/offline)
   const enqueueSnapshots = useCallback(async (snapshots) => {
+    const workflowForms = new Map();
+    for (const wf of new Set(snapshots.map(snapshot => snapshot.wf).filter(Boolean))) {
+      try { workflowForms.set(wf, normalizeWorkflowForm(await StudioApi.getWorkflowForm(wf)).values); }
+      catch { /* Older GPU runtimes retain their saved workflow inputs. */ }
+    }
+    snapshots = snapshots.map(snapshot => ({ ...snapshot, ...(workflowForms.has(snapshot.wf) ? { workflow_values: workflowForms.get(snapshot.wf) } : {}) }));
     if (durableQueue) {
       try {
         const res = await StudioApi.enqueueQueue(
@@ -523,8 +540,36 @@ export default function App() {
       upscale: Boolean(form.upscale),
       artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
       wf: workflowState.active || null,
+      ...(mode !== 'txt2img' && editParent ? { parent_id: editParent, operation: mode } : { operation: form.upscale ? 'upscale' : 'txt2img' }),
     }));
     enqueueSnapshots(batch);
+  };
+
+  const handleSendToMedia = (item, kind = 'video') => {
+    setMediaIntent({ item, kind, token: Date.now() });
+    setCreationMode(kind);
+    setTab('draw');
+  };
+  const handleSubmitMedia = async snapshot => {
+    if (!durableQueue) throw new Error('服务端持久队列尚未连接');
+    try { snapshot = { ...snapshot, workflow_values: normalizeWorkflowForm(await StudioApi.getWorkflowForm(snapshot.wf)).values }; } catch {}
+    const response = await StudioApi.enqueueQueue([{ title: snapshot.title, snapshot }]);
+    if (response?.queue?.items) setJobs(response.queue.items);
+    else await refreshServerQueue();
+    addToast('视频 / 精修任务已保存到服务端队列', 'good');
+    setTab('queue');
+  };
+  const handleExtractVideoFrame = async item => {
+    try {
+      const timestamp = Math.max(0, Number(item.duration_sec || 0) - 1 / Number(item.fps || 24));
+      const response = await StudioApi.extractVideoFrames({ source_media: { provider: item.provider || currentProvider, name: item.name }, timestamps_sec: [timestamp] });
+      const first = response.items?.[response.items.length - 1];
+      if (!first) throw new Error('上游未返回抽帧结果');
+      const hydrated = hydrateGalleryItem(first);
+      await refreshGallery();
+      await handleSendImageToEdit(hydrated, 'img2img');
+      setLightboxItem(null);
+    } catch (error) { addToast('抽帧失败：' + error.message, 'bad'); }
   };
 
   // Serial Queue Runner fallback (only runs when backend does not provide server-side /api/queue)
@@ -562,6 +607,7 @@ export default function App() {
       }
       if (Array.isArray(snap.loras) && snap.loras.length) body.loras = snap.loras;
       if (snap.seed) body.seed = snap.seed;
+      if (snap.workflow_values) body.workflow_values = snap.workflow_values;
 
       const commitCompletedImage = (first, toastMessage = '图片生成完成') => {
         if (!first?.url) throw new Error('生成完成但未返回图片地址');
@@ -583,6 +629,8 @@ export default function App() {
           seed: first.seed != null ? String(first.seed) : snap.seed,
           wf: snap.wf,
           artist: snap.artist,
+          parent_id: snap.parent_id,
+          operation: snap.operation || snap.mode || 'txt2img',
           upscale: snap.upscale,
           favorite: false,
           project: '',
@@ -607,6 +655,8 @@ export default function App() {
             seed: imageItem.seed || undefined,
             wf: imageItem.wf || undefined,
             artist: imageItem.artist || undefined,
+            parent_id: imageItem.parent_id,
+            operation: imageItem.operation,
             upscale: imageItem.upscale,
             t: imageItem.t,
           })
@@ -778,6 +828,7 @@ export default function App() {
 
   const handleSendImageToEdit = useCallback(async (item, targetMode = 'img2img') => {
     if (!item?.url) return;
+    if (isVideoMedia(item)) { addToast('请先抽取视频关键帧，再送入图生图', 'bad'); return; }
     try {
       const resp = await fetch(item.url, { credentials: 'same-origin' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -789,6 +840,7 @@ export default function App() {
         reader.readAsDataURL(blob);
       });
       setInitImage(dataUrl);
+      setEditParent(item.provider + ':' + item.name);
       setMaskImage('');
       const [w, h] = String(item.size || '').split('x').map(Number);
       setForm((prev) => ({
@@ -801,6 +853,7 @@ export default function App() {
         height: Number.isFinite(h) && h >= 256 ? h : prev.height,
       }));
       setTab('draw');
+      setCreationMode('image');
       if (targetMode === 'inpaint') setMaskOpen(true);
       addToast(targetMode === 'inpaint' ? '已载入参考图，请涂抹需要局部重绘的区域' : '已载入参考图进入图生图模式', 'good');
     } catch (err) {
@@ -809,6 +862,12 @@ export default function App() {
   }, [addToast]);
 
   const handleReuseMetadata = (item) => {
+    if (item?.job_type === 'video' || item?.job_type === 'seedvr2' || isVideoMedia(item)) {
+      setMediaIntent({ item, kind: item.job_type === 'seedvr2' ? 'seedvr2' : 'video', token: Date.now() });
+      setCreationMode(item.job_type === 'seedvr2' ? 'seedvr2' : 'video');
+      setTab('draw');
+      return;
+    }
     const [w, h] = String(item.size || '').split('x').map(Number);
     setForm((prev) => ({
       ...prev,
@@ -827,6 +886,7 @@ export default function App() {
     }
     setTab('draw');
     addToast('已复用全部参数到绘图台', 'good');
+    setCreationMode('image');
   };
 
   const handleToggleFavorite = async (item) => {
@@ -1068,30 +1128,33 @@ export default function App() {
   }, [currentProvider, addToast]);
 
   const handleImportGalleryFiles = useCallback(async (files, project = '') => {
-    if (!files?.length) return;
+    if (!files?.length) return [];
     let okCount = 0;
+    const imported = [];
     const errors = [];
     for (const file of files) {
       try {
-        await StudioApi.importGalleryImage(file, { project: project || undefined });
+        const response = await StudioApi.importGalleryMedia(file, { project: project || undefined });
+        imported.push(...(response.items || (response.item ? [response.item] : [])).map(hydrateGalleryItem));
         okCount += 1;
       } catch (err) {
-        errors.push(`${file.name || '图片'}：${err.message}`);
+        errors.push(`${file.name || '作品'}：${err.message}`);
       }
     }
     if (okCount > 0) {
       await refreshGallery();
       addToast(
         project
-          ? `已导入 ${okCount} 张图片到项目「${project}」`
-          : `已导入 ${okCount} 张图片到图库`,
+          ? `已导入 ${okCount} 份作品到项目「${project}」`
+          : `已导入 ${okCount} 份作品到图库`,
         'good',
       );
     }
     if (errors.length) {
-      addToast(`部分图片导入失败：${errors[0]}`, 'bad');
+      addToast(`部分作品导入失败：${errors[0]}`, 'bad');
     }
-  }, [refreshGallery, addToast]);
+    return imported;
+  }, [refreshGallery, addToast, hydrateGalleryItem]);
 
   const handleSaveArtistEntries = async (nextEntries, nextSelectedId) => {
     const res = await StudioApi.saveArtistLibrary(nextEntries, artistRevision);
@@ -1262,12 +1325,16 @@ export default function App() {
 
       {/* Main View Area */}
       <main className="ms-main">
-        {tab === 'draw' && (
+        {tab === 'draw' && <div className="ms-creation-tabs" role="tablist" aria-label="创作工坊">{[['image','图像'],['video','视频'],['seedvr2','精修'],['chat','对话']].map(([id,label],index)=><button key={id} type="button" role="tab" aria-selected={creationMode===id} className={creationMode===id?'active':''} onClick={()=>setCreationMode(id)}>{label}<span>{String(index+1).padStart(2,'0')}</span></button>)}</div>}
+        {tab === 'draw' && creationMode !== 'chat' && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
+        {tab === 'draw' && creationMode === 'chat' && <ChatPage onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>}
+        {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
+        {tab === 'draw' && creationMode === 'image' && (
           <DrawPage
             form={form}
             setForm={setForm}
             initImage={initImage}
-            setInitImage={setInitImage}
+            setInitImage={value=>{setInitImage(value);setEditParent(null);}}
             maskImage={maskImage}
             setMaskImage={setMaskImage}
             loraSlots={loraSlots}
@@ -1288,8 +1355,8 @@ export default function App() {
             workflowState={workflowState}
             activeJob={activeJob}
             queueCount={queuedCount}
-            latestImage={latestImage}
-            sessionHistory={sessionHistory}
+            latestImage={isVideoMedia(latestImage) ? null : latestImage}
+            sessionHistory={sessionHistory.filter(item=>!isVideoMedia(item))}
             status={status}
             onSubmitGenerate={handleSubmitGenerate}
             onCancelActive={() => activeJob && handleCancelJob(activeJob.id)}
@@ -1444,6 +1511,7 @@ export default function App() {
 
       <BatchParserModal
         open={batchOpen}
+        initialText={batchSource}
         defaults={{
           width: form.width,
           height: form.height,
@@ -1453,13 +1521,26 @@ export default function App() {
           upscale: form.upscale,
         }}
         onClose={() => setBatchOpen(false)}
-        onEnqueueBatch={(items) => {
+        onEnqueueBatch={async (items) => {
+          let referenceImage = '', referenceParent = '';
+          const reference = characterCard?.reference_images?.[0];
+          if (reference) {
+            const item = galleryItems.find(entry => entry.provider === reference.provider && entry.name === reference.name);
+            if (!item?.url || isVideoMedia(item)) { addToast('角色卡参考图不可用，请重新挂载角色卡', 'bad'); return; }
+            try {
+              const response = await fetch(item.url, { credentials: 'same-origin' });
+              if (!response.ok) throw new Error('HTTP ' + response.status);
+              const blob = await response.blob();
+              referenceImage = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result || '')); reader.onerror = () => reject(new Error('读取参考图失败')); reader.readAsDataURL(blob); });
+              referenceParent = reference.provider + ':' + reference.name;
+            } catch (failure) { addToast('载入分镜角色参考图失败：' + failure.message, 'bad'); return; }
+          }
           const artist = artistEntries.find((a) => a.id === selectedArtistId) || null;
           const snapshots = items.map((it) => ({
             title: it.title,
-            prompt: applyArtistPrompt(it.prompt, artist),
+            prompt: applyArtistPrompt(appendTagDedup(it.prompt, characterCard?.prompt || ''), artist),
             basePrompt: it.prompt,
-            negative_prompt: it.negative_prompt || form.negative_prompt,
+            negative_prompt: appendTagDedup(it.negative_prompt || form.negative_prompt, characterCard?.negative_prompt || ''),
             width: it.width,
             height: it.height,
             steps: it.steps,
@@ -1469,6 +1550,8 @@ export default function App() {
             upscale: Boolean(it.upscale),
             artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
             wf: workflowState.active || null,
+            loras: buildStoryboardLoraPayload(loraSlots, characterCard),
+            ...(referenceImage ? { mode: 'img2img', init_image: referenceImage, denoise: Number(form.denoise ?? 0.72), parent_id: referenceParent, operation: 'img2img' } : { operation: 'txt2img' }),
           }));
           enqueueSnapshots(snapshots);
           setTab('queue');
@@ -1522,11 +1605,15 @@ export default function App() {
 
       <LightboxModal
         item={lightboxItem}
+        onSelectItem={setLightboxItem}
         projects={galleryProjects}
         cloudConfig={cloudGalleryConfig}
         onClose={() => setLightboxItem(null)}
         onReuse={handleReuseMetadata}
         onSendToEdit={handleSendImageToEdit}
+        onSendToVideo={item=>handleSendToMedia(item,'video')}
+        onSeedVR2={item=>handleSendToMedia(item,'seedvr2')}
+        onExtractFrames={handleExtractVideoFrame}
         onToggleFavorite={handleToggleFavorite}
         onUpdateMetadata={handleUpdateGalleryMetadata}
         onPushToCloud={handlePushItemToCloud}

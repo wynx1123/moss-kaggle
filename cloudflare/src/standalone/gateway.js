@@ -1,8 +1,10 @@
 // Cloudflare-native generation adapter. Durable runtime jobs own each GPU submission.
 import { gatewayFetch, WorkflowError } from './workflows.js';
+import { budgetBlocked } from './studio-store.js';
 
 const encoder = new TextEncoder();
 const PNG_NAME = /^koma_\d{1,13}_[0-9a-f]{8}\.png$/;
+const MEDIA_NAME = /^koma_\d{1,13}_[0-9a-f]{8}\.(png|mp4|webm)$/;
 const MAX_IMAGE = 32 * 1024 * 1024;
 const GENERATION_PATHS = new Set(['/api/generate', '/api/generate-stream', '/v1/images/generations', '/images/generations', '/v1/images/edits', '/images/edits', '/ai/generate-image', '/ai/generate-image-stream']);
 const MAX_GENERATION_BODY = 16 * 1024 * 1024;
@@ -50,7 +52,8 @@ export function generationMetadata(body = {}, extra = {}) {
     steps: body.steps ?? nai.steps ?? null, cfg: body.cfg_scale ?? body.guidance_scale ?? nai.scale ?? null,
     seed: body.seed ?? nai.seed ?? null, lora_strength: body.lora_strength ?? nai.lora_strength ?? null,
     upscale: body.upscale ?? nai.upscale ?? false, model: body.model ?? null,
-    wf: body.wf ?? body.workflow ?? null, workflow: body.workflow ?? null, workflow_hash: body.workflow_hash ?? null, ...extra };
+    wf: body.wf ?? body.workflow ?? null, workflow: body.workflow ?? null, workflow_hash: body.workflow_hash ?? null,
+    ...(body.parent_id ? { parent_id: body.parent_id } : {}), ...(body.operation || body.mode ? { operation: body.operation || body.mode } : {}), ...extra };
 }
 
 /** Called by the runtime DO before a job becomes complete, also after browser disconnect. */
@@ -58,6 +61,29 @@ export async function persistGatewayResult(context, result, body = {}) {
   const { cacheImage } = await import('./storage.js');
   const output = structuredClone(result);
   async function persist(item, bytesValue, urlValue, index = 0) {
+    if(body.job_type==='video'||body.job_type==='seedvr2'){
+      let mediaName=item.name;
+      if(!MEDIA_NAME.test(mediaName||'')){try{mediaName=new URL(urlValue).pathname.split('/').at(-1);}catch{}}
+      if(!MEDIA_NAME.test(mediaName||''))throw new WorkflowError('GPU 返回的媒体文件名无效',502);
+      const fields={...generationMetadata(body),...item,operation:item.operation||body.operation||(body.job_type==='seedvr2'?'seedvr2':body.mode),parent_id:item.parent_id||body.parent_id};
+      if(item.poster_name){
+        if(!PNG_NAME.test(item.poster_name))throw new WorkflowError('GPU 返回的封面文件名无效',502);
+        const posterBytes=await readLimited(await gatewayFetch(context,'/files/'+item.poster_name));
+        await cacheImage(context,{name:item.poster_name,provider:context.provider,bytes:posterBytes,metadata:{operation:'extract'}});
+        try{
+          const webpResponse=await gatewayFetch(context,'/files/'+item.poster_name+'?format=webp');
+          const webp=await readLimited(webpResponse,4*1024*1024);
+          if(webp.length>12&&String.fromCharCode(...webp.subarray(0,4))==='RIFF'&&String.fromCharCode(...webp.subarray(8,12))==='WEBP')for(const variant of ['thumbnail','preview'])await context.env.KOMA_IMAGES.put('media-variants/'+context.provider+'/'+item.poster_name+'/'+variant+'.webp',webp,{httpMetadata:{contentType:'image/webp'}});
+        }catch{}
+      }
+      let cached;
+      if(mediaName.endsWith('.png'))cached=await cacheImage(context,{name:mediaName,provider:context.provider,bytes:await readLimited(await gatewayFetch(context,'/files/'+mediaName)),metadata:fields});
+      else{
+        const response=await gatewayFetch(context,'/files/'+mediaName);if(!response.ok)throw new WorkflowError('GPU 生成的视频暂不可读取',502);
+        cached=await (await import('./media-storage.js')).cacheVideoStream(context,{name:mediaName,provider:context.provider,stream:response.body,contentLength:response.headers.get('content-length'),metadata:fields});
+      }
+      Object.assign(item,cached,{name:mediaName,url:publicUrl(context,mediaName)});return;
+    }
     let name = urlValue ? imageName(urlValue) : null;
     let bytes;
     if (bytesValue) bytes = fromBase64(bytesValue);
@@ -182,6 +208,7 @@ export async function handleGeneration(context, path) {
   if (!GENERATION_PATHS.has(path)) return null;
   if (context.request.method !== 'POST') return errorResponse(path, 'Method not allowed', 405);
   try {
+    if (await budgetBlocked(context.env)) throw new WorkflowError('CU 预算保护已暂停生成，请调整预算后重试',409);
     if (!context.env.KOMA_RUNTIMES) throw new WorkflowError('独立 GPU 运行时未配置', 503);
     const { readBytes } = await import('./storage.js');
     const ctype = (context.request.headers.get('content-type') || '').toLowerCase();

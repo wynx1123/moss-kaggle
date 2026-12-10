@@ -61,6 +61,40 @@ def set_intent(s, desired, request_id='request1'):
     s.power_path.write_text(json.dumps({'desired': desired, 'colab_request_id': request_id}))
 
 
+def test_p1_9_managed_supervisor_exits_after_confirmed_release(supervisor, monkeypatch):
+    s = supervisor
+    set_intent(s, 'off')
+    monkeypatch.setenv('KOMA_COLAB_STATE', str(s.state_path))
+    monkeypatch.setenv('KOMA_POWER_STATE_FILE', str(s.power_path))
+    monkeypatch.setenv('KOMA_COLAB_EXIT_WHEN_OFF', '1')
+    monkeypatch.setattr(manager, 'sdk_dependencies', lambda session: (s.client, s.store, s.allocate, s.register, s.reconcile))
+    monkeypatch.setattr(manager, 'Supervisor', lambda *args, **kwargs: s)
+    def unexpected_poll(seconds):
+        pytest.fail('A confirmed-off managed supervisor must exit before another five-second poll')
+    monkeypatch.setattr(manager.time, 'sleep', unexpected_poll)
+    manager.supervise()
+    state = manager.read(s.state_path)
+    assert state['phase'] == 'off' and state['confirmed_at'] > 0
+    assert state['endpoint'] == '' and not state.get('pending_allocation')
+    assert not s.state_path.with_suffix('.pid').exists()
+
+
+def test_p1_9_confirmed_off_snapshot_stays_off_and_reaps_worker(tmp_path, monkeypatch):
+    from koma_power import PowerStore
+    path = tmp_path / 'state.json'
+    path.write_text(json.dumps({'phase': 'off', 'confirmed_at': 123, 'updated_at': 123,
+                                'endpoint': '', 'pending_allocation': ''}))
+    power = PowerStore(tmp_path / 'power.json', 'fixture')
+    power.update(desired='off', boot_at=999)
+    control = ColabControl(path, sys.executable, tmp_path, power)
+    reaped = []
+    monkeypatch.setattr(control, 'stop_worker', lambda: reaped.append(True))
+    monkeypatch.setattr(control, 'ensure_worker', lambda: pytest.fail('Confirmed off must not restart a worker'))
+    assert control.snapshot()['phase'] == 'off'
+    assert power.snapshot()['boot_at'] == 0
+    assert reaped == [True]
+
+
 def test_long_model_deployment_keeps_panel_state_fresh(supervisor, monkeypatch, tmp_path):
     s = supervisor
     s.save(endpoint='owned', phase='deploying', detail='Downloading models')

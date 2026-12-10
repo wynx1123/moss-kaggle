@@ -1,0 +1,1465 @@
+{
+  "capabilities": {
+    "version": 1,
+    "generation_available": false,
+    "profiles": [
+      {
+        "id": "minimax-h3",
+        "name": "MiniMax H3",
+        "dimension_multiple": 32,
+        "frame_base": 5,
+        "frame_step": 17,
+        "min_frames": 22,
+        "fps": [
+          24
+        ],
+        "max_frames": 4096
+      },
+      {
+        "id": "wan",
+        "name": "Wan",
+        "dimension_multiple": 32,
+        "frame_base": 1,
+        "frame_step": 4,
+        "min_frames": 5,
+        "fps": [
+          16,
+          24,
+          25
+        ],
+        "max_frames": 4096
+      },
+      {
+        "id": "ltx-video",
+        "name": "LTX-Video",
+        "dimension_multiple": 32,
+        "frame_base": 1,
+        "frame_step": 8,
+        "min_frames": 9,
+        "fps": [
+          16,
+          24,
+          25
+        ],
+        "max_frames": 4096
+      }
+    ],
+    "limits": {
+      "max_dimension": 8192,
+      "max_frames": 4096,
+      "max_segments": 64
+    },
+    "duration_convention": "frames / fps",
+    "seedvr2": {
+      "scales": [
+        1.5,
+        2,
+        4
+      ],
+      "color_corrections": [
+        "lab",
+        "wavelet",
+        "wavelet_adaptive",
+        "hsv",
+        "adain",
+        "none"
+      ],
+      "batch_base": 1,
+      "batch_step": 4,
+      "max_batch_size": 257
+    }
+  },
+  "cases": [
+    {
+      "name": "H3 basic",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 512,
+          "height": 896,
+          "frames": 124,
+          "fps": 24,
+          "duration_sec": 5.166667,
+          "vae_tiling": false,
+          "offload": false
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Wan low VRAM",
+      "input": {
+        "job_type": "video",
+        "profile": "wan",
+        "width": 512,
+        "height": 896,
+        "frames": 81,
+        "fps": 16,
+        "vram_gb": 15,
+        "vae_tiling": true,
+        "offload": true
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "wan",
+          "width": 512,
+          "height": 896,
+          "frames": 81,
+          "fps": 16,
+          "duration_sec": 5.0625,
+          "vae_tiling": true,
+          "offload": true,
+          "vram_gb": 15
+        },
+        "errors": [],
+        "warnings": [
+          {
+            "code": "low_vram",
+            "message": "低显存建议降低分辨率或帧数，并启用 VAE 分块与 Offload；预检不保证显存足够"
+          }
+        ]
+      }
+    },
+    {
+      "name": "LTX separate grid",
+      "input": {
+        "job_type": "video",
+        "profile": "ltx-video",
+        "width": 512,
+        "height": 896,
+        "frames": 97,
+        "fps": 25
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "ltx-video",
+          "width": 512,
+          "height": 896,
+          "frames": 97,
+          "fps": 25,
+          "duration_sec": 3.88,
+          "vae_tiling": false,
+          "offload": false
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Video seam trimming",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": [
+          73,
+          73,
+          90
+        ],
+        "overlap_frames": [
+          5,
+          9
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 512,
+          "height": 896,
+          "frames": 124,
+          "fps": 24,
+          "duration_sec": 5.166667,
+          "vae_tiling": false,
+          "offload": false,
+          "stitch_plan": {
+            "frame_counts": [
+              73,
+              73,
+              90
+            ],
+            "overlap_frames": [
+              5,
+              9
+            ],
+            "trim_start_frames": [
+              0,
+              5,
+              9
+            ],
+            "kept_frames": [
+              73,
+              68,
+              81
+            ],
+            "total_frames": 222,
+            "duration_sec": 9.25
+          }
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Default seam trimming",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": [
+          22,
+          39
+        ]
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 512,
+          "height": 896,
+          "frames": 124,
+          "fps": 24,
+          "duration_sec": 5.166667,
+          "vae_tiling": false,
+          "offload": false,
+          "stitch_plan": {
+            "frame_counts": [
+              22,
+              39
+            ],
+            "overlap_frames": [
+              0
+            ],
+            "trim_start_frames": [
+              0,
+              0
+            ],
+            "kept_frames": [
+              22,
+              39
+            ],
+            "total_frames": 61,
+            "duration_sec": 2.541667
+          }
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "High workload warning",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 1280,
+        "height": 1024,
+        "frames": 124,
+        "fps": 24,
+        "vram_gb": 22.5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 1280,
+          "height": 1024,
+          "frames": 124,
+          "fps": 24,
+          "duration_sec": 5.166667,
+          "vae_tiling": false,
+          "offload": false,
+          "vram_gb": 22.5
+        },
+        "errors": [],
+        "warnings": [
+          {
+            "code": "high_workload",
+            "message": "高清或长视频可能需要更多显存，请先缩小任务验证"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Two VRAM warnings",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 141,
+        "fps": 24,
+        "vram_gb": 15
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 512,
+          "height": 896,
+          "frames": 141,
+          "fps": 24,
+          "duration_sec": 5.875,
+          "vae_tiling": false,
+          "offload": false,
+          "vram_gb": 15
+        },
+        "errors": [],
+        "warnings": [
+          {
+            "code": "low_vram",
+            "message": "低显存建议降低分辨率或帧数，并启用 VAE 分块与 Offload；预检不保证显存足够"
+          },
+          {
+            "code": "high_workload",
+            "message": "高清或长视频可能需要更多显存，请先缩小任务验证"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Large GPU advisory",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 141,
+        "fps": 24,
+        "vram_gb": 40
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "video",
+        "parameters": {
+          "profile": "minimax-h3",
+          "width": 512,
+          "height": 896,
+          "frames": 141,
+          "fps": 24,
+          "duration_sec": 5.875,
+          "vae_tiling": false,
+          "offload": false,
+          "vram_gb": 40
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed image default",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image"
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "image",
+          "scale": 2
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed video",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 4,
+        "batch_size": 9,
+        "denoise": 0.25,
+        "color_correction": "adain",
+        "tile_size": 1024
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "denoise": 0.25,
+          "color_correction": "adain",
+          "tile_size": 1024,
+          "batch_size": 9,
+          "scale": 4
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed short edge",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "target_short_edge": 2160,
+        "tile_size": 0,
+        "denoise": 1
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "image",
+          "denoise": 1,
+          "tile_size": 0,
+          "target_short_edge": 2160
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed fractional scale",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "scale": 1.5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "image",
+          "scale": 1.5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Not an object",
+      "input": null,
+      "expected": {
+        "ok": false,
+        "job_type": null,
+        "parameters": null,
+        "errors": [
+          {
+            "field": "body",
+            "code": "type",
+            "message": "请求应为对象"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Array body",
+      "input": [],
+      "expected": {
+        "ok": false,
+        "job_type": null,
+        "parameters": null,
+        "errors": [
+          {
+            "field": "body",
+            "code": "type",
+            "message": "请求应为对象"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Missing type",
+      "input": {},
+      "expected": {
+        "ok": false,
+        "job_type": null,
+        "parameters": null,
+        "errors": [
+          {
+            "field": "job_type",
+            "code": "choice",
+            "message": "job_type 仅支持 video 或 seedvr2"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Wrong type",
+      "input": {
+        "job_type": "image",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": null,
+        "parameters": null,
+        "errors": [
+          {
+            "field": "job_type",
+            "code": "choice",
+            "message": "job_type 仅支持 video 或 seedvr2"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Unknown field",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "credential": "do-not-return-this"
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "body",
+            "code": "unknown_field",
+            "message": "请求包含未支持的字段"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Invalid profile",
+      "input": {
+        "job_type": "video",
+        "profile": "bad",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "profile",
+            "code": "choice",
+            "message": "不支持的视频 profile"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Boolean width",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": true,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "width",
+            "code": "type",
+            "message": "width 应为整数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "String height",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": "896",
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "height",
+            "code": "type",
+            "message": "height 应为整数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Null width",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": null,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "width",
+            "code": "type",
+            "message": "width 应为整数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Width off grid",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 513,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "width",
+            "code": "alignment",
+            "message": "width 应为 32 的倍数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Height too small",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 31,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "height",
+            "code": "range",
+            "message": "height 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Width too big",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 8193,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "width",
+            "code": "range",
+            "message": "width 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Float frames",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124.5,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "frames",
+            "code": "type",
+            "message": "frames 应为整数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Invalid H3 frames",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 125,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "frames",
+            "code": "alignment",
+            "message": "帧数不符合 profile 规则"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "H3 short frames",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 5,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "frames",
+            "code": "range",
+            "message": "frames 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Invalid LTX frames",
+      "input": {
+        "job_type": "video",
+        "profile": "ltx-video",
+        "width": 512,
+        "height": 896,
+        "frames": 13,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "frames",
+            "code": "alignment",
+            "message": "帧数不符合 profile 规则"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Too many frames",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 4097,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "frames",
+            "code": "range",
+            "message": "frames 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Unsafe integer",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 9007199254740992,
+        "height": 896,
+        "frames": 124,
+        "fps": 24
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "width",
+            "code": "type",
+            "message": "width 应为整数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Wrong H3 FPS",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 16
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "fps",
+            "code": "choice",
+            "message": "fps 不受支持"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Invalid boolean",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "offload": "true"
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "offload",
+            "code": "type",
+            "message": "offload 应为布尔值"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Invalid VRAM",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "vram_gb": 0
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "vram_gb",
+            "code": "range",
+            "message": "vram_gb 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Missing segments",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "overlap_frames": 5
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "overlap_frames",
+            "code": "required",
+            "message": "重叠裁剪需要 segment_frames"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Segments invalid profile",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": [
+          22,
+          40
+        ]
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "segment_frames",
+            "code": "alignment",
+            "message": "分段帧数不符合 profile 规则"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Empty segments",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": []
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "segment_frames",
+            "code": "stitch",
+            "message": "分段帧数或重叠帧数无效"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Overlap consumes segment",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": [
+          22,
+          39
+        ],
+        "overlap_frames": 22
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "segment_frames",
+            "code": "stitch",
+            "message": "分段帧数或重叠帧数无效"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Wrong overlap count",
+      "input": {
+        "job_type": "video",
+        "profile": "minimax-h3",
+        "width": 512,
+        "height": 896,
+        "frames": 124,
+        "fps": 24,
+        "segment_frames": [
+          22,
+          39
+        ],
+        "overlap_frames": []
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "video",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "segment_frames",
+            "code": "stitch",
+            "message": "分段帧数或重叠帧数无效"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed type missing",
+      "input": {
+        "job_type": "seedvr2"
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "media_type",
+            "code": "choice",
+            "message": "media_type 不受支持"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed bad denoise",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "denoise": true
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "denoise",
+            "code": "type",
+            "message": "denoise 应为有限数值"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed low denoise",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "denoise": -0.1
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "denoise",
+            "code": "range",
+            "message": "denoise 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed bad scale",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "scale": 3
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "scale",
+            "code": "choice",
+            "message": "scale 不受支持"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed scale boolean",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "scale": true
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "scale",
+            "code": "choice",
+            "message": "scale 不受支持"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed scaling conflict",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "target_short_edge": 2160,
+        "scale": 2
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "scale",
+            "code": "conflict",
+            "message": "scale 与 target_short_edge 只能选择一个"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed invalid color",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "color_correction": "raw"
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "color_correction",
+            "code": "choice",
+            "message": "color_correction 不受支持"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed invalid tile",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "tile_size": 64
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "tile_size",
+            "code": "alignment",
+            "message": "tile_size 应为 0 或 128–2048 的 64 倍数"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed invalid batch",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "batch_size": 6
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "batch_size",
+            "code": "alignment",
+            "message": "batch_size 应满足 4n+1"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed single image batch",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "batch_size",
+            "code": "conflict",
+            "message": "单图精修的 batch_size 应为 1"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed invalid target",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "image",
+        "target_short_edge": 127
+      },
+      "expected": {
+        "ok": false,
+        "job_type": "seedvr2",
+        "parameters": null,
+        "errors": [
+          {
+            "field": "target_short_edge",
+            "code": "range",
+            "message": "target_short_edge 超出允许范围"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit lab",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "lab",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "lab",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit wavelet",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "wavelet",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "wavelet",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit wavelet_adaptive",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "wavelet_adaptive",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "wavelet_adaptive",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit hsv",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "hsv",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "hsv",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit adain",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "adain",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "adain",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "name": "Seed native explicit none",
+      "input": {
+        "job_type": "seedvr2",
+        "media_type": "video",
+        "scale": 2,
+        "color_correction": "none",
+        "denoise": 0.5,
+        "tile_size": 512,
+        "batch_size": 5
+      },
+      "expected": {
+        "ok": true,
+        "job_type": "seedvr2",
+        "parameters": {
+          "media_type": "video",
+          "scale": 2,
+          "color_correction": "none",
+          "denoise": 0.5,
+          "tile_size": 512,
+          "batch_size": 5
+        },
+        "errors": [],
+        "warnings": []
+      }
+    }
+  ]
+}

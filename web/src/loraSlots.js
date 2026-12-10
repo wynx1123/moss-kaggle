@@ -47,3 +47,26 @@ export function buildLoraOverridesPayload(slots = []) {
   }
   return out;
 }
+
+export function buildStoryboardLoraPayload(slots = [], characterCard = null) {
+  if (!characterCard) return buildLoraOverridesPayload(slots);
+  const cardSlots = (characterCard.loras || []).map(lora => ({
+    lora_name: lora.name, strength_model: lora.strength ?? 1,
+    strength_clip: lora.strength ?? 1, enabled: true,
+  }));
+  return buildLoraOverridesPayload([...slots.filter(slot => !slot?.character_card_id), ...cardSlots]);
+}
+
+export function validateMediaLoras(value) {
+  if (!Array.isArray(value) || value.length > 64) throw new Error('LoRA 数量无效');
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['node_id','lora_name','strength_model','strength_clip','enabled'].includes(key))) throw new Error('LoRA 覆盖项无效');
+    if (typeof (item.lora_name ?? '') !== 'string') throw new Error('LoRA 文件名无效');
+    const name=(item.lora_name || '').trim().replaceAll('\\','/');
+    if (name.length>260 || name.includes('\0') || name.startsWith('/') || /^[a-z]:/i.test(name) || name.split('/').includes('..')) throw new Error('LoRA 必须为受控相对文件名');
+    if (item.node_id !== undefined && (typeof item.node_id !== 'string' || !/^[0-9A-Za-z_.-]{1,80}$/.test(item.node_id))) throw new Error('LoRA 节点无效');
+    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') throw new Error('LoRA 开关无效');
+    for (const key of ['strength_model','strength_clip']) if (item[key] !== undefined && (typeof item[key] !== 'number' || !Number.isFinite(item[key]) || item[key]<-4 || item[key]>4)) throw new Error('LoRA 强度须为 -4 到 4');
+    return {...item,lora_name:name};
+  });
+}

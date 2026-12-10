@@ -4,6 +4,7 @@
 > **仓库地址**：`https://github.com/wynx1123/moss-kaggle`（默认分支 `main`）  
 > **当前基线版本**：`v2.3`（Phase 1–4 已全部落地，基线提交 `61deb83`）  
 > **交接日期**：2026-12-09  
+> **后续实现核对**：[Phase 5–8 实现与验收记录](IMPLEMENTATION_PROGRESS.md)（当前工作区实现，真实平台验收尚未完成）；[Gemini 独立复核清单](GEMINI_REVIEW_CHECKLIST.md)。
 
 ---
 
@@ -21,7 +22,9 @@
 | **Live 运维加固** | `v2.2.x` | 单面板 Kaggle ↔ Colab 在线切换与页面内凭据管理、新版 Kaggle `KGAT_` Bearer Token 自动识别、禁止 `127.0.0.1` 回环回调、Kaggle 关机额度复核与 **0-GPU 占位一键撤销排队** | `8dc2042` / `3ccfd1e` / `ec7a628` | ✅ 已完成 |
 | **Phase 4** | `v2.3` | **Web 内嵌 Google OAuth2 PKCE 向导 + 便携 `colab-credentials.json` 密码复验导出**、**无头 CLI `--no-keyring` 导出**、**Colab 多账号库（最多 12 个）与一键切换**、**多卡型（T4/L4/G4/V100/A100/H100）+ High-RAM (`shape=hm`)**、**显存下限防降级 + 自动排队抢卡**、**服务端持久化任务队列（SQLite + D1/DO）**、**双端口 ComfyUI 并发（8188+8189）** 与 **会话鉴权 `/comfy/` HTTP/WS 安全代理** | `5c37476` / `61deb83` | ✅ 已完成 |
 
-### 2. 当前自动化测试基线（共 629 项全绿）
+### 2. v2.3 基线自动化测试（共 629 项全绿）
+
+下表保留 v2.3 基线的历史结果。Phase 5–8 当前工作区的最终验证结果见 [Phase 5–8 实现与验收记录](IMPLEMENTATION_PROGRESS.md) 的“本轮最终验证”。
 
 | 测试套件 | 运行命令 | 当前结果 |
 | :--- | :--- | :--- |
@@ -109,6 +112,7 @@ flowchart LR
 | Colab OAuth2 PKCE | `GET /api/colab-oauth/status`、`POST /api/colab-oauth/{start,exchange,export}` | **仅 Cookie** + 同源 | `export` 需常量时间校验面板密码 + 失败限流 + `Cache-Control: no-store` |
 | Colab 多账号 | `GET/POST /api/colab-accounts`、`POST /api/colab-accounts/{id}/activate`、`PATCH/DELETE /api/colab-accounts/{id}` | **仅 Cookie** + 同源 | GPU 活跃期拒绝切换/删除当前活动账号（`409`） |
 | 持久化队列 | `GET/POST /api/queue`、`PUT /api/queue/settings`、`POST /api/queue/clear`、`POST /api/queue/{id}/{cancel,retry}`、`DELETE /api/queue/{id}` | **仅 Cookie** + 同源 | SQLite（Python）/ D1+DO（CF），支持 `concurrency: 1 | 2` |
+| 视频 / 精修参数预检（Phase 5 首增量） | `GET /api/video/profiles`、`POST /api/video/validate` | **仅 Cookie**；POST 严格同源 | 仅数值预检，响应 `preflight_only: true`，不申请 GPU、不生成媒体；实际任务通过 /api/queue 的 job_type: video 或 seedvr2 提交 |
 | ComfyUI 安全代理 | `GET /comfy` → `302 /comfy/`、`ANY /comfy/{path}`、`WS /comfy/ws` | **仅 Cookie**（拒绝 Bearer！）+ 同源 | 服务端注入 `GATEWAY_KEY`，防 `..` 穿越，`CSP: frame-ancestors 'self'` |
 | 图库与云同步 | `/api/gallery*`、`/api/gallery/projects*`、`/api/gallery/batch`、`/api/gallery/import`、`/api/cloud-gallery/*` | **仅 Cookie** + 同源 | `/files/{name}` 支持 Cookie 或 Bearer + HTTP 206 Range |
 | 第三方生图协议 | `/v1/models`、`/v1/images/{generations,edits}`、`/ai/generate-image*` | Cookie 或 `Bearer KOMA_API_KEY` | 供 SillyTavern / OpenAI SDK / NovelAI 客户端接入 |
@@ -161,12 +165,14 @@ flowchart LR
 
 **目标**：从“静帧暗房”升级为“图文 + 视频 + 4K 精修”一体化多模态创作台，同时打通图库视频流播放与分段拼接。
 
+**执行进度（2026-12-09）**：参数约束、视频/SeedVR2 持久队列、实际 GPU 工作流执行协议、FFmpeg、视频图库与 Range 均已实现；Phase 6–8 也已接入工作台。逐项实现、自动测试证据与未完成的真实 GPU/平台验收见 [Phase 5–8 实现与验收记录](IMPLEMENTATION_PROGRESS.md)。[Phase 5 执行记录](PHASE5_PROGRESS.md) 保留预检增量历史。
+
 #### 5.1 核心子系统设计
 
 1. **视频生成约束引擎（前后端共享纯函数校验）**
    - **MiniMax H3 / 主流 DiT 视频模型参数对齐**：
      - 分辨率对齐：宽高严格 32 的倍数（`snap32`，例如 `512×896`、`768×1280`、`1280×704`），并按显存档位提供防 OOM 预警（T4 15GB 提示降分辨率或启用 VAE Tiling / Offload，L4 22.5GB / A100 40GB 解锁高清长帧）。
-     - 帧数约束：强制满足 `frames = 5 + 17 * k`（如 `22 / 39 / 56 / 73 / 90 / 107 / 124`，兼顾 Wan/LTX 的 `1 + 4k` 模式由模型 profile 决定），并提供秒数 ↔ 帧数双向换算器（16 / 24 / 25 fps）。
+     - 帧数约束由模型 profile 决定：MiniMax H3 为 `frames = 5 + 17 * k`（如 `22 / 39 / 56 / 73 / 90 / 107 / 124`，24 fps），Wan 为 `4k + 1`，原始 LTX-Video v0.9.x profile 为 `8k + 1`（不代表 LTX 2.5）。原蓝图把 Wan / LTX 合并为 `1 + 4k` 的表述已纠正。秒数 ↔ 帧数换算须同时遵守 profile 的帧率与帧数步长，不能只取整秒数乘帧率。
    - **三大视频创作模式**：
      - **Ref2V（单图参考生视频）**：直接从图库/绘图台「送入视频工坊」，绑定参考帧 + 运镜提示词 + 运动强度。
      - **路线 A（多关键帧插值 / Storyboard-to-Video）**：支持传入 2–6 张关键帧（首帧、中段关键帧、尾帧）与过渡提示词，后端按段生成并自动调用 `ffmpeg` 拼接。
@@ -192,8 +198,8 @@ flowchart LR
      - `GalleryPage` & `LightboxModal` 支持视频封面角标（时长 + `MP4` 标签）、内联 HTML5 `<video controls playsInline preload="metadata">` 播放、一键「抽尾帧续写」「抽关键帧回绘图台」「SeedVR2 精修」。
 
 #### 5.2 Phase 5 交付与验收指标
-- [ ] `web/src/videoUtils.test.js`：32 倍数、`5+17k` 帧数、重叠帧裁剪计算 100% 单元测试覆盖。
-- [ ] Python + Cloudflare 双端 `test_phase5_video.py` / `cloudflare/tests/phase5-video.test.mjs`：视频入库、封面图生成、HTTP 206 Range 播放、持久化队列提交 `job_type: "video" | "seedvr2"`、错误隔离与防复活墓碑全绿。
+- [x] `web/src/videoUtils.test.js`：32 倍数、`5+17k` 帧数、重叠帧裁剪计算 100% 单元测试覆盖（2026-12-09，行 / 分支 / 函数覆盖率均为 100%；仅参数预检底座）。
+- [x] Python + Cloudflare 双端 `test_phase5_video.py` / `cloudflare/tests/phase5-video.test.mjs`：视频入库、封面图生成、HTTP 206 Range 播放、持久化队列提交 `job_type: "video" | "seedvr2"`、错误隔离与防复活墓碑的自动化测试已通过；真实 GPU 生成仍待验收。
 - [ ] 真机实测：Colab L4/A100 跑通 Ref2V 生成 MP4 → 入库 → 浏览器拖动进度条（验证 206 Range）→ 抽尾帧续写拼接成片。
 
 ---
@@ -225,9 +231,9 @@ flowchart LR
    - **静态在线 Demo 模式（`VITE_DEMO_MODE=1`）**：内置 Mock API 中间件与样例作品/工作流，一键部署到 GitHub Pages / Cloudflare Pages 供访客免登录交互体验全部 UI。
 
 #### 6.2 Phase 6 交付与验收指标
-- [ ] `POST /v1/chat/completions` 流式与非流式通过 OpenAI Python/JS SDK 兼容性测试。
-- [ ] CU 分账表在 Python SQLite 与 Cloudflare D1 双端对齐，账号切换后按 `account_id` 独立记账。
-- [ ] `npm --prefix web run build:demo` 产物可纯静态打开且零网络报错。
+- [x] `POST /v1/chat/completions` 流式与非流式通过 OpenAI Python/JS SDK 兼容性测试。
+- [x] CU 分账表在 Python SQLite 与 Cloudflare D1 双端对齐，账号切换后按 `account_id` 独立记账。
+- [x] `npm --prefix web run build:demo` 产物可纯静态打开且零网络报错。
 - [ ] Windows `.bat`、macOS `.command`、Termux 脚本完成干净环境验证。
 
 ---

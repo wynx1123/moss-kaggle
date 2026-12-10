@@ -18,8 +18,12 @@ import {
   Check,
   Settings,
   Loader2,
+  Film,
+  Scissors,
 } from 'lucide-react';
+import { isVideoMedia, formatDuration } from '../mediaUtils.js';
 import GlassConfirmModal from './GlassConfirmModal.jsx';
+import LineagePanel from './LineagePanel.jsx';
 import { formatShareLink, parseTagInput } from '../galleryUtils.js';
 
 function formatSyncTime(value) {
@@ -39,6 +43,9 @@ export default function LightboxModal({
   onClose,
   onReuse,
   onSendToEdit,
+  onSendToVideo,
+  onSeedVR2,
+  onExtractFrames,
   onToggleFavorite,
   onUpdateMetadata,
   onPushToCloud,
@@ -46,6 +53,7 @@ export default function LightboxModal({
   onOpenCloudConfig,
   onDelete,
   onToast,
+  onSelectItem,
 }) {
   const [tagDraft, setTagDraft] = useState('');
   const [savingMeta, setSavingMeta] = useState(false);
@@ -88,6 +96,7 @@ export default function LightboxModal({
   const tags = Array.isArray(item.tags) ? item.tags : [];
   const preferredFormat = cloudConfig?.link_format || 'url';
   const previewSrc = item.previewUrl || item.url;
+  const video = isVideoMedia(item);
   const providerLabel =
     item.provider === 'colab' ? 'Colab' : item.provider === 'imported' ? '导入' : 'Kaggle';
 
@@ -177,7 +186,7 @@ export default function LightboxModal({
                 <Star size={14} fill={item.favorite ? 'currentColor' : 'none'} /> {item.favorite ? '已收藏' : '收藏'}
               </button>
               <a className="ms-btn ms-btn-sm" href={item.url} download={item.name || 'moss.png'}>
-                <Download size={14} /> 下载原图
+                <Download size={14} /> 下载原文件
               </a>
               <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={onClose} aria-label="关闭">
                 <X size={16} />
@@ -188,7 +197,7 @@ export default function LightboxModal({
           <div className="ms-modal-body">
             <div className="ms-draw-grid" style={{ gridTemplateColumns: 'minmax(0, 1.32fr) minmax(290px, 0.9fr)' }}>
               <div className="ms-stage" style={{ minHeight: 440 }}>
-                <img
+                {video ? <video key={`${item.provider}:${item.name}`} src={item.url} poster={item.thumbUrl || undefined} controls playsInline preload="metadata" style={{ maxHeight: '72vh', width: '100%' }} aria-label="视频作品预览" /> : <img
                   key={`${item.provider || 'kaggle'}:${item.name || ''}:${previewSrc || ''}`}
                   src={previewSrc}
                   alt={item.basePrompt || item.prompt || ''}
@@ -199,11 +208,13 @@ export default function LightboxModal({
                       e.currentTarget.src = item.url;
                     }
                   }}
-                />
+                />}
               </div>
 
               <div className="ms-stack">
+                <LineagePanel item={item} onSelect={onSelectItem}/>
                 <div className="ms-row">
+                  {video && <span className="ms-tag accent"><Film size={12} /> {formatDuration(item.duration_sec)} {item.fps ? `· ${item.fps} fps` : ''}</span>}
                   {item.size && <span className="ms-tag ms-mono">{item.size}</span>}
                   {item.steps && <span className="ms-tag ms-mono">{item.steps} 步</span>}
                   {item.seed && <span className="ms-tag ms-mono">Seed {item.seed}</span>}
@@ -422,7 +433,7 @@ export default function LightboxModal({
                   >
                     <Sparkles size={14} /> 复用参数
                   </button>
-                  <button
+                  {!video && <button
                     type="button"
                     className="ms-btn"
                     onClick={() => {
@@ -431,8 +442,8 @@ export default function LightboxModal({
                     }}
                   >
                     <ImagePlus size={14} /> 图生图
-                  </button>
-                  <button
+                  </button>}
+                  {!video && <button
                     type="button"
                     className="ms-btn"
                     onClick={() => {
@@ -441,7 +452,10 @@ export default function LightboxModal({
                     }}
                   >
                     <Brush size={14} /> 局部重绘
-                  </button>
+                  </button>}
+                  {onSendToVideo && <button type="button" className="ms-btn" onClick={() => { onSendToVideo(item); onClose?.(); }}><Film size={14} /> {video ? '尾段续写' : '送入视频工坊'}</button>}
+                  {onSeedVR2 && <button type="button" className="ms-btn" onClick={() => { onSeedVR2(item); onClose?.(); }}><Sparkles size={14} /> SeedVR2 精修</button>}
+                  {video && onExtractFrames && <button type="button" className="ms-btn" onClick={() => onExtractFrames(item)}><Scissors size={14} /> 抽末帧到绘图台</button>}
                   {item.name && (
                     <button
                       type="button"

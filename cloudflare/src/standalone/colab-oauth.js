@@ -445,6 +445,12 @@ export async function renameColabAccount(env, accountId, label) {
 
 export async function deleteColabAccount(env, accountId) {
   const id = String(accountId || '').trim();
+  if (env.KOMA_DB && env.KOMA_RUNTIMES) {
+    for (const node of await (await import('./studio-store.js')).listRecords(env, 'nodes')) if (node.managed && node.account_id === id) {
+      const runtime = env.KOMA_RUNTIMES.getByName('node:' + node.id); await runtime.bindManagedNode(node.id); const state = await runtime.publicSnapshot('colab');
+      if (!['off','error'].includes(state.phase) || state.control_pending || state.endpoint) throw new ColabOAuthError(409, '该账号仍绑定运行中的计算节点，请先停止并确认释放');
+    }
+  }
   const vault = await loadVault(env);
   const idx = vault.accounts.findIndex(a => a.id === id);
   if (idx < 0) throw new ColabOAuthError(404, '未找到指定的 Colab 账号');
@@ -458,6 +464,11 @@ export async function deleteColabAccount(env, accountId) {
   };
 }
 
+export async function findColabAccountId(env, credentials) {
+  if (!credentials?.refresh_token || !env.KOMA_CONFIG) return '';
+  const vault = await loadVault(env);
+  return vault.accounts.find(account => account.credentials.refresh_token === credentials.refresh_token && account.credentials.client_id === credentials.client_id)?.id || '';
+}
 export async function getColabAccountCredentials(env, accountId = '') {
   const vault = await loadVault(env);
   if (accountId) {

@@ -12,6 +12,11 @@ from pathlib import Path
 
 import httpx
 
+if __package__:
+    from .media_cache import MAX_VIDEO_BYTES, MEDIA_CHUNK_BYTES, MEDIA_NAME, VIDEO_NAME, valid_video_file
+else:
+    from media_cache import MAX_VIDEO_BYTES, MEDIA_CHUNK_BYTES, MEDIA_NAME, VIDEO_NAME, valid_video_file
+
 
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 MAX_IMAGE_BYTES = 32 * 1024 * 1024
@@ -205,7 +210,7 @@ class ImageCache:
         return self._variant(name, '.previews', PREVIEW_MAX_EDGE, PREVIEW_QUALITY, url=url, key=key)
 
     def discard(self, name):
-        if not isinstance(name,str) or len(name)>160 or not IMAGE_NAME.fullmatch(name):
+        if not isinstance(name,str) or len(name)>160 or not MEDIA_NAME.fullmatch(name):
             raise ImageFetchError(404,'图片不存在')
         with self._guard:
             lock = self._locks.setdefault(name,threading.Lock())
@@ -222,6 +227,8 @@ class ImageCache:
                 raise ImageFetchError(503,'图片删除暂未完成，请重试') from None
 
     def fetch(self, url, name, key):
+        if isinstance(name, str) and VIDEO_NAME.fullmatch(name):
+            return self._fetch_video(url, name, key)
         if not isinstance(name, str) or len(name) > 160 or not IMAGE_NAME.fullmatch(name):
             raise ImageFetchError(404, '图片不存在')
         target = self.path / name
@@ -273,3 +280,88 @@ class ImageCache:
                     if isinstance(exc, httpx.TimeoutException):
                         raise ImageFetchError(504, '图片读取超时，请重试') from None
                     raise ImageFetchError(502, '图片连接失败，请重试') from None
+
+    def commit_video(self, name, temporary):
+        if not isinstance(name, str) or not VIDEO_NAME.fullmatch(name):
+            raise ImageFetchError(400, '视频文件名无效')
+        temporary = Path(temporary)
+        target = self.path / name
+        if temporary.parent.resolve() != self.path or temporary.is_symlink() or target.is_symlink():
+            raise ImageFetchError(400, '视频路径无效')
+        if temporary.stat().st_size > MAX_VIDEO_BYTES:
+            raise ImageFetchError(413, '视频超过 100 MB 限制')
+        if not valid_video_file(temporary, target.suffix):
+            raise ImageFetchError(400, '视频容器无效或已损坏，仅支持 MP4 / WebM 视频')
+        try:
+            temporary.chmod(0o600)
+            os.replace(temporary, target)
+            return target
+        except OSError:
+            raise ImageFetchError(503, '视频缓存暂不可用') from None
+
+    def _fetch_video(self, url, name, key):
+        target = self.path / name
+        with self._guard:
+            lock = self._locks.setdefault(name, threading.Lock())
+        with lock:
+            if target.is_symlink():
+                raise ImageFetchError(404, '视频不存在')
+            if target.exists():
+                if not valid_video_file(target):
+                    raise ImageFetchError(502, '已缓存视频无效，请重新生成')
+                return target
+            if not url:
+                raise ImageFetchError(503, '视频未缓存，GPU 尚未就绪')
+            try:
+                upstream = httpx.URL(url)
+                if upstream.scheme not in ('http', 'https') or not upstream.host or upstream.userinfo:
+                    raise ValueError
+                upstream = upstream.copy_with(path=upstream.path.rstrip('/') + '/files/' + name, query=None, fragment=None)
+            except (TypeError, ValueError, httpx.InvalidURL):
+                raise ImageFetchError(503, '视频源暂不可用') from None
+            headers = {'Authorization': 'Bearer ' + key} if isinstance(key, str) and key else {}
+            for attempt in range(2):
+                temporary = None
+                try:
+                    with httpx.Client(timeout=httpx.Timeout(120, connect=12), follow_redirects=False) as client:
+                        with client.stream('GET', upstream, headers=headers) as response:
+                            if response.status_code == 404:
+                                raise ImageFetchError(404, '视频不存在或已过期')
+                            if response.status_code >= 500 and attempt == 0:
+                                continue
+                            if response.status_code != 200:
+                                raise ImageFetchError(502, '视频读取失败，请稍后重试')
+                            length = response.headers.get('content-length', '').lstrip('0')
+                            if re.fullmatch(r'[0-9]+', length) and (len(length) > 9 or int(length) > MAX_VIDEO_BYTES):
+                                raise ImageFetchError(413, '视频超过 100 MB 限制')
+                            mime = response.headers.get('content-type', '').split(';')[0].strip().lower()
+                            if mime in ('text/html', 'application/json'):
+                                raise ImageFetchError(502, '视频源返回了无效视频')
+                            with tempfile.NamedTemporaryFile(dir=self.path, prefix='.media-', delete=False) as output:
+                                temporary = Path(output.name)
+                                temporary.chmod(0o600)
+                                size = 0
+                                for chunk in response.iter_bytes(chunk_size=MEDIA_CHUNK_BYTES):
+                                    size += len(chunk)
+                                    if size > MAX_VIDEO_BYTES:
+                                        raise ImageFetchError(413, '视频超过 100 MB 限制')
+                                    output.write(chunk)
+                                output.flush()
+                                os.fsync(output.fileno())
+                            try:
+                                return self.commit_video(name, temporary)
+                            except ImageFetchError as exc:
+                                if exc.status == 400:
+                                    raise ImageFetchError(502, '视频源返回了无效视频') from None
+                                raise
+                except httpx.RequestError as exc:
+                    if attempt == 0:
+                        continue
+                    if isinstance(exc, httpx.TimeoutException):
+                        raise ImageFetchError(504, '视频读取超时，请重试') from None
+                    raise ImageFetchError(502, '视频连接失败，请重试') from None
+                except OSError:
+                    raise ImageFetchError(503, '视频缓存暂不可用') from None
+                finally:
+                    if temporary is not None:
+                        temporary.unlink(missing_ok=True)

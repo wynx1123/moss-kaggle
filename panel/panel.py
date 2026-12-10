@@ -63,7 +63,9 @@ if __package__:
     )
     from .cloud_gallery import CloudGalleryStore, CloudGalleryError
     from .colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
-    from .queue_store import QueueError, QueueStore
+    from .queue_store import QueueError, QueueStore, validate_media_asset
+    from .video_constraints import get_video_capabilities, validate_video_request
+    from .media_cache import MAX_VIDEO_BYTES, MEDIA_CHUNK_BYTES, MEDIA_NAME, VIDEO_NAME, media_mime, valid_video_file
     from .engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
@@ -88,7 +90,9 @@ else:
     )
     from cloud_gallery import CloudGalleryStore, CloudGalleryError
     from colab_oauth import ColabOAuthError, ColabOAuthFlowStore, probe_oauth_client_availability
-    from queue_store import QueueError, QueueStore
+    from queue_store import QueueError, QueueStore, validate_media_asset
+    from video_constraints import get_video_capabilities, validate_video_request
+    from media_cache import MAX_VIDEO_BYTES, MEDIA_CHUNK_BYTES, MEDIA_NAME, VIDEO_NAME, media_mime, valid_video_file
     from engine_setup import (
         ACCELERATORS as _ENGINE_ACCELERATORS,
         DEFAULT_MODEL_DATASET as _DEFAULT_MODEL_DATASET,
@@ -521,6 +525,7 @@ APPEARANCE_ASSETS = {
 }
 PUBLIC_PATHS = {"/login", "/favicon.ico", "/healthz", "/api/power-state", "/api/power-policy", "/api/bootstrap-key", *APPEARANCE_ASSETS}
 CLIENT_PATHS = {"/api/generate", "/api/generate-stream", "/v1/models", "/models", "/v1/images/generations", "/images/generations",
+                "/v1/chat/completions",
                 "/v1/images/edits", "/images/edits",
                 "/ai/generate-image", "/ai/generate-image-stream", "/ai/upscale"}
 
@@ -540,7 +545,20 @@ def client_error(request: Request, message: str, status: int, report=None):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path.rstrip("/") or "/"
-    image_download = request.method == 'GET' and bool(re.fullmatch(r'/files/koma_\d{1,13}_[0-9a-f]{8}\.png',path))
+    if path.startswith(('/api/video/', '/api/studio/')) or path == '/api/gallery/media':
+        if not _session_valid(request):
+            return JSONResponse({'error': 'unauthorized'}, status_code=401,
+                                headers={'Cache-Control': 'no-store'})
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            try:
+                _verify_media_origin(request)
+            except EngineSetupError as exc:
+                return JSONResponse({'error': exc.message}, status_code=exc.status,
+                                    headers={'Cache-Control': 'no-store'})
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    image_download = request.method == 'GET' and bool(re.fullmatch(r'/files/koma_[0-9]{1,13}_[0-9a-f]{8}\.(png|mp4|webm)',path))
     if path in PUBLIC_PATHS:
         return await call_next(request)
     if _session_valid(request):
@@ -793,8 +811,11 @@ def is_ready(data: dict | None) -> bool:
     return bool(data and data.get("status") == "ok" and data.get("comfy_ready") is True)
 
 
+_GATEWAY_CONTEXT = threading.local()
+
+
 def gateway_headers() -> dict[str, str]:
-    return {"Authorization": "Bearer " + GATEWAY_KEY}
+    return {"Authorization": "Bearer " + getattr(_GATEWAY_CONTEXT, 'key', GATEWAY_KEY)}
 
 
 def _shutdown_sync(url: str) -> bool:
@@ -891,6 +912,11 @@ ENGINE_SETUP = EngineSetupStore(_ENGINE_DATA_DIR, _ENGINE_SETUP_FILE)
 COLAB_OAUTH_FLOWS = ColabOAuthFlowStore()
 QUEUE_STORE = QueueStore(os.environ.get('KOMA_QUEUE_DB', str(_GALLERY_DB_PATH.parent / 'queue.sqlite3')))
 QUEUE_STORE.recover_orphaned_running()
+if __package__:
+    from .studio import install_routes as _install_studio_routes, StudioError
+else:
+    from studio import install_routes as _install_studio_routes, StudioError
+STUDIO = _install_studio_routes(sys.modules[__name__])
 QUEUE_WAKE = threading.Event()
 _QUEUE_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _QUEUE_CANCEL_LOCK = threading.Lock()
@@ -1290,6 +1316,9 @@ def _queue_snapshot_to_gateway_body(snap: dict) -> dict:
         'n': 1,
         'response_format': 'url',
     }
+    for key in ('workflow_bundle', 'workflow_values'):
+        if key in snap:
+            body[key] = snap[key]
     if snap.get('init_image'):
         body['init_image'] = snap['init_image']
     if snap.get('mask_image'):
@@ -1311,9 +1340,23 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
     job_id = job['id']
     snap = job.get('snapshot') or {}
     try:
+        if STUDIO.budget_tripped:
+            raise StudioError(409, 'CU 预算已达到上限')
         url = STATE.get('url')
+        node = None
+        requirements = snap.get('route_requirements')
+        if STUDIO.uses_pool(snap):
+            inferred = {'needs_video': snap.get('job_type') in ('video', 'seedvr2'),
+                        'mode': 'video' if snap.get('job_type') in ('video', 'seedvr2') else 'image'}
+            url, headers, node = STUDIO.reserve_gateway(requirements or inferred, job_id)
+            _GATEWAY_CONTEXT.key = headers['Authorization'][7:]
+            QUEUE_STORE.update_progress(job_id, {'phase': '派发至 ' + node['name'], 'percent': 5, 'node_id': node['id']})
         if not url:
             QUEUE_STORE.mark_failed(job_id, 'GPU 网关暂不可用，请确认引擎就绪后重试')
+            return
+        STUDIO.begin_job(job_id, 'video' if snap.get('job_type') in ('video', 'seedvr2') else 'image', node)
+        if snap.get('job_type') in ('video', 'seedvr2'):
+            _execute_media_queue_job(job, cancel_evt, url)
             return
         gw_body = _queue_snapshot_to_gateway_body(snap)
         headers = {**gateway_headers(), 'Accept': 'text/event-stream, application/json'}
@@ -1432,6 +1475,9 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
                     'upscale': result_obj['upscale'],
                     't': result_obj['t'],
                 }
+                for key in ('parent_id', 'operation', 'project', 'tags', 'favorite'):
+                    if key in snap:
+                        meta[key] = snap[key]
                 if result_obj.get('wf'):
                     meta['wf'] = result_obj['wf']
                 item = _remember_image(path, meta)
@@ -1450,11 +1496,101 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
         if cancel_evt.is_set():
             QUEUE_STORE.mark_failed(job_id, '', cancelled=True)
         else:
-            QUEUE_STORE.mark_failed(job_id, str(exc)[:400])
+            QUEUE_STORE.mark_failed(job_id, '任务执行失败，请检查 GPU、工作流和模型后重试')
     finally:
+        if hasattr(_GATEWAY_CONTEXT, 'key'):
+            del _GATEWAY_CONTEXT.key
+        STUDIO.job_finished(job_id)
+        STUDIO.release_node(job_id)
         with _QUEUE_CANCEL_LOCK:
             _QUEUE_CANCEL_EVENTS.pop(job_id, None)
         QUEUE_WAKE.set()
+
+
+def _stage_media_asset(client, url, asset, cancel_evt=None):
+    asset = validate_media_asset(asset)
+    provider, name = asset['provider'], asset['name']
+    if provider != CFG['runtime_provider']:
+        raise QueueError(400, '请先将来源媒体导入当前引擎图库')
+    if not GALLERY_LIBRARY.get_item(provider, name) or GALLERY_LIBRARY.is_deleted(provider, name):
+        raise QueueError(404, '来源作品不存在或已删除')
+    path = _fetch_gallery_image(name)
+    def chunks():
+        for chunk in _iter_file_chunks(path, 0, path.stat().st_size):
+            if cancel_evt is not None and cancel_evt.is_set():
+                raise QueueError(409, '任务已取消')
+            yield chunk
+    response = client.put(url.rstrip('/') + '/media/inputs/' + name, content=chunks(),
+                          headers={**gateway_headers(), 'Content-Type': media_mime(name),
+                                   'Content-Length': str(path.stat().st_size)})
+    if response.status_code >= 400:
+        raise QueueError(502, '来源媒体上传 GPU 失败，请稍后重试')
+    return asset
+
+
+_MEDIA_RESULT_FIELDS = ('media_type', 'mime_type', 'duration_sec', 'fps', 'frame_count',
+                       'poster_name', 'parent_id', 'operation', 'size', 'seed', 'steps')
+
+
+def _cache_media_results(payload, url, metadata=None):
+    images = payload.get('images') if isinstance(payload, dict) else None
+    if not isinstance(images, list) or not 1 <= len(images) <= 64:
+        raise QueueError(502, 'GPU 未返回有效媒体结果')
+    saved = []
+    for result in images:
+        if not isinstance(result, dict) or not isinstance(result.get('name'), str) or not MEDIA_NAME.fullmatch(result['name']):
+            raise QueueError(502, 'GPU 返回的媒体文件名无效')
+        name = result['name']
+        meta = {**(metadata or {}), **{key: result[key] for key in _MEDIA_RESULT_FIELDS if key in result}}
+        meta = _gallery_metadata(meta)
+        poster = meta.get('poster_name')
+        if poster:
+            _fetch_gallery_image(poster, url)
+        path = _fetch_gallery_image(name, url)
+        try:
+            item = _remember_image(path, meta)
+        except GalleryError:
+            if GALLERY_LIBRARY.is_deleted(CFG['runtime_provider'], name):
+                IMAGE_CACHE.discard(name)
+            raise
+        saved.append(_gallery_item(item))
+    return saved
+
+
+def _execute_media_queue_job(job, cancel_evt, url):
+    snap = job['snapshot']
+    body = dict(snap)
+    body['job_id'] = job['id']
+    body['workflow_bundle'] = snap.get('workflow_bundle') or WORKFLOW_LIBRARY.export(snap['wf'])
+    with httpx.Client(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15), follow_redirects=False) as client:
+        assets = [*snap.get('reference_images', [])]
+        if snap.get('source_media'):
+            assets.append(snap['source_media'])
+        seen = set()
+        for asset in assets:
+            identity = (asset['provider'], asset['name'])
+            if identity in seen:
+                continue
+            _stage_media_asset(client, url, asset, cancel_evt)
+            seen.add(identity)
+        if cancel_evt.is_set():
+            QUEUE_STORE.mark_failed(job['id'], '', cancelled=True)
+            return
+        QUEUE_STORE.update_progress(job['id'], {'phase': '媒体生成', 'percent': 10})
+        response = client.post(url.rstrip('/') + '/media/generate', json=body, headers=gateway_headers())
+        if response.status_code >= 400:
+            raise QueueError(502, 'GPU 媒体生成失败，请检查工作流、模型或显存')
+        payload = response.json()
+    metadata = {key: snap[key] for key in ('prompt', 'wf', 'parent_id', 'operation', 'project', 'tags', 'favorite') if key in snap}
+    if snap.get('negative_prompt'):
+        metadata['neg'] = snap['negative_prompt']
+    items = _cache_media_results(payload, url, metadata)
+    if cancel_evt.is_set() or (QUEUE_STORE.get_job(job['id']) or {}).get('status') == 'cancelled':
+        QUEUE_STORE.mark_failed(job['id'], '', cancelled=True)
+        return
+    first = {**items[0], 'thumbUrl': items[0]['thumbnail_url'], 'previewUrl': items[0]['preview_url'],
+             'images': items, 'job_type': snap['job_type']}
+    QUEUE_STORE.mark_done(job['id'], first)
 
 
 def _queue_worker_loop() -> None:
@@ -1462,6 +1598,11 @@ def _queue_worker_loop() -> None:
     last_autostart = 0.0
     while True:
         try:
+            STUDIO.tick()
+            if STUDIO.budget_tripped:
+                QUEUE_WAKE.wait(2.0)
+                QUEUE_WAKE.clear()
+                continue
             if not QUEUE_STORE.has_queued():
                 QUEUE_WAKE.wait(2.0)
                 QUEUE_WAKE.clear()
@@ -1470,7 +1611,9 @@ def _queue_worker_loop() -> None:
                 phase = STATE.get('phase', 'off')
                 url = STATE.get('url')
                 max_gw = max(1, min(2, int(STATE.get('max_concurrency') or 1)))
-            if phase != 'ready' or not url:
+            pending = [item for item in QUEUE_STORE.list_jobs()['items'] if item['status'] == 'queued']
+            federation = any(STUDIO.uses_pool(item.get('snapshot', {})) for item in pending)
+            if (phase != 'ready' or not url) and not federation:
                 policy = POWER.snapshot()
                 if policy.get('auto_start') and phase in ('off', 'error') and time.time() - last_autostart > 30:
                     last_autostart = time.time()
@@ -1481,8 +1624,13 @@ def _queue_worker_loop() -> None:
                 QUEUE_WAKE.wait(2.0)
                 QUEUE_WAKE.clear()
                 continue
-            desired_conc = min(QUEUE_STORE.get_concurrency(), max_gw)
-            claimed = QUEUE_STORE.claim_next(max_running=desired_conc)
+            if federation:
+                pool_slots = sum(max(1, int(item.get('max_concurrency') or 1)) for item in STUDIO.store.listing('nodes')
+                                 if item.get('enabled', True) and (item.get('health', {}).get('online', True)))
+                desired_conc = max(2, pool_slots)
+            else:
+                desired_conc = min(QUEUE_STORE.get_concurrency(), max_gw)
+            claimed = QUEUE_STORE.claim_next(max_running=desired_conc, federation=federation)
             if claimed is None:
                 QUEUE_WAKE.wait(1.0)
                 QUEUE_WAKE.clear()
@@ -1531,6 +1679,20 @@ def _verify_same_origin(req: Request) -> None:
     parsed = urllib.parse.urlsplit(origin)
     if parsed.scheme not in ('http', 'https') or not host or parsed.netloc.lower() != host:
         raise EngineSetupError(403, '跨站来源请求被拒绝，请在当前控制台页面操作')
+
+
+def _verify_media_origin(req: Request) -> None:
+    try:
+        _verify_same_origin(req)
+        origin = req.headers.get('origin', '')
+        parsed = urllib.parse.urlsplit(origin)
+        if (not origin or parsed.scheme not in ('http', 'https') or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or origin != f'{parsed.scheme}://{parsed.netloc}'
+                or req.headers.get('sec-fetch-site') == 'cross-site'):
+            raise ValueError
+    except (EngineSetupError, ValueError):
+        raise EngineSetupError(403, '跨站来源请求被拒绝，请在当前控制台页面操作') from None
 
 
 @app.get('/api/engine-setup')
@@ -1962,6 +2124,7 @@ async def api_colab_accounts_delete(account_id: str, req: Request):
         if not _is_single_panel_editable():
             raise EngineSetupError(409, '当前为多平台托管配置，无法在线删除 Colab 账号')
         vault_before = ENGINE_SETUP.list_colab_accounts()
+        STUDIO.nodes.guard_account_delete(account_id)
         if vault_before['active_id'] == account_id:
             _ensure_colab_idle_for_account_change()
         res = ENGINE_SETUP.delete_colab_account(account_id)
@@ -1985,7 +2148,7 @@ async def api_colab_accounts_delete(account_id: str, req: Request):
             },
             headers={'Cache-Control': 'no-store'},
         )
-    except EngineSetupError as exc:
+    except (EngineSetupError, StudioError) as exc:
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
 
 
@@ -2345,6 +2508,8 @@ async def library_route(action: str = "", request: Request = None):
 
 async def _handle_power(action, force: bool = False):
     global PUSH_RUNNING, CANCEL_QUEUE_RUNNING, PUSH_OLD_URL
+    if action == 'on' and STUDIO.budget_tripped:
+        return JSONResponse({'error': 'CU 预算已达到上限，请调整预算后再继续'}, status_code=409)
     if CFG.get('runtime_provider') == 'colab':
         if COLAB_CONTROL:
             if action not in {'on','off'}: return JSONResponse({'error':'unknown action'}, status_code=400)
@@ -2523,6 +2688,125 @@ def _do_push(old: str | None = None):
             PUSH_OLD_URL = None
 
 
+_MAX_VIDEO_PREFLIGHT_BYTES = 16 * 1024
+
+
+@app.get('/api/video/profiles')
+def api_video_profiles():
+    return JSONResponse({**get_video_capabilities(), 'preflight_only': True},
+                        headers={'Cache-Control': 'no-store'})
+
+
+async def _read_video_json(req: Request):
+    content_type = req.headers.get('content-type', '').split(';', 1)[0].strip().lower()
+    if content_type != 'application/json':
+        raise QueueError(415, '请使用 application/json 请求体')
+    length = req.headers.get('content-length', '')
+    significant_length = length.lstrip('0')
+    if (re.fullmatch(r'[0-9]+', length)
+            and (len(significant_length) > 5
+                 or int(significant_length or '0') > _MAX_VIDEO_PREFLIGHT_BYTES)):
+        raise QueueError(413, '媒体参数请求不能超过 16 KiB')
+    raw = bytearray()
+    async for chunk in req.stream():
+        if len(raw) + len(chunk) > _MAX_VIDEO_PREFLIGHT_BYTES:
+            raise QueueError(413, '媒体参数请求不能超过 16 KiB')
+        raw.extend(chunk)
+    try:
+        def invalid_constant(_value):
+            raise ValueError('non-finite JSON number')
+        body = json.loads(raw.decode('utf-8'), parse_constant=invalid_constant)
+        if not isinstance(body, dict):
+            raise ValueError('not an object')
+    except (ValueError, UnicodeError, RecursionError):
+        raise QueueError(400, '请求体必须是合法 JSON 对象') from None
+    return body
+
+
+@app.post('/api/video/validate')
+async def api_video_validate(req: Request):
+    headers = {'Cache-Control': 'no-store'}
+    try:
+        body = await _read_video_json(req)
+        result = {**validate_video_request(body), 'preflight_only': True}
+        return JSONResponse(result, status_code=200 if result['ok'] else 400, headers=headers)
+    except QueueError as exc:
+        return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status, headers=headers)
+
+
+@app.get('/api/video/capabilities')
+async def api_video_capabilities():
+    if not STATE.get('url'):
+        return JSONResponse({'available': False, 'error': 'GPU 尚未就绪'}, status_code=503)
+    try:
+        def fetch():
+            with httpx.Client(timeout=12, follow_redirects=False) as client:
+                response = client.get(STATE['url'].rstrip('/') + '/media/capabilities', headers=gateway_headers())
+                if response.status_code != 200:
+                    raise QueueError(502, 'GPU 媒体能力检查暂不可用')
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ValueError
+                return payload
+        payload = await asyncio.to_thread(fetch)
+        return JSONResponse(payload)
+    except (httpx.HTTPError, ValueError, QueueError):
+        return JSONResponse({'available': False, 'error': 'GPU 媒体能力检查暂不可用'}, status_code=502)
+
+
+def _video_operation_sync(operation, body):
+    url = STATE.get('url')
+    if not url:
+        raise QueueError(503, 'GPU 尚未就绪')
+    allowed = ({'source_media', 'timestamps_sec', 'timestamps', 'tail_frames', 'parent_id'} if operation == 'extract-frames'
+               else {'segments', 'overlap_frames', 'fps', 'transition', 'parent_id'})
+    if any(key not in allowed for key in body):
+        raise QueueError(400, '视频操作包含未支持的字段')
+    normalized = dict(body)
+    if 'timestamps' in normalized:
+        if 'timestamps_sec' in normalized:
+            raise QueueError(400, '请只提供一种抽帧时间参数')
+        normalized['timestamps_sec'] = normalized.pop('timestamps')
+    if operation == 'extract-frames':
+        source = validate_media_asset(body.get('source_media'))
+        if not VIDEO_NAME.fullmatch(source['name']):
+            raise QueueError(400, '抽帧来源应为图库视频')
+        assets = [source]
+        normalized['source_media'] = source
+    else:
+        segments = body.get('segments')
+        if not isinstance(segments, list) or not 2 <= len(segments) <= 64:
+            raise QueueError(400, '拼接需要 2–64 个图库视频分段')
+        assets = [validate_media_asset(asset) for asset in segments]
+        if any(not VIDEO_NAME.fullmatch(asset['name']) for asset in assets):
+            raise QueueError(400, '拼接仅支持图库视频')
+        normalized['segments'] = assets
+    with httpx.Client(timeout=httpx.Timeout(PROXY_TIMEOUT, connect=15), follow_redirects=False) as client:
+        for asset in assets:
+            _stage_media_asset(client, url, asset)
+        response = client.post(url.rstrip('/') + '/video/' + operation, json=normalized, headers=gateway_headers())
+        if response.status_code >= 400:
+            raise QueueError(502, 'GPU 视频处理失败，请检查 FFmpeg 与视频参数')
+        payload = response.json()
+    parent = normalized.get('parent_id') or assets[0]['provider'] + ':' + assets[0]['name']
+    items = _cache_media_results(payload, url, {'parent_id': parent, 'operation': 'extract' if operation == 'extract-frames' else 'stitch'})
+    return {'ok': True, 'images': items, 'items': items}
+
+
+@app.post('/api/video/{operation}')
+async def api_video_operation(operation: str, req: Request):
+    if operation not in ('extract-frames', 'stitch'):
+        return JSONResponse({'error': 'Method not allowed' if operation in ('profiles', 'capabilities') else '没有这个视频操作'},
+                            status_code=405 if operation in ('profiles', 'capabilities') else 404)
+    try:
+        body = await _read_video_json(req)
+        return await asyncio.to_thread(_video_operation_sync, operation, body)
+    except QueueError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (httpx.HTTPError, ValueError, OSError, sqlite3.Error):
+        return JSONResponse({'error': '视频处理暂未完成，请稍后重试'}, status_code=502)
+
+
 @app.get('/api/queue')
 def api_queue_list(limit: int = 100):
     data = QUEUE_STORE.list_jobs(limit=limit)
@@ -2536,11 +2820,15 @@ async def api_queue_enqueue(req: Request):
         _verify_same_origin(req)
         body = await _read_json(req)
         entries = body.get('items') if isinstance(body.get('items'), list) else [body]
-        created = QUEUE_STORE.enqueue(entries, provider=CFG.get('runtime_provider', 'kaggle'))
+        entries = await asyncio.to_thread(STUDIO.queue_parameters, entries)
+        created = QUEUE_STORE.enqueue(entries, provider=CFG.get('runtime_provider', 'kaggle'),
+                                      media_workflow_resolver=WORKFLOW_LIBRARY.export)
         QUEUE_WAKE.set()
         return JSONResponse({'ok': True, 'items': created, 'queue': QUEUE_STORE.list_jobs()}, headers={'Cache-Control': 'no-store'})
-    except (EngineSetupError, QueueError) as exc:
+    except (EngineSetupError, QueueError, StudioError) as exc:
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)
+    except LibraryError as exc:
+        return JSONResponse({'ok': False, 'error': '请先导入所选媒体工作流'}, status_code=exc.status)
 
 
 @app.put('/api/queue/settings')
@@ -2621,7 +2909,7 @@ async def api_generate_stream(req: Request):
     return await proxy_client(req, '/generate-stream', json.dumps(body).encode('utf-8'))
 
 
-_IMAGE_NAME_RE = re.compile(r'koma_\d{1,13}_[0-9a-f]{8}\.png')
+_IMAGE_NAME_RE = MEDIA_NAME
 _SINGLE_RANGE_RE = re.compile(r'^\s*bytes=(\d*)-(\d*)\s*$', re.IGNORECASE)
 _DATA_URI_RE = re.compile(r'^data:([^;,]+);base64,(.+)$', re.IGNORECASE | re.DOTALL)
 _ALLOWED_IMPORT_DATA_MIMES = {'image/png', 'image/jpeg', 'image/jpg', 'image/webp'}
@@ -2637,6 +2925,22 @@ def _read_file_slice(path: pathlib.Path, start: int, length: int) -> bytes:
         return source.read(length)
 
 
+def _iter_file_chunks(path: pathlib.Path, start: int, length: int, *, remove=False):
+    try:
+        with path.open('rb') as source:
+            source.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = source.read(min(remaining, MEDIA_CHUNK_BYTES))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+    finally:
+        if remove:
+            path.unlink(missing_ok=True)
+
+
 def _parse_single_byte_range(header: str, total: int):
     """Parse single RFC 9110 byte range. Returns ('ok', start, end), ('unsatisfiable', 0, 0), or ('ignore', 0, 0)."""
     if not header or ',' in header:
@@ -2649,17 +2953,20 @@ def _parse_single_byte_range(header: str, total: int):
         return 'ignore', 0, 0
     if total <= 0:
         return 'unsatisfiable', 0, 0
+    def bounded_integer(value):
+        significant = value.lstrip('0')
+        return total + 1 if len(significant) > 20 else int(significant or '0')
     if start_s and end_s:
-        start, end = int(start_s), int(end_s)
+        start, end = bounded_integer(start_s), bounded_integer(end_s)
         if start > end or start >= total:
             return 'unsatisfiable', 0, 0
         return 'ok', start, min(end, total - 1)
     if start_s:
-        start = int(start_s)
+        start = bounded_integer(start_s)
         if start >= total:
             return 'unsatisfiable', 0, 0
         return 'ok', start, total - 1
-    suffix = int(end_s)
+    suffix = bounded_integer(end_s)
     if suffix <= 0:
         return 'unsatisfiable', 0, 0
     return 'ok', max(0, total - suffix), total - 1
@@ -2689,17 +2996,20 @@ async def colab_image(name: str, req: Request):
                     return Response(status_code=416, headers={**base_headers, 'Content-Range': f'bytes */{total}'})
                 if kind == 'ok':
                     length = end - start + 1
-                    chunk = await asyncio.to_thread(_read_file_slice, path, start, length)
-                    return Response(
-                        chunk,
+                    return StreamingResponse(
+                        _iter_file_chunks(path, start, length),
                         status_code=206,
-                        media_type='image/png',
+                        media_type=media_mime(name),
                         headers={
                             **base_headers,
                             'Content-Range': f'bytes {start}-{end}/{total}',
-                            'Content-Length': str(len(chunk)),
+                            'Content-Length': str(length),
                         },
                     )
+            if VIDEO_NAME.fullmatch(name):
+                total = path.stat().st_size
+                return StreamingResponse(_iter_file_chunks(path, 0, total), media_type=media_mime(name),
+                                         headers={**base_headers, 'Content-Length': str(total)})
             return FileResponse(path, media_type='image/png', headers=base_headers)
         except ImageFetchError as exc:
             return JSONResponse({'error': exc.message}, status_code=exc.status)
@@ -2710,7 +3020,7 @@ def _fetch_gallery_image(name, url=None):
     provider=CFG['runtime_provider']
     if GALLERY_LIBRARY.is_deleted(provider,name):
         raise ImageFetchError(404,'作品已删除')
-    path=IMAGE_CACHE.fetch(url or STATE.get('url'),name,GATEWAY_KEY)
+    path=IMAGE_CACHE.fetch(url or STATE.get('url'),name,getattr(_GATEWAY_CONTEXT, 'key', GATEWAY_KEY))
     if GALLERY_LIBRARY.is_deleted(provider,name):
         IMAGE_CACHE.discard(name)
         raise ImageFetchError(404,'作品已删除')
@@ -2721,6 +3031,16 @@ def _fetch_gallery_variant(name: str, tier: str) -> tuple[bytes, str]:
     provider = CFG['runtime_provider']
     if GALLERY_LIBRARY.is_deleted(provider, name):
         raise ImageFetchError(404, '作品已删除')
+    if VIDEO_NAME.fullmatch(name):
+        item = GALLERY_LIBRARY.get_item(provider, name)
+        if not item:
+            raise ImageFetchError(404, '视频不存在')
+        poster = item.get('poster_name')
+        if poster and not GALLERY_LIBRARY.is_deleted(provider, poster):
+            return _fetch_gallery_variant(poster, tier)
+        return (b'<svg xmlns="http://www.w3.org/2000/svg" width="512" height="288" viewBox="0 0 512 288">'
+                b'<rect width="512" height="288" fill="#171923"/><path d="M220 100v88l76-44z" fill="#d1d5db"/></svg>',
+                'image/svg+xml')
     url = STATE.get('url') if (COLAB_CONTROL or provider == 'kaggle') else None
     if tier == 'thumbnail':
         data, media_type = IMAGE_CACHE.thumbnail(name, url=url, key=GATEWAY_KEY)
@@ -2749,14 +3069,22 @@ def _gallery_item(item):
     name = item['name']
     return {
         **item,
+        'media_type': 'video' if VIDEO_NAME.fullmatch(name) else 'image',
+        'mime_type': media_mime(name),
         'id': provider + ':' + name,
         'url': base + '/files/' + name,
         'thumbnail_url': f'{base}/api/gallery/{provider}/{name}/thumbnail',
         'preview_url': f'{base}/api/gallery/{provider}/{name}/preview',
+        **({'poster_url': f'{base}/api/gallery/{provider}/{name}/thumbnail'} if VIDEO_NAME.fullmatch(name) else {}),
     }
 
 
 def _remember_image(path, metadata=None):
+    if VIDEO_NAME.fullmatch(path.name):
+        if not valid_video_file(path):
+            raise ImageFetchError(502, '视频内容无效')
+        return GALLERY_LIBRARY.record(CFG['runtime_provider'], path.name,
+                                      {**(metadata or {}), 'media_type': 'video', 'mime_type': media_mime(path.name)})
     with path.open('rb') as source:
         header = source.read(24)
     if len(header) != 24 or not header.startswith(b'\x89PNG\r\n\x1a\n'):
@@ -2767,9 +3095,10 @@ def _remember_image(path, metadata=None):
 
 
 def _scan_gallery():
-    for path in IMAGE_CACHE.path.glob('koma_*.png'):
+    for path in IMAGE_CACHE.path.glob('koma_*'):
         try:
-            if (not path.is_symlink() and path.is_file() and path.stat().st_size <= 32*1024*1024
+            if (not path.is_symlink() and path.is_file()
+                    and path.stat().st_size <= (MAX_VIDEO_BYTES if VIDEO_NAME.fullmatch(path.name) else 32*1024*1024)
                     and _IMAGE_NAME_RE.fullmatch(path.name)):
                 _remember_image(path)
         except (ImageFetchError,ValueError,OSError):
@@ -2922,10 +3251,10 @@ def _parse_multipart_import(content_type: str, body: bytes) -> tuple[list[bytes]
     return files, meta
 
 
-def _allocate_import_name(provider: str) -> str:
+def _allocate_import_name(provider: str, extension='png') -> str:
     ts = int(time.time())
     for _ in range(16):
-        candidate = f'koma_{ts}_{secrets.token_hex(4)}.png'
+        candidate = f'koma_{ts}_{secrets.token_hex(4)}.{extension}'
         if not (IMAGE_CACHE.path / candidate).exists() and not GALLERY_LIBRARY.is_deleted(provider, candidate):
             return candidate
     raise ImageFetchError(503, '无法生成唯一的图片文件名，请重试')
@@ -3120,7 +3449,8 @@ async def gallery_save(req: Request):
     try:
         path = await asyncio.to_thread(_fetch_gallery_image,name)
         item = await asyncio.to_thread(_remember_image,path,body)
-        if not item.get('cloud_url') and await asyncio.to_thread(CLOUD_GALLERY.should_auto_sync):
+        if (not VIDEO_NAME.fullmatch(name) and not item.get('cloud_url')
+                and await asyncio.to_thread(CLOUD_GALLERY.should_auto_sync)):
             try:
                 png_bytes = await asyncio.to_thread(path.read_bytes)
                 pushed = await asyncio.to_thread(CLOUD_GALLERY.push_image, png_bytes, name)
@@ -3191,33 +3521,40 @@ async def gallery_projects_delete(name: str):
         return JSONResponse({'error': '项目删除失败，请稍后重试'}, status_code=503)
 
 
-def _batch_zip_sync(items: list[tuple[str, str]]) -> bytes:
+def _batch_zip_sync(items: list[tuple[str, str]]) -> pathlib.Path:
     if len(items) > _MAX_ZIP_ITEMS:
         raise ImageFetchError(400, f'单次最多导出 {_MAX_ZIP_ITEMS} 张图片')
     current_provider = CFG['runtime_provider']
-    buf = io.BytesIO()
+    handle = tempfile.NamedTemporaryFile(prefix='koma-gallery-', suffix='.zip', delete=False)
+    archive_path = pathlib.Path(handle.name)
+    handle.close()
     total_bytes = 0
     written = 0
-    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as zf:
-        for provider, name in items:
-            if provider != current_provider:
-                continue
-            try:
-                path = _fetch_gallery_image(name)
-                png_bytes = path.read_bytes()
-            except (ImageFetchError, OSError):
-                continue
-            total_bytes += len(png_bytes)
-            if total_bytes > _MAX_ZIP_TOTAL_BYTES:
-                raise ImageFetchError(413, '导出压缩包超过 256 MB 限制，请分批导出')
-            meta = GALLERY_LIBRARY.get_item(provider, name) or {'provider': provider, 'name': name}
-            zf.writestr(name, png_bytes)
-            stem = name[:-4] if name.endswith('.png') else name
-            zf.writestr(f'{stem}.json', json.dumps(meta, ensure_ascii=False, indent=2).encode('utf-8'))
-            written += 1
-    if not written:
-        raise ImageFetchError(404, '没有可导出的图片')
-    return buf.getvalue()
+    try:
+        with zipfile.ZipFile(archive_path, 'w', zipfile.ZIP_STORED) as zf:
+            for provider, name in items:
+                if provider != current_provider:
+                    continue
+                try:
+                    path = _fetch_gallery_image(name)
+                    size = path.stat().st_size
+                except (ImageFetchError, OSError):
+                    continue
+                total_bytes += size
+                if total_bytes > _MAX_ZIP_TOTAL_BYTES:
+                    raise ImageFetchError(413, '导出压缩包超过 256 MB 限制，请分批导出')
+                meta = GALLERY_LIBRARY.get_item(provider, name) or {'provider': provider, 'name': name}
+                zf.write(path, name)
+                zf.writestr(f'{pathlib.Path(name).stem}.json', json.dumps(meta, ensure_ascii=False, indent=2).encode('utf-8'))
+                written += 1
+        if not written:
+            raise ImageFetchError(404, '没有可导出的作品')
+        if archive_path.stat().st_size > _MAX_ZIP_TOTAL_BYTES:
+            raise ImageFetchError(413, '导出压缩包超过 256 MB 限制，请分批导出')
+        return archive_path
+    except BaseException:
+        archive_path.unlink(missing_ok=True)
+        raise
 
 
 def _batch_delete_sync(items: list[tuple[str, str]], delete_cloud: bool) -> dict:
@@ -3260,6 +3597,9 @@ def _batch_cloud_push_sync(items: list[tuple[str, str]]) -> dict:
     for provider, name in items:
         if provider != current_provider:
             errors.append({'provider': provider, 'name': name, 'error': '仅支持推送当前面板来源的图片'})
+            continue
+        if VIDEO_NAME.fullmatch(name):
+            errors.append({'provider': provider, 'name': name, 'error': '当前云图床仅支持 PNG，视频保存在工作台图库'})
             continue
         try:
             path = _fetch_gallery_image(name)
@@ -3351,15 +3691,16 @@ async def gallery_batch(req: Request):
                 return JSONResponse({'error': 'delete_cloud 应为布尔值'}, status_code=400)
             return await asyncio.to_thread(_batch_delete_sync, items, delete_cloud)
         if action == 'zip':
-            zip_bytes = await asyncio.to_thread(_batch_zip_sync, items)
+            zip_path = await asyncio.to_thread(_batch_zip_sync, items)
             filename = f'koma-gallery-{int(time.time())}.zip'
-            return Response(
-                zip_bytes,
+            return StreamingResponse(
+                _iter_file_chunks(zip_path, 0, zip_path.stat().st_size, remove=True),
                 media_type='application/zip',
                 headers={
                     'Content-Disposition': f'attachment; filename="{filename}"',
                     'Cache-Control': 'no-store',
                     'X-Content-Type-Options': 'nosniff',
+                    'Content-Length': str(zip_path.stat().st_size),
                 },
             )
         if action == 'cloud_push':
@@ -3375,6 +3716,66 @@ async def gallery_batch(req: Request):
         return JSONResponse({'error': str(exc)}, status_code=400)
     except (OSError, sqlite3.Error):
         return JSONResponse({'error': '批量操作暂未完成，请重试'}, status_code=503)
+
+
+@app.post('/api/gallery/media')
+async def gallery_media_import(req: Request):
+    temporary = None
+    name = None
+    try:
+        mime = req.headers.get('content-type', '').split(';')[0].strip().lower()
+        if mime not in ('video/mp4', 'video/webm'):
+            return JSONResponse({'error': '仅支持原始 MP4 / WebM 视频流'}, status_code=415)
+        encoded = req.headers.get('x-koma-metadata', '')
+        if len(encoded.encode('utf-8')) > 16 * 1024:
+            return JSONResponse({'error': '媒体元数据不能超过 16 KiB'}, status_code=413)
+        try:
+            raw = urllib.parse.unquote(encoded, encoding='utf-8', errors='strict') if encoded else '{}'
+            metadata = json.loads(raw)
+            if not isinstance(metadata, dict):
+                raise ValueError
+            metadata = _gallery_metadata(metadata)
+        except (ValueError, UnicodeError, RecursionError):
+            return JSONResponse({'error': '媒体元数据格式无效'}, status_code=400)
+        if metadata.get('media_type', 'video') != 'video' or metadata.get('mime_type', mime) != mime:
+            return JSONResponse({'error': '媒体类型与视频内容不匹配'}, status_code=400)
+        poster = metadata.get('poster_name')
+        if poster:
+            provider = CFG['runtime_provider']
+            if not GALLERY_LIBRARY.get_item(provider, poster) or GALLERY_LIBRARY.is_deleted(provider, poster):
+                return JSONResponse({'error': '请先将封面 PNG 导入当前图库'}, status_code=400)
+            await asyncio.to_thread(IMAGE_CACHE.fetch, None, poster, None)
+        declared = req.headers.get('content-length', '').lstrip('0')
+        if re.fullmatch(r'[0-9]+', declared) and (len(declared) > 9 or int(declared) > MAX_VIDEO_BYTES):
+            return JSONResponse({'error': '视频超过 100 MB 限制'}, status_code=413)
+        name = _allocate_import_name(CFG['runtime_provider'], 'mp4' if mime == 'video/mp4' else 'webm')
+        with tempfile.NamedTemporaryFile(dir=IMAGE_CACHE.path, prefix='.media-', delete=False) as output:
+            temporary = pathlib.Path(output.name)
+            temporary.chmod(0o600)
+            size = 0
+            async for chunk in req.stream():
+                size += len(chunk)
+                if size > MAX_VIDEO_BYTES:
+                    return JSONResponse({'error': '视频超过 100 MB 限制'}, status_code=413)
+                await asyncio.to_thread(output.write, chunk)
+            await asyncio.to_thread(output.flush)
+            await asyncio.to_thread(os.fsync, output.fileno())
+        path = await asyncio.to_thread(IMAGE_CACHE.commit_video, name, temporary)
+        try:
+            item = await asyncio.to_thread(_remember_image, path, {'operation': 'import', **metadata})
+        except Exception:
+            await asyncio.to_thread(IMAGE_CACHE.discard, name)
+            raise
+        return {'ok': True, 'items': [_gallery_item(item)]}
+    except ImageFetchError as exc:
+        return JSONResponse({'error': exc.message}, status_code=exc.status)
+    except (ValueError, UnicodeError):
+        return JSONResponse({'error': '媒体元数据无效'}, status_code=400)
+    except (OSError, sqlite3.Error):
+        return JSONResponse({'error': '视频导入暂未完成，请重试'}, status_code=503)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 @app.post('/api/gallery/import')
@@ -3523,6 +3924,8 @@ async def cloud_gallery_push(req: Request):
     name = body.get('name')
     if provider != CFG['runtime_provider'] or not isinstance(name, str) or not _IMAGE_NAME_RE.fullmatch(name):
         return JSONResponse({'error': '图片文件名或来源无效'}, status_code=400)
+    if VIDEO_NAME.fullmatch(name):
+        return JSONResponse({'error': '当前云图床仅支持 PNG，视频保存在工作台图库'}, status_code=400)
     try:
         path = await asyncio.to_thread(_fetch_gallery_image, name)
         png_bytes = await asyncio.to_thread(path.read_bytes)
@@ -3571,6 +3974,7 @@ async def cloud_gallery_delete_remote(req: Request):
 @app.get("/v1/models")
 @app.get("/models")
 @app.post("/v1/images/generations")
+@app.post("/v1/chat/completions")
 @app.post("/images/generations")
 @app.post("/v1/images/edits")
 @app.post("/images/edits")
@@ -3581,17 +3985,28 @@ async def standard_client(req: Request):
     path = req.url.path
     if path == "/models":
         path = "/v1/models"
+    if path == '/v1/chat/completions':
+        try:
+            if __package__:
+                from .studio import read_json as _read_studio_json
+            else:
+                from studio import read_json as _read_studio_json
+            return await STUDIO.chat(req, await _read_studio_json(req))
+        except StudioError as exc:
+            return client_error(req, exc.message, exc.status)
     return await proxy_client(req, path, await req.body())
 
 
 async def proxy_client(req: Request, path: str, body: bytes):
+    if req.method == 'POST' and STUDIO.budget_tripped:
+        return client_error(req, 'CU 预算已达到上限，请调整预算后再继续', 409)
     if req.method == 'POST' and (PUSH_CANCEL.is_set() or STATE.get('phase') == 'stopping'):
         provider = 'Colab' if CFG.get('runtime_provider') == 'colab' else 'Kaggle'
         return client_error(req, f'实例停止中，已拒绝新的生成请求；请等待 {provider} 确认停止', 503)
     url = STATE.get("url")
     if not url:
         return client_error(req, "机器还没启动", 503)
-    if req.method == "POST" and path != "/ai/upscale":
+    if req.method == "POST" and path not in ("/ai/upscale", "/v1/chat/completions"):
         try:
             synchronize = WORKFLOW_LIBRARY.observe if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL else WORKFLOW_LIBRARY.sync
             await asyncio.to_thread(synchronize, url)
@@ -3629,6 +4044,8 @@ async def proxy_client(req: Request, path: str, body: bytes):
         content = await response.aread()
         await response.aclose()
         await client.aclose()
+        if path == '/v1/chat/completions' and response.status_code >= 400:
+            return client_error(req, '大模型请求失败，请检查服务与模型配置', response.status_code)
         # Preserve protocol errors and success formats, including NAI 201 JSON/ZIP.
         if response.status_code >= 400 and "json" not in response.headers.get("content-type", ""):
             return client_error(req, f"上游返回 HTTP {response.status_code}：{content[:300].decode('utf-8', 'replace')}",

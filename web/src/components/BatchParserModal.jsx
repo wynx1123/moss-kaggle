@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FileText, ListPlus, Trash2, X, Wand2 } from 'lucide-react';
 import { parseBatchPrompts } from '../promptParser.js';
 
@@ -13,9 +13,10 @@ size: 896x1280, steps: 8, cfg: 1.0
 负向：bad hands, deformed
 size: 1024x1024, steps: 8`;
 
-export default function BatchParserModal({ open, defaults, onClose, onEnqueueBatch }) {
+export default function BatchParserModal({ open, defaults, initialText = '', onClose, onEnqueueBatch }) {
   const [rawText, setRawText] = useState('');
   const [items, setItems] = useState([]);
+  useEffect(() => { if (open && initialText) { setRawText(initialText); setItems(parseBatchPrompts(initialText, defaults)); } }, [open, initialText]);
 
   if (!open) return null;
 

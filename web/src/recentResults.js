@@ -8,7 +8,7 @@
  * resubmitting.
  */
 
-const KOMA_IMAGE_RE = /(koma_\d{1,13}_[0-9a-f]{8}\.png)$/;
+const KOMA_IMAGE_RE = /(koma_\d{1,13}_[0-9a-f]{8}\.(?:png|mp4|webm))$/i;
 
 export function extractRecentFilename(item) {
   if (!item || typeof item !== 'object') return '';

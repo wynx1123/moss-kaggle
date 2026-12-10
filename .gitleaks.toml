@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact inert test fixtures, never arbitrary credentials or whole test directories"
+regexTarget = "secret"
+regexes = [
+  '''^(cf-phase4-secret-0123456789abcdef|r-123456789012|phase4-mf-secret-0123456789|phase5-fixture-api-key|cf-test-secret-0123456789abcdef|phase3-fixture-secret|KGAT_0123456789abcdef0123456789abcdef)$'''
+]
