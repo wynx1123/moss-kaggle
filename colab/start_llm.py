@@ -41,7 +41,9 @@ def _copy_runtime(source, destination, *, require_manifest=True):
     source_manifest = _runtime_manifest(source)
     if require_manifest and not source_manifest:
         return False
-    names = source_manifest or [path.name for path in _runtime_files(source)]
+    # A fresh build must be scanned again.  The build directory can be reused
+    # after switching CPU/CUDA variants or after llama.cpp adds a shared lib.
+    names = source_manifest if require_manifest else [path.name for path in _runtime_files(source)]
     if 'llama-server' not in names or not all(
             (source / name).is_file() and (source / name).stat().st_size > 0 for name in names):
         return False

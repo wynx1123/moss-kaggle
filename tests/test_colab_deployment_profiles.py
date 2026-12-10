@@ -57,6 +57,25 @@ def test_drive_runtime_cache_rejects_executable_only_cache(tmp_path):
     assert not destination.exists()
 
 
+def test_rebuilt_runtime_refreshes_stale_shared_library_manifest(tmp_path):
+    source = tmp_path / 'build' / 'bin'
+    cache = tmp_path / 'drive' / 'bin' / 'revision-cuda'
+    source.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    (source / 'llama-server').write_bytes(b'executable')
+    (source / 'lib-old.so').write_bytes(b'old')
+    (source / '.runtime-files.json').write_text(json.dumps(['llama-server', 'lib-old.so']))
+    (cache / 'llama-server').write_bytes(b'old executable')
+    (cache / 'lib-old.so').write_bytes(b'old')
+    (cache / '.runtime-files.json').write_text(json.dumps(['llama-server', 'lib-old.so']))
+
+    (source / 'lib-cuda.so').write_bytes(b'cuda')
+    assert start_llm._copy_runtime(source, cache, require_manifest=False)
+    assert json.loads((cache / '.runtime-files.json').read_text()) == [
+        'lib-cuda.so', 'lib-old.so', 'llama-server']
+    assert (cache / 'lib-cuda.so').read_bytes() == b'cuda'
+
+
 def test_llm_only_service_path_starts_llm_without_comfy(tmp_path, monkeypatch):
     state = tmp_path / 'setup-state.json'
     state.write_text(json.dumps({'status': 'ready'}))

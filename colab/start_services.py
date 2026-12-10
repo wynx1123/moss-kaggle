@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 try:
     from .deployment_profile import deployment_profile, optional_service_assets
 except ImportError:
-    from deployment_profile import deployment_profile, optional_service_assets
+    from colab.deployment_profile import deployment_profile, optional_service_assets
 WORK = Path('/content/koma-runtime')
 COMFY = WORK / 'ComfyUI'
 KERNEL = 'colab:koma-colab'
@@ -78,7 +78,7 @@ def main():
         try:
             from .start_llm import main as start_llm
         except ImportError:
-            from start_llm import main as start_llm
+            from colab.start_llm import main as start_llm
         candidates = [Path(os.environ['KOMA_LLM_CONFIG'])] if os.environ.get('KOMA_LLM_CONFIG') else []
         candidates.extend([WORK / 'llm-config.json', Path('/content/koma-llm-config.json')])
         config = next((path for path in candidates if path.is_file()), None)
@@ -123,7 +123,7 @@ def main():
                KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
                KOMA_CLIP=os.environ.get('KOMA_COLAB_CLIP', 'qwen3.5_9b_int8_convrot.safetensors'),
                KOMA_VAE='flux2-vae_small.safetensors',
-               KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
+               KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors' if 'anime-lora' in assets else '',
                KOMA_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
                KOMA_UPSCALE_MODEL='RealESRGAN_x2plus.pth', KOMA_UPSCALE='1' if 'upscale' in assets else '0',
                KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1.0', KOMA_SAMPLER='euler',

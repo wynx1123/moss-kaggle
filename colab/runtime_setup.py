@@ -14,12 +14,14 @@ import threading
 import time
 import zipfile
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 try:
     from .deployment_profile import deployment_profile, selected_manifest_entries
 except ImportError:
-    from deployment_profile import deployment_profile, selected_manifest_entries
+    from colab.deployment_profile import deployment_profile, selected_manifest_entries
 
-ROOT = Path(__file__).resolve().parents[1]
 WORK = Path('/content/koma-runtime')
 WORK.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
@@ -72,7 +74,13 @@ def weights():
         except (OSError, ValueError, TypeError):
             verified = set()
     selected_paths = {str(model['path']) for model in selected}
-    if selected_paths.issubset(verified):
+    cached_models = WORK / 'ComfyUI' / 'models'
+    cached_files_valid = all(
+        (cached_models / str(model['path'])).is_file()
+        and (cached_models / str(model['path'])).stat().st_size == int(model['bytes'])
+        for model in selected
+    )
+    if selected_paths.issubset(verified) and cached_files_valid:
         report(models='ready', cached=True, deploy_profile=PROFILE, model_count=len(selected_paths))
         return
     dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
