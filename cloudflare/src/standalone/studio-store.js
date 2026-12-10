@@ -50,7 +50,7 @@ export async function saveSecrets(env, kind, id, values) {
   await env.KOMA_CONFIG.put('studio-secret:v1:' + kind + ':' + id, JSON.stringify({ iv: encode(iv), data: encode(new Uint8Array(data)) }));
   return Object.fromEntries(Object.keys(next).map(key => [key, true]));
 }
-export const DEFAULT_SETTINGS = { llm: { repo: '', filename: '', sha256: '', context_length: 4096, gpu_layers: 99, mode: 'exclusive' }, cache: { max_gb: 30, low_watermark_gb: 5, drive_root: '', prefetch: true, sources: [] }, budgets: { enabled: false, daily_cu: 0, session_cu: 0, low_remaining_cu: 0, low_remaining_kaggle_hours: 0 } };
+export const DEFAULT_SETTINGS = { llm: { repo: '', filename: '', sha256: '', trust_on_first_use: false, context_length: 4096, gpu_layers: 99, mode: 'exclusive' }, cache: { max_gb: 30, low_watermark_gb: 5, drive_root: '', prefetch: true, sources: [] }, budgets: { enabled: false, daily_cu: 0, session_cu: 0, low_remaining_cu: 0, low_remaining_kaggle_hours: 0 } };
 export async function settingsFor(env) {
   const stored = await getRecord(env, 'settings', 'main');
   return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(([key, value]) => [key, { ...value, ...(object(stored?.[key]) ? stored[key] : {}) }]));

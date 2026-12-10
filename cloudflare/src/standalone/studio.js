@@ -1,6 +1,6 @@
 import { authenticate, json, sameOrigin } from './auth.js';
 import { StudioError, object, parse, newId, validId, publicValue, listRecords, getRecord, saveRecord, deleteRecord, loadSecrets, saveSecrets, DEFAULT_SETTINGS, settingsFor, safeEndpoint, boundedJson, budgetBlocked } from './studio-store.js';
-import { healthNode, selectNode, nodeFetch, emitStudioEvent, usageSummary, recordUsage, runtimeForNode, reconcileBudgetGuard } from './studio-pool.js';
+import { healthNode, selectNode, nodeFetch, emitStudioEvent, usageSummary, recordUsage, runtimeForNode, reconcileBudgetGuard, persistModelToR2, restoreModelFromR2, listR2Models } from './studio-pool.js';
 import { gatewayFetch, normalizeWorkflow, workflowHash } from './workflows.js';
 import { validateAsset } from './media-jobs.js';
 import { metadata, galleryItem, readBytes, imageKey, artistEntries, validateProjectName } from './storage.js';
@@ -18,7 +18,7 @@ function messages(value) {
 function cleanSettings(value, previous) {
   if (!object(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) throw new StudioError('设置分组无效');
   const next = structuredClone(previous);
-  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','size','model'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
+  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','trust_on_first_use','size','model'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
   for (const [section, update] of Object.entries(value)) {
     if (!object(update) || Object.keys(update).some(key => !allowed[section].includes(key))) throw new StudioError('设置字段无效');
     next[section] = { ...next[section], ...update };
@@ -26,9 +26,10 @@ function cleanSettings(value, previous) {
   for (const [key, min, max] of [['context_length',512,262144],['gpu_layers',0,999]]) if (!Number.isInteger(next.llm[key]) || next.llm[key] < min || next.llm[key] > max) throw new StudioError('LLM 上下文或 GPU 层数无效');
   if (!['exclusive','coexist'].includes(next.llm.mode)) throw new StudioError('LLM 运行模式无效');
   for (const key of ['source','repo','filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
-  if (next.llm.source !== undefined && !['hf','r2','drive'].includes(next.llm.source)) throw new StudioError('LLM source 应为 hf、r2 或 drive');
+  if (next.llm.source !== undefined && !['hf','r2','drive','local'].includes(next.llm.source)) throw new StudioError('LLM source 应为 hf、r2、drive 或 local');
   if (next.llm.url) safeEndpoint(next.llm.url);
   if (next.llm.sha256 && !/^[a-fA-F0-9]{64}$/.test(next.llm.sha256)) throw new StudioError('模型 SHA256 应为 64 位十六进制摘要');
+  if (typeof next.llm.trust_on_first_use !== 'boolean') throw new StudioError('首次下载指纹选项必须为布尔值');
   if (next.llm.size !== undefined && (!Number.isSafeInteger(next.llm.size) || next.llm.size < 1 || next.llm.size > 500 * 1024 ** 3)) throw new StudioError('模型文件大小无效');
   if (next.llm.model !== undefined && !/^[A-Za-z0-9_.:/-]{1,120}$/.test(next.llm.model)) throw new StudioError('模型别名无效');
   if (next.llm.filename && (!/\.gguf$/i.test(next.llm.filename) || !modelRelative(next.llm.filename) || next.llm.filename.startsWith('/'))) throw new StudioError('请选择安全的 GGUF 文件路径');
@@ -37,10 +38,12 @@ function cleanSettings(value, previous) {
   text(next.cache.drive_root || '', 4096);
   if (typeof next.cache.prefetch !== 'boolean') throw new StudioError('缓存预取开关无效');
   next.cache.sources = next.cache.sources.map(source => {
-    if (!object(source) || Object.keys(source).some(key => !['name','source','repo','filename','url','sha256','size','target'].includes(key)) || !['hf','drive','r2'].includes(source.source)) throw new StudioError('缓存来源格式无效');
+    if (!object(source) || Object.keys(source).some(key => !['name','source','repo','filename','url','sha256','size','target','trust_on_first_use'].includes(key)) || !['hf','drive','r2','local'].includes(source.source)) throw new StudioError('缓存来源格式无效');
     for (const key of ['name','repo','filename','sha256']) if (source[key] !== undefined) text(source[key], 300);
     if(!modelRelative(source.name??source.filename)||source.filename!==undefined&&!modelRelative(source.filename))throw new StudioError('缓存名称和文件名必须是安全模型相对路径');
-    if(typeof source.sha256!=='string'||!/^[a-fA-F0-9]{64}$/.test(source.sha256))throw new StudioError('缓存模型必须提供 SHA256');
+    if (source.trust_on_first_use !== undefined && typeof source.trust_on_first_use !== 'boolean') throw new StudioError('首次下载指纹选项必须为布尔值');
+    if (source.sha256 !== undefined && source.sha256 !== '' && (typeof source.sha256 !== 'string' || !/^[a-fA-F0-9]{64}$/.test(source.sha256))) throw new StudioError('缓存模型 SHA256 无效');
+    if (!source.sha256 && source.trust_on_first_use !== true) throw new StudioError('缓存模型需提供 SHA256，或明确启用首次下载指纹锁定');
     if(source.source==='hf'&&(typeof source.repo!=='string'||!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repo)))throw new StudioError('HF repo 必须为 owner/repository');
     if(source.source==='r2'&&typeof source.url!=='string')throw new StudioError('R2 来源需要下载地址');
     if (source.target !== undefined) {
@@ -181,7 +184,7 @@ async function chat(context, body, management) {
     else conversation = { id: newId('chat'), title: input.find(item => item.role === 'user')?.content.slice(0, 60) || '新对话' };
     conversation = await saveRecord(context.env, 'conversations', conversation.id, { ...conversation, messages: input, model: body.model || conversation.model || '' });
   }
-  let nodeId = body.node_id || ''; if (!nodeId && (await listRecords(context.env, 'nodes')).some(node => node.enabled !== false && node.capabilities?.includes('llm'))) nodeId = (await selectNode(context, { needs_llm: true, mode: 'llm' })).id;
+  let nodeId = body.node_id || ''; if (!nodeId && (await listRecords(context.env, 'nodes')).some(node => node.enabled !== false && node.capabilities?.includes('llm'))) nodeId = (await selectNode(context, { ...(body.route_requirements || {}), needs_llm: true, mode: 'llm' })).id;
   const upstreamBody = { messages: input, model: body.model || 'local-llm', stream };
   for (const key of ['temperature','top_p','max_tokens','stop','seed','frequency_penalty','presence_penalty','stream_options']) if (body[key] !== undefined) upstreamBody[key] = body[key];
   const response = await gpu(context, '/v1/chat/completions', 'POST', upstreamBody, nodeId);
@@ -230,8 +233,9 @@ export async function handleStudioApi(context, path) {
       if (method === 'PUT') { const previous=await settingsFor(env);const settings = cleanSettings(body.settings || body, previous); await saveRecord(env, 'settings', 'main', settings); if(JSON.stringify(settings.budgets)!==JSON.stringify(previous.budgets))await reconcileBudgetGuard(env,settings.budgets); return json({ ok: true, settings }); }
     }
     if (subpath === '/chat' && method === 'POST') return await chat(context, body, true);
-    if (/^\/(llm|cache)\/(status|config|start|stop|switch|fetch|cleanup|persist|resolve-hf)$/.test(subpath)) {
+    if (/^\/(llm|cache)\/(status|config|start|stop|switch|fetch|cleanup|persist|persist-r2|restore-r2|r2|resolve-hf)$/.test(subpath)) {
       const [, section, action] = subpath.split('/'); const settings = await settingsFor(env); const nodeId = body.node_id || url.searchParams.get('node_id') || '';
+      if (section === 'cache' && action === 'r2' && method === 'GET') return json({ ok: true, items: await listR2Models(context) });
       if (action === 'status' && method === 'GET') return json(await gpuJson(context, subpath, 'GET', undefined, nodeId));
       if (section === 'cache' && action === 'resolve-hf' && method === 'POST') {
         const repo = String(body.repo || '').trim();
@@ -248,7 +252,23 @@ export async function handleStudioApi(context, path) {
         if (await budgetBlocked(env)) throw new StudioError('CU 预算保护已暂停操作，请调整预算后重试', 409);
         const payload = body.llm || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id'));
         const next = cleanSettings({ llm: payload }, settings); await saveRecord(env, 'settings', 'main', next);
-        return json(await gpuJson(context, '/llm/switch', 'POST', next.llm, nodeId));
+        const result = await gpuJson(context, '/llm/switch', 'POST', next.llm, nodeId);
+        const resolvedSha = result?.config?.sha256 || result?.sha256;
+        if (!next.llm.sha256 && typeof resolvedSha === 'string' && /^[a-fA-F0-9]{64}$/.test(resolvedSha)) {
+          await env.KOMA_DB.prepare("UPDATE studio_records SET value=json_patch(value,?),updated_at=? WHERE kind='settings' AND id='main' AND (json_extract(value,'$.llm.sha256') IS NULL OR json_extract(value,'$.llm.sha256')='') AND COALESCE(json_extract(value,'$.llm.source'),'hf')=? AND COALESCE(json_extract(value,'$.llm.repo'),'')=? AND COALESCE(json_extract(value,'$.llm.filename'),'')=? AND COALESCE(json_extract(value,'$.llm.url'),'')=?")
+            .bind(JSON.stringify({ llm: { sha256: resolvedSha.toLowerCase(), trust_on_first_use: false } }), Date.now(), next.llm.source || 'hf', next.llm.repo || '', next.llm.filename || '', next.llm.url || '').run();
+        }
+        return json(result);
+      }
+      if (section === 'cache' && action === 'persist-r2' && method === 'POST') {
+        const node = nodeId ? await getRecord(env, 'nodes', nodeId) : { provider: context.provider, id: '' };
+        if (nodeId && !node) throw new StudioError('节点不存在', 404);
+        return json(await persistModelToR2(context, node, body.name));
+      }
+      if (section === 'cache' && action === 'restore-r2' && method === 'POST') {
+        const node = nodeId ? await getRecord(env, 'nodes', nodeId) : { provider: context.provider, id: '' };
+        if (nodeId && !node) throw new StudioError('节点不存在', 404);
+        return json(await restoreModelFromR2(context, node, { name: body.name, sha256: body.sha256, bytes: body.bytes, target: body.target }));
       }
       if (method === 'POST' && ['start','stop','fetch','cleanup','persist'].includes(action)) { if (action === 'start' || action === 'fetch') await gpuJson(context, '/' + section + '/config', 'POST', settings[section], nodeId); return json(await gpuJson(context, subpath, 'POST', Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')), nodeId)); }
     }

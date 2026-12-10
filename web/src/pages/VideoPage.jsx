@@ -12,7 +12,7 @@ const COLOR_LABELS = {lab:'Lab',wavelet:'Wavelet',wavelet_adaptive:'Wavelet Adap
 function loadDraft() { try { return { ...DEFAULT, ...JSON.parse(localStorage.getItem('koma.media.draft.v1') || '{}') }; } catch { return { ...DEFAULT }; } }
 const assetKey = item => item ? item.provider + ':' + item.name : '';
 
-export default function VideoPage({ intent, characterCard, initialKind='video', galleryItems=[], workflowState, status, durable, onSubmit, onImportFiles, onOpenLightbox, onGoTab }) {
+export default function VideoPage({ intent, characterCard, initialKind='video', galleryItems=[], workflowState, status, durable, onSubmit, onImportFiles, onOpenLightbox, onGoTab, onToast }) {
   const [form, setForm] = useState(loadDraft);
   const [references, setReferences] = useState([]);
   const [source, setSource] = useState(null);
@@ -20,6 +20,7 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
   const [capabilities, setCapabilities] = useState(null);
   const [capError, setCapError] = useState('');
   const [busy, setBusy] = useState('');
+  const [modelSwitcherBusy, setModelSwitcherBusy] = useState(false);
   const [error, setError] = useState('');
   const [advanced, setAdvanced] = useState(false);
   const [seconds, setSeconds] = useState('');
@@ -85,6 +86,7 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
   const submit = async event => {
     event.preventDefault(); setError('');
     try {
+      if(modelSwitcherBusy)throw new Error('模型选项仍在保存，请稍候再提交');
       if(!durable)throw new Error('视频与精修需要服务端持久队列，请等待连接恢复');
       if(!form.bindings.trim() && !selectedWorkflow?.ready)throw new Error(selectedWorkflow?.error || '尚未确认工作流可用。请开机后检查能力，或在高级参数中配置节点绑定');
       if(selectedWorkflow?.job_types?.length && !selectedWorkflow.job_types.includes(form.job_type))throw new Error('所选工作流不支持当前任务类型');
@@ -143,17 +145,18 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
           {warnings.map(warning=><div className="ms-alert warn" key={warning.code}>{warning.message}</div>)}
         </section>
         <section className="ms-card ms-stack"><div className="ms-card-head"><h3><Layers size={16}/> 执行工作流</h3><button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={refreshCapabilities} disabled={Boolean(busy)}><RefreshCw size={13} className={busy==='capabilities'?'ms-spin':''}/> 检查</button></div>
-          <select className="ms-select" aria-label="视频或精修工作流" value={form.wf} onChange={event=>patch('wf',event.target.value)}><option value="">选择已导入工作流…</option>{workflows.map(name=><option key={name} value={name}>{name}</option>)}</select>
+          <select className="ms-select" aria-label="视频或精修工作流" value={form.wf} disabled={modelSwitcherBusy} onChange={event=>patch('wf',event.target.value)}><option value="">选择已导入工作流…</option>{workflows.map(name=><option key={name} value={name}>{name}</option>)}</select>
           {!workflows.length && <p className="ms-hint">请先在工作流页面导入模型对应的 ComfyUI 工作流。</p>}
           {capError && <div className="ms-alert warn">{capError}</div>}
           {selectedWorkflow && <div className={'ms-alert '+(selectedWorkflow.ready?'good':'warn')}>{selectedWorkflow.ready?'工作流已通过能力检查':selectedWorkflow.error || '工作流未就绪，请核验模型与节点依赖'}</div>}
           {capabilities && <div className="ms-row"><span className={'ms-tag '+(capabilities.ffmpeg?'good':'')}>ffmpeg {capabilities.ffmpeg?'✓':'缺失'}</span><span className={'ms-tag '+(capabilities.ffprobe?'good':'')}>ffprobe {capabilities.ffprobe?'✓':'缺失'}</span></div>}
           {capabilities?.install_hint && <p className="ms-hint">{capabilities.install_hint}</p>}
+          <ModelSwitcherBar kind="media" workflowName={form.wf} onBusyChange={setModelSwitcherBusy} onToast={onToast}/>
           <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={()=>setAdvanced(value=>!value)}><SlidersHorizontal size={13}/> {advanced?'收起':'展开'}高级参数 / 节点绑定</button>
           {advanced && <div className="ms-stack"><label>负向提示词<textarea className="ms-textarea" rows={2} value={form.negative_prompt} onChange={event=>patch('negative_prompt',event.target.value)}/></label><div className="ms-media-fields">{field('steps','步数',{min:1,max:150})}{field('cfg_scale','CFG',{min:0,max:30,step:0.1})}</div><label>Seed<input className="ms-input ms-mono" value={form.seed} placeholder="留空随机" onChange={event=>patch('seed',event.target.value)}/></label><label>手动节点绑定 JSON<textarea className="ms-textarea ms-mono" rows={5} value={form.bindings} placeholder="留空使用自动识别；绑定 semantic 到 node_id / input" onChange={event=>patch('bindings',event.target.value)}/></label><p className="ms-hint">绑定具体工作流的节点与输入；服务端会验证节点和输入是否存在。无法识别时请先在工作流页检查依赖。</p></div>}
           {form.loras?.length>0 && <div className="ms-stack"><strong>角色 LoRA</strong>{form.loras.map((lora,index)=><div className="ms-row" key={index}><span className="ms-hint">{lora.lora_name} · {lora.strength_model}</span><button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" aria-label={'移除 LoRA '+lora.lora_name} onClick={()=>patch('loras',form.loras.filter((_,i)=>i!==index))}><X size={13}/></button></div>)}<button type="button" className="ms-btn ms-btn-sm" onClick={()=>patch('loras',[])}>清空 LoRA</button></div>}
           {error && <div className="ms-alert error" role="alert">{error}</div>}
-          <button className="ms-btn ms-btn-primary ms-media-submit" type="submit" disabled={Boolean(busy)}>{form.job_type==='video'?<Play size={16}/>:<Sparkles size={16}/>} {busy==='submit'?'提交中…':busy==='import'?'素材导入中…':form.job_type==='video'?'冻结镜头 · 加入队列':'冻结参数 · 加入精修队列'}</button><p className="ms-hint">参数、素材与工作流随任务冻结。任务保存到服务器，页面关闭后继续执行。</p>
+          <button className="ms-btn ms-btn-primary ms-media-submit" type="submit" disabled={Boolean(busy)||modelSwitcherBusy}>{form.job_type==='video'?<Play size={16}/>:<Sparkles size={16}/>} {busy==='submit'?'提交中…':busy==='import'?'素材导入中…':form.job_type==='video'?'冻结镜头 · 加入队列':'冻结参数 · 加入精修队列'}</button><p className="ms-hint">参数、素材与工作流随任务冻结。任务保存到服务器，页面关闭后继续执行。</p>
         </section>
       </aside>
     </div>

@@ -29,9 +29,37 @@ class ModelSwitchingAndPersistenceTests(unittest.TestCase):
             self.assertFalse(res['cached'])
             self.assertEqual((drive / 'qwen3-8b.gguf').read_bytes(), payload)
 
-            # Second call detects existing size match
+            # Second call verifies the content digest before declaring a hit.
             res2 = cache.persist_to_drive('qwen3-8b.gguf')
             self.assertTrue(res2['cached'])
+
+            model_file.write_bytes(b'other-weights-data')
+            res3 = cache.persist_to_drive('qwen3-8b.gguf')
+            self.assertFalse(res3['cached'])
+            self.assertEqual((drive / 'qwen3-8b.gguf').read_bytes(), b'other-weights-data')
+
+    def test_r2_import_stream_verifies_digest_and_size(self):
+        async def stream(payload):
+            yield payload[:4]
+            yield payload[4:]
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cache = ModelCache(root / 'cache')
+                cache.configure({'max_bytes': 1024, 'min_free_bytes': 0})
+                payload = b'verified GGUF weights'
+                sha256 = hashlib.sha256(payload).hexdigest()
+                imported = await cache.import_stream('Q4/model.gguf', sha256, len(payload), stream(payload))
+                self.assertEqual((cache.root / 'Q4/model.gguf').read_bytes(), payload)
+                self.assertEqual(imported['sha256'], sha256)
+
+                with self.assertRaises(CacheError):
+                    await cache.import_stream('wrong.gguf', '0' * 64, len(payload), stream(payload))
+                self.assertFalse((cache.root / 'wrong.gguf').exists())
+                self.assertFalse(list(cache.root.rglob('*.part')))
+
+        asyncio.run(run())
 
     def test_resolve_hf_repo_extracts_lfs_sha256(self):
         orig_https = model_cache.public_https
@@ -68,8 +96,12 @@ class ModelSwitchingAndPersistenceTests(unittest.TestCase):
         })
         self.assertEqual(ok['llm']['filename'], 'Q4_K_M/qwen3-8b-q4_k_m.gguf')
         self.assertEqual(ok['llm']['source'], 'drive')
+        trusted = validate_settings({'llm': {'filename': 'tiny.gguf', 'trust_on_first_use': True}})
+        self.assertTrue(trusted['llm']['trust_on_first_use'])
         with self.assertRaises(StudioError):
             validate_settings({'llm': {'filename': '../escape.gguf'}})
+        with self.assertRaises(StudioError):
+            validate_settings({'llm': {'trust_on_first_use': 'yes'}})
 
     def test_route_requirements_accepts_preferred_models(self):
         req = validate_requirements({'mode': 'llm', 'needs_llm': True, 'preferred_models': ['qwen3-8b.gguf']})

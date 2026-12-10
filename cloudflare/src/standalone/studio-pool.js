@@ -49,6 +49,87 @@ export async function nodeFetch(context, node, path, { method = 'GET', body } = 
   if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw new StudioError('节点返回非预期跳转', 502); }
   return response;
 }
+
+function modelName(value) {
+  if (typeof value !== 'string' || value.length > 240 || /[\\\u0000-\u001f:]/.test(value)
+      || value.split('/').some(part => !part || part.startsWith('.'))
+      || !/\.(gguf|safetensors|pt|pth|bin|onnx)$/i.test(value)) {
+    throw new StudioError('模型文件名无效', 400);
+  }
+  return value;
+}
+
+function modelDigest(value) {
+  if (typeof value !== 'string' || !/^[a-fA-F0-9]{64}$/.test(value)) throw new StudioError('模型 SHA256 无效', 400);
+  return value.toLowerCase();
+}
+
+function encodeHeaderText(value) {
+  const bytes = new TextEncoder().encode(value);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+async function modelFetch(context, node, path, { method = 'GET', headers = {}, body } = {}) {
+  const runtime = await nodeTarget(context, node);
+  const url = new URL(runtime.url.replace(/\/$/, '') + path);
+  return (context.fetcher || fetch)(url, {
+    method,
+    headers: { authorization: 'Bearer ' + runtime.gateway_key, accept: 'application/octet-stream', ...headers },
+    ...(body === undefined ? {} : { body }),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(60 * 60 * 1000),
+  });
+}
+
+function r2ModelKey(name, sha256) {
+  return 'models/' + sha256 + '/' + name;
+}
+
+export async function persistModelToR2(context, node, name) {
+  if (!context.env.KOMA_IMAGES) throw new StudioError('R2 存储未配置', 503);
+  name = modelName(name);
+  const response = await modelFetch(context, node, '/cache/export?name=' + encodeURIComponent(name));
+  if (!response.ok) { await response.body?.cancel(); throw new StudioError('GPU 缓存模型不可导出', response.status >= 500 ? 502 : response.status); }
+  const sha256 = modelDigest(response.headers.get('x-koma-sha256'));
+  const size = Number(response.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size < 1 || size > 500 * 1024 ** 3) { await response.body?.cancel(); throw new StudioError('模型大小无效', 502); }
+  const encodedName = response.headers.get('x-koma-model-name-b64');
+  if (encodedName !== encodeHeaderText(name)) { await response.body?.cancel(); throw new StudioError('GPU 返回的模型名称无效', 502); }
+  const key = r2ModelKey(name, sha256);
+  const previous = await context.env.KOMA_IMAGES.head(key);
+  if (!previous) {
+    await context.env.KOMA_IMAGES.put(key, response.body, {
+      httpMetadata: { contentType: 'application/octet-stream' },
+      customMetadata: { name, sha256, bytes: String(size) },
+    });
+  } else await response.body?.cancel();
+  return { ok: true, persisted: true, cached: Boolean(previous), name, sha256, bytes: size, key };
+}
+
+export async function restoreModelFromR2(context, node, { name, sha256, bytes, target = '' }) {
+  if (!context.env.KOMA_IMAGES) throw new StudioError('R2 存储未配置', 503);
+  name = modelName(name); sha256 = modelDigest(sha256);
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > 500 * 1024 ** 3) throw new StudioError('模型大小无效', 400);
+  const key = r2ModelKey(name, sha256);
+  const object = await context.env.KOMA_IMAGES.get(key);
+  if (!object?.body || object.size !== bytes || object.customMetadata?.sha256 !== sha256) throw new StudioError('R2 模型不存在或元数据不匹配', 404);
+  const headers = { 'content-type': 'application/octet-stream', 'content-length': String(object.size),
+    'x-koma-model-name-b64': encodeHeaderText(name), 'x-koma-sha256': sha256,
+    ...(target ? { 'x-koma-model-target-b64': encodeHeaderText(target) } : {}) };
+  const response = await modelFetch(context, node, '/cache/import', { method: 'POST', headers, body: object.body });
+  if (!response.ok) { await response.body?.cancel(); throw new StudioError('GPU 缓存模型恢复失败', response.status >= 500 ? 502 : response.status); }
+  return JSON.parse(await response.text());
+}
+
+export async function listR2Models(context) {
+  if (!context.env.KOMA_IMAGES) throw new StudioError('R2 存储未配置', 503);
+  const result = await context.env.KOMA_IMAGES.list({ prefix: 'models/', limit: 500, include: ['customMetadata'] });
+  return (result.objects || []).map(item => ({ key: item.key, bytes: item.size, uploaded: item.uploaded,
+    name: item.customMetadata?.name || item.key.split('/').slice(2).join('/'),
+    sha256: item.customMetadata?.sha256 || item.key.split('/')[1] || '' }));
+}
 export async function healthNode(context, node) {
   let health;
   try {

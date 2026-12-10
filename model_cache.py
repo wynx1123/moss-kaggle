@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -15,7 +16,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 
 class CacheError(ValueError):
@@ -36,6 +37,19 @@ def relative_model(value):
 def digest(path):
     with Path(path).open('rb') as source:
         return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def decode_header_text(value, field):
+    if not isinstance(value, str) or not re.fullmatch('[A-Za-z0-9_-]{1,1024}', value):
+        raise CacheError(f'{field} 编码无效')
+    try:
+        padding = '=' * (-len(value) % 4)
+        decoded = base64.urlsafe_b64decode(value + padding).decode('utf-8')
+    except (ValueError, UnicodeDecodeError):
+        raise CacheError(f'{field} 编码无效') from None
+    if '\x00' in decoded:
+        raise CacheError(f'{field} 无效')
+    return decoded
 
 
 def public_https(url):
@@ -60,6 +74,18 @@ class ModelCache:
         self.active_jobs = 0
         self.comfy_root = Path(os.environ.get('KOMA_COMFY_ROOT', '/content/koma-runtime/ComfyUI'))
         self.prefetch_state = {'phase': 'idle', 'completed': 0}
+        self.fingerprints = {}
+        fingerprints_path = self.root / '_fingerprints.json'
+        if fingerprints_path.is_file():
+            try:
+                fingerprints = json.loads(fingerprints_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as error:
+                raise CacheError('已锁定模型指纹文件损坏') from error
+            if not isinstance(fingerprints, dict) or any(
+                    not isinstance(value, str) or not re.fullmatch('[a-f0-9]{64}', value)
+                    for value in fingerprints.values()):
+                raise CacheError('已锁定模型指纹文件损坏')
+            self.fingerprints = fingerprints
         self.config = {'max_bytes': 100 * 1024**3, 'min_free_bytes': 5 * 1024**3,
                        'drive_root': os.environ.get('KOMA_DRIVE_ROOT', ''), 'entries': [], 'prefetch': True}
         config = self.root / '_config.json'
@@ -104,17 +130,22 @@ class ModelCache:
         return self.status()
 
     def validate(self, entry):
-        if not isinstance(entry, dict) or set(entry)-{'name', 'source', 'repo', 'filename', 'url', 'sha256', 'size', 'target'}:
+        if not isinstance(entry, dict) or set(entry)-{'name', 'source', 'repo', 'filename', 'url', 'sha256', 'size', 'target', 'trust_on_first_use'}:
             raise CacheError('模型来源配置无效')
         name = relative_model(entry.get('name', entry.get('filename')))
-        if entry.get('source', 'hf') not in ('hf', 'r2', 'drive'):
-            raise CacheError('来源仅支持 hf / r2 / drive')
+        if entry.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
+            raise CacheError('来源仅支持 hf / r2 / drive / local')
         if entry.get('target'):
             target = relative_model(entry['target'])
             if target.split('/')[0] not in {'loras','checkpoints','diffusion_models','unet','clip','text_encoders','vae','controlnet','upscale_models','embeddings'} or '/' not in target:
                 raise CacheError('目标必须位于受控 ComfyUI 模型分类目录')
-        if not isinstance(entry.get('sha256'), str) or not re.fullmatch('[a-fA-F0-9]{64}', entry['sha256']):
-            raise CacheError('必须提供模型 SHA256')
+        if type(entry.get('trust_on_first_use', False)) is not bool:
+            raise CacheError('首次下载指纹选项无效')
+        if entry.get('sha256'):
+            if not isinstance(entry['sha256'], str) or not re.fullmatch('[a-fA-F0-9]{64}', entry['sha256']):
+                raise CacheError('模型 SHA256 格式无效')
+        elif not entry.get('trust_on_first_use'):
+            raise CacheError('必须提供模型 SHA256，或明确启用首次下载指纹锁定')
         size = entry.get('size', min(50 * 1024**3, self.config['max_bytes']))
         if type(size) is not int or not 1 <= size <= 500 * 1024**3:
             raise CacheError('模型大小无效')
@@ -204,12 +235,17 @@ class ModelCache:
             if isinstance(entry, dict) and set(entry) <= {'name'}:
                 entry = next((item for item in self.config['entries'] if item.get('name', item.get('filename')) == entry.get('name')), entry)
             destination, limit = self.validate(entry)
-            if destination.exists() and await asyncio.to_thread(digest, destination) == entry['sha256'].lower():
+            entry = dict(entry)
+            fingerprint_key = self._fingerprint_key(entry)
+            expected_digest = entry.get('sha256', '').lower() or self.fingerprints.get(fingerprint_key, '')
+            if destination.exists() and expected_digest and await asyncio.to_thread(digest, destination) == expected_digest:
                 os.utime(destination, None)
                 self.link_model(entry, destination)
-                return {'ok': True, 'cached': True, 'path': str(destination), 'name': destination.relative_to(self.root).as_posix()}
+                return {'ok': True, 'cached': True, 'path': str(destination), 'name': destination.relative_to(self.root).as_posix(), 'sha256': expected_digest}
             if limit > self.config['max_bytes']:
                 raise CacheError('模型声明大小超过缓存容量上限')
+            if entry.get('source', 'hf') == 'local':
+                raise CacheError('本地缓存模型不存在或摘要不匹配')
             await asyncio.to_thread(self.cleanup, limit)
             if shutil.disk_usage(self.root).free-limit < self.config['min_free_bytes']:
                 raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
@@ -257,13 +293,33 @@ class ModelCache:
                                 break
                         else:
                             raise CacheError('模型下载重定向过多')
-                if await asyncio.to_thread(digest, partial) != entry['sha256'].lower():
+                actual_digest = await asyncio.to_thread(digest, partial)
+                if expected_digest and actual_digest != expected_digest:
                     raise CacheError('模型 SHA256 校验失败')
+                if not expected_digest:
+                    self._pin_digest(entry, actual_digest)
                 partial.replace(destination)
                 self.link_model(entry, destination)
-                return {'ok': True, 'cached': False, 'path': str(destination), 'name': destination.relative_to(self.root).as_posix()}
+                return {'ok': True, 'cached': False, 'path': str(destination), 'name': destination.relative_to(self.root).as_posix(), 'sha256': actual_digest}
             finally:
                 partial.unlink(missing_ok=True)
+
+    def _pin_digest(self, entry, value):
+        fingerprints = {**self.fingerprints, self._fingerprint_key(entry): value}
+        target = self.root / '_fingerprints.json'
+        temporary = target.with_suffix('.tmp')
+        temporary.write_text(json.dumps(fingerprints), encoding='utf-8')
+        temporary.chmod(0o600)
+        temporary.replace(target)
+        self.fingerprints = fingerprints
+
+    @staticmethod
+    def _fingerprint_key(entry):
+        identity = {key: entry.get(key, '') for key in ('source', 'repo', 'filename', 'url')}
+        identity['source'] = entry.get('source', 'hf')
+        identity['name'] = entry.get('name', entry.get('filename'))
+        identity['filename'] = entry.get('filename', identity['name'])
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
     def persist_to_drive(self, name):
         if not self.config['drive_root']:
@@ -278,15 +334,71 @@ class ModelCache:
         if not destination.is_relative_to(drive_root):
             raise CacheError('Drive 目标路径超出缓存目录')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        if destination.exists() and destination.stat().st_size == source.stat().st_size:
-            return {'ok': True, 'persisted': True, 'cached': True, 'name': rel, 'path': str(destination)}
+        source_digest = digest(source)
+        if destination.is_symlink():
+            raise CacheError('Drive 目标文件不能是符号链接')
+        if destination.exists() and destination.is_file() and digest(destination) == source_digest:
+            return {'ok': True, 'persisted': True, 'cached': True, 'name': rel, 'path': str(destination), 'sha256': source_digest}
         partial = destination.with_suffix(destination.suffix + '.part')
         try:
             shutil.copyfile(source, partial)
             partial.replace(destination)
         finally:
             partial.unlink(missing_ok=True)
-        return {'ok': True, 'persisted': True, 'cached': False, 'name': rel, 'path': str(destination)}
+        if digest(destination) != source_digest:
+            raise CacheError('Drive 持久化后的模型摘要不一致')
+        return {'ok': True, 'persisted': True, 'cached': False, 'name': rel, 'path': str(destination), 'sha256': source_digest}
+
+    async def import_stream(self, name, expected_sha256, expected_size, stream, target=''):
+        if not isinstance(expected_sha256, str) or not re.fullmatch('[a-fA-F0-9]{64}', expected_sha256):
+            raise CacheError('模型 SHA256 无效')
+        if type(expected_size) is not int or expected_size < 1 or expected_size > 500 * 1024**3:
+            raise CacheError('模型大小无效')
+        rel = relative_model(name)
+        configured = next((item for item in self.config['entries']
+                           if item.get('name', item.get('filename')) == rel), None)
+        entry = dict(configured or {'name': rel, 'source': 'local'})
+        configured_sha = str(entry.get('sha256') or '').lower()
+        if configured_sha and configured_sha != expected_sha256.lower():
+            raise CacheError('R2 模型摘要与节点配置不一致')
+        fingerprint_key = self._fingerprint_key(entry)
+        pinned_sha = self.fingerprints.get(fingerprint_key, '')
+        if pinned_sha and pinned_sha != expected_sha256.lower():
+            raise CacheError('R2 模型摘要与已锁定指纹不一致')
+        entry.update(name=rel, sha256=expected_sha256.lower(), size=expected_size)
+        if target:
+            entry['target'] = target
+        destination, limit = self.validate(entry)
+        if expected_size > limit or expected_size > self.config['max_bytes']:
+            raise CacheError('模型声明大小超过缓存容量上限')
+        async with self.lock:
+            await asyncio.to_thread(self.cleanup, expected_size)
+            if shutil.disk_usage(self.root).free - expected_size < self.config['min_free_bytes']:
+                raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            partial = destination.with_suffix(destination.suffix + '.part')
+            hasher = hashlib.sha256()
+            total = 0
+            try:
+                with partial.open('wb') as output:
+                    async for chunk in stream:
+                        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+                            raise CacheError('模型导入数据无效')
+                        total += len(chunk)
+                        if total > expected_size:
+                            raise CacheError('模型导入超过声明大小')
+                        hasher.update(chunk)
+                        output.write(chunk)
+                if total != expected_size or hasher.hexdigest() != expected_sha256.lower():
+                    raise CacheError('R2 模型摘要或大小校验失败')
+                if not configured_sha and not pinned_sha:
+                    self._pin_digest(entry, expected_sha256.lower())
+                partial.replace(destination)
+                self.link_model(entry, destination)
+                return {'ok': True, 'cached': False, 'name': rel, 'path': str(destination),
+                        'sha256': expected_sha256.lower(), 'bytes': total}
+            finally:
+                partial.unlink(missing_ok=True)
 
 
 async def resolve_hf_repo(repo):
@@ -367,6 +479,31 @@ def attach_cache(gateway):
         name = body.get('name', '')
         async with manager.lock:
             return await asyncio.to_thread(manager.persist_to_drive, name)
+
+    @gateway.app.get('/cache/export')
+    async def export_cache(request: Request):
+        gateway.check_auth(request)
+        name = relative_model(request.query_params.get('name', ''))
+        source = (manager.root / name).resolve()
+        if not source.is_relative_to(manager.root.resolve()) or not source.is_file():
+            raise CacheError('本地缓存中找不到该模型')
+        checksum = await asyncio.to_thread(digest, source)
+        encoded_name = base64.urlsafe_b64encode(name.encode('utf-8')).decode('ascii').rstrip('=')
+        return FileResponse(source, media_type='application/octet-stream',
+                            headers={'cache-control': 'no-store', 'x-koma-model-name-b64': encoded_name,
+                                     'x-koma-sha256': checksum})
+
+    @gateway.app.post('/cache/import')
+    async def import_cache(request: Request):
+        gateway.check_auth(request)
+        name = decode_header_text(request.headers.get('x-koma-model-name-b64', ''), '模型文件名')
+        expected_sha256 = request.headers.get('x-koma-sha256', '')
+        encoded_target = request.headers.get('x-koma-model-target-b64', '')
+        target = decode_header_text(encoded_target, '模型目标路径') if encoded_target else ''
+        raw_size = request.headers.get('content-length', '')
+        if not raw_size.isdigit():
+            raise CacheError('模型导入必须提供 Content-Length')
+        return await manager.import_stream(name, expected_sha256, int(raw_size), request.stream(), target)
 
     @gateway.app.post('/cache/resolve-hf')
     async def resolve_hf(request: Request):

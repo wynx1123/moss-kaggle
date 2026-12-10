@@ -49,6 +49,7 @@ export default function DrawPage({
   onToast,
 }) {
   const [mobileParamsOpen, setMobileParamsOpen] = useState(false);
+  const [modelSwitcherBusy, setModelSwitcherBusy] = useState(false);
   const selectedArtist = artistEntries.find((a) => a.id === selectedArtistId) || null;
   const effectivePrompt = useMemo(() => applyArtistPrompt(form.prompt, selectedArtist), [form.prompt, selectedArtist]);
   const warnings = useMemo(() => evaluateParamWarnings(form, profileId), [form, profileId]);
@@ -177,7 +178,12 @@ export default function DrawPage({
             </span>
           )}
         </button>
-        <ModelSwitcherBar kind="media" onToast={onToast} />
+        <ModelSwitcherBar
+          kind="media"
+          workflowName={workflowState?.active || ''}
+          onBusyChange={setModelSwitcherBusy}
+          onToast={onToast}
+        />
       </div>
 
       <div className="ms-draw-grid">
@@ -272,7 +278,7 @@ export default function DrawPage({
                 <button
                   type="button"
                   className="ms-btn ms-btn-primary ms-btn-lg"
-                  disabled={!form.prompt.trim() || hasBlockingError}
+                  disabled={!form.prompt.trim() || hasBlockingError || modelSwitcherBusy}
                   onClick={onSubmitGenerate}
                 >
                   <Play size={16} />

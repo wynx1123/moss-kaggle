@@ -91,7 +91,7 @@ def test_llm_manager_owns_real_child_and_rejects_an_occupied_port(services,monke
     from llm_runtime import LLMError
     gateway,_=services;manager=gateway.LLM_MANAGER
     monkeypatch.setattr(manager,'phase','stopped');monkeypatch.setattr(manager,'process',None)
-    monkeypatch.setattr(manager,'config',{**manager.config,'filename':'test.gguf','mode':'coexist'})
+    monkeypatch.setattr(manager,'config',{**manager.config,'filename':'test.gguf','mode':'coexist','trust_on_first_use':True})
     model=tmp_path/'test.gguf';model.write_bytes(b'GGUF lifecycle fixture')
     monkeypatch.setenv('KOMA_LLAMA_SERVER',__import__('sys').executable)
     async def fetched(entry):return {'path':str(model)}

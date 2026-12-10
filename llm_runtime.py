@@ -44,7 +44,7 @@ class LLMManager:
         self.active_chats = 0
         self.model_path = None
         self.phase = 'stopped'
-        self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'size': 8 * 1024**3,
+        self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'trust_on_first_use': False, 'size': 8 * 1024**3,
                        'context_length': 8192, 'gpu_layers': 99, 'mode': 'exclusive', 'model': 'koma-llm'}
         self.path = gateway.MODEL_CACHE.root / '_llm.json'
         if self.path.is_file():
@@ -59,8 +59,8 @@ class LLMManager:
         if not isinstance(value, dict) or set(value)-set(self.config):
             raise LLMError('大模型配置包含未知字段')
         result = {**self.config, **value}
-        if result.get('source', 'hf') not in ('hf', 'r2', 'drive'):
-            raise LLMError('大模型来源仅支持 hf / r2 / drive')
+        if result.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
+            raise LLMError('大模型来源仅支持 hf / r2 / drive / local')
         for key in ('context_length', 'gpu_layers', 'size'):
             if type(result[key]) is not int:
                 raise LLMError('大模型数值配置必须为整数')
@@ -71,7 +71,7 @@ class LLMManager:
         if not isinstance(result['model'], str) or not re.fullmatch('[A-Za-z0-9_.:/-]{1,120}', result['model']):
             raise LLMError('模型别名无效')
         if result['filename']:
-            entry = {key: result[key] for key in ('source', 'repo', 'filename', 'sha256', 'size') if result.get(key) not in ('', None)}
+            entry = {key: result[key] for key in ('source', 'repo', 'filename', 'sha256', 'trust_on_first_use', 'size') if result.get(key) not in ('', None)}
             if result.get('url'):
                 entry['url'] = result['url']
             self.gateway.MODEL_CACHE.validate(entry)
@@ -106,7 +106,9 @@ class LLMManager:
             if not executable or not Path(executable).is_file():
                 raise LLMError('尚未安装 llama-server，请按状态页提示配置')
             if not self.config['filename']:
-                raise LLMError('请配置 GGUF 来源与 SHA256')
+                raise LLMError('请配置 GGUF 模型来源')
+            if not self.config['sha256'] and not self.config.get('trust_on_first_use'):
+                raise LLMError('请填写 SHA256，或明确启用首次下载指纹锁定')
             permits = 0
             model = None
             self.phase = 'starting'
@@ -124,11 +126,17 @@ class LLMManager:
                                 raise LLMError('ComfyUI 仍有任务，请完成或取消后切换')
                             response = await client.post(comfy + '/free', json={'unload_models': True, 'free_memory': True})
                             response.raise_for_status()
-                entry = {key: self.config[key] for key in ('source', 'repo', 'filename', 'sha256', 'size') if self.config.get(key) not in ('', None)}
+                entry = {key: self.config[key] for key in ('source', 'repo', 'filename', 'sha256', 'trust_on_first_use', 'size') if self.config.get(key) not in ('', None)}
                 if self.config.get('url'):
                     entry['url'] = self.config['url']
                 fetched = await self.gateway.MODEL_CACHE.fetch(entry)
                 model = fetched['path']
+                if fetched.get('sha256') and fetched['sha256'] != self.config.get('sha256'):
+                    self.config = {**self.config, 'sha256': fetched['sha256'], 'trust_on_first_use': False}
+                    temporary = self.path.with_suffix('.tmp')
+                    temporary.write_text(json.dumps(self.config), encoding='utf-8')
+                    temporary.chmod(0o600)
+                    temporary.replace(self.path)
                 self.model_path = str(Path(model).resolve())
                 self.gateway.MODEL_CACHE.protected.add(str(Path(model).resolve()))
                 command = [executable, '--model', model, '--host', '127.0.0.1', '--port', '8090',

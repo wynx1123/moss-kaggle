@@ -126,9 +126,10 @@ class Supervisor:
 
     def deployment(self):
         command = [sys.executable, str(ROOT/'colab/deploy.py'), '--session', self.session,
-                   '--kaggle-config', os.environ['KOMA_COLAB_KAGGLE_CONFIG'],
                    '--access-file', os.environ['KOMA_COLAB_ACCESS_FILE'],
                    '--tunnel', '--refresh-gateway']
+        if os.environ.get('KOMA_COLAB_KAGGLE_CONFIG'):
+            command += ['--kaggle-config', os.environ['KOMA_COLAB_KAGGLE_CONFIG']]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         log_worker = relay_private_log(process, self.state_path.parent/'deploy.log', os.environ)

@@ -165,7 +165,7 @@ export const StudioApi = {
   createStudioItem: (kind,data) => apiRequest('api/studio/'+kind, { method:'POST', json:data }),
   updateStudioItem: (kind,id,data) => apiRequest('api/studio/'+kind+'/'+encodeURIComponent(id), { method:'PUT', json:data }),
   deleteStudioItem: (kind,id) => apiRequest('api/studio/'+kind+'/'+encodeURIComponent(id), { method:'DELETE' }),
-  studioAction: (kind,id,action,data={}) => apiRequest('api/studio/'+kind+(id?'/'+encodeURIComponent(id):'')+'/'+action, { method:'POST', json:data, timeoutMs:30000 }),
+  studioAction: (kind,id,action,data={}) => apiRequest('api/studio/'+kind+(id?'/'+encodeURIComponent(id):'')+'/'+action, { method:'POST', json:data, timeoutMs:kind==='cache'&&action==='fetch'?3600000:30000 }),
   getWorkflowForm: wf => apiRequest('api/studio/workflow-form?wf='+encodeURIComponent(wf || '')),
   saveWorkflowForm: data => apiRequest('api/studio/workflow-form', { method:'POST', json:data }),
   getLineage: id => apiRequest('api/studio/lineage?id='+encodeURIComponent(id)),
@@ -398,6 +398,9 @@ export const StudioApi = {
 
   resolveHfRepo: (repo) => apiRequest('api/studio/cache/resolve-hf', { method: 'POST', json: { repo }, timeoutMs: 20000 }),
   persistModelCache: (name, nodeId = '') => apiRequest('api/studio/cache/persist', { method: 'POST', json: { name, ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 120000 }),
+  persistModelCacheR2: (name, nodeId = '') => apiRequest('api/studio/cache/persist-r2', { method: 'POST', json: { name, ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 3600000 }),
+  listR2ModelCache: () => apiRequest('api/studio/cache/r2', { timeoutMs: 15000 }),
+  restoreModelCacheR2: (item, target = '', nodeId = '') => apiRequest('api/studio/cache/restore-r2', { method: 'POST', json: { name: item.name, sha256: item.sha256, bytes: item.bytes, ...(target ? { target } : {}), ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 3600000 }),
   getCacheStatus: (nodeId = '') => apiRequest('api/studio/cache/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
   getLlmStatus: (nodeId = '') => apiRequest('api/studio/llm/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
   switchLlm: (payload) => apiRequest('api/studio/llm/switch', { method: 'POST', json: payload, timeoutMs: 180000 }),

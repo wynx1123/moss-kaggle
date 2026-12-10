@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { makeSessionToken } from '../src/standalone/auth.js';
-import { recordUsage, emitStudioEvent, healthNode } from '../src/standalone/studio-pool.js';
+import { recordUsage, emitStudioEvent, healthNode, persistModelToR2, restoreModelFromR2, listR2Models } from '../src/standalone/studio-pool.js';
 import { getRecord, saveRecord, saveSecrets } from '../src/standalone/studio-store.js';
 import { RuntimeController } from '../src/standalone/runtime-core.js';
 import { handleStudioApi } from '../src/standalone/studio.js';
@@ -17,6 +17,92 @@ import { handleQueueApi } from '../src/standalone/queue.js';
 import { validateMediaSnapshot } from '../src/standalone/media-jobs.js';
 
 const origin = 'https://studio.test', bindings = { KOMA_SECRET: 'studio-fixture-secret', KOMA_API_KEY: 'studio-fixture-api-key' };
+
+test('private R2 model persistence streams verified GPU weights and restores them to the cache', async () => {
+  const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+  const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', payload)), value => value.toString(16).padStart(2, '0')).join('');
+  const objects = new Map();
+  const bucket = {
+    async head(key) { return objects.has(key) ? { size: objects.get(key).bytes.length } : null; },
+    async put(key, stream, options) {
+      const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+      objects.set(key, { bytes, customMetadata: options.customMetadata });
+      return { key, size: bytes.length };
+    },
+    async get(key) {
+      const item = objects.get(key);
+      return item ? { body: new Response(item.bytes).body, size: item.bytes.length, customMetadata: item.customMetadata } : null;
+    },
+    async list({ prefix }) {
+      return { objects: [...objects].filter(([key]) => key.startsWith(prefix)).map(([key, item]) => ({ key, size: item.bytes.length, customMetadata: item.customMetadata })) };
+    },
+  };
+  const secrets = new Map();
+  const env = {
+    ...bindings,
+    KOMA_IMAGES: bucket,
+    KOMA_CONFIG: { async get(key) { return secrets.get(key) || null; }, async put(key, value) { secrets.set(key, value); }, async delete(key) { secrets.delete(key); } },
+  };
+  await saveSecrets(env, 'nodes', 'model-node', { api_key: 'gpu-secret' });
+  const uploads = [];
+  const context = {
+    env,
+    fetcher: async (url, init) => {
+      assert.equal(init.headers.authorization, 'Bearer gpu-secret');
+      if (new URL(url).pathname.endsWith('/cache/export')) {
+        return new Response(payload, { headers: { 'content-length': String(payload.length), 'x-koma-model-name-b64': 'UTQvbW9kZWwuZ2d1Zg', 'x-koma-sha256': sha256 } });
+      }
+      uploads.push({ headers: init.headers, bytes: new Uint8Array(await new Response(init.body).arrayBuffer()) });
+      return Response.json({ ok: true, sha256, bytes: payload.length });
+    },
+  };
+  const node = { id: 'model-node', provider: 'external', url: 'https://gpu.example.com' };
+  const saved = await persistModelToR2(context, node, 'Q4/model.gguf');
+  assert.equal(saved.sha256, sha256);
+  assert.deepEqual(objects.get(saved.key).bytes, payload);
+  assert.equal((await listR2Models(context)).length, 1);
+  const restored = await restoreModelFromR2(context, node, { name: saved.name, sha256, bytes: payload.length, target: 'diffusion_models/Q4/model.gguf' });
+  assert.equal(restored.ok, true);
+  assert.deepEqual(uploads[0].bytes, payload);
+  assert.equal(uploads[0].headers['x-koma-model-target-b64'], 'ZGlmZnVzaW9uX21vZGVscy9RNC9tb2RlbC5nZ3Vm');
+  await assert.rejects(() => restoreModelFromR2(context, node, { name: '../escape.gguf', sha256, bytes: payload.length }));
+});
+
+test('Studio R2 routes remain session-only and persist GPU-first LLM fingerprints', async t => {
+  const digest = 'c'.repeat(64);
+  const calls = [];
+  const payload = new Uint8Array([9, 8, 7]);
+  const { mf, req, data } = await fixture(t, async request => {
+    const target = new URL(request.url); calls.push(target.pathname);
+    assert.equal(request.headers.get('authorization'), 'Bearer fixture-key');
+    if (target.pathname.endsWith('/llm/switch')) return Response.json({ config: { sha256: digest } });
+    if (target.pathname.endsWith('/cache/export')) return new Response(payload, { headers: { 'content-length': String(payload.length), 'x-koma-model-name-b64': 'dGlueS5nZ3Vm', 'x-koma-sha256': digest } });
+    if (target.pathname.endsWith('/cache/import')) {
+      assert.deepEqual(new Uint8Array(await request.arrayBuffer()), payload);
+      return Response.json({ ok: true, sha256: digest, bytes: payload.length });
+    }
+    return new Response('Unexpected upstream', { status: 500 });
+  });
+  await data('/api/studio/nodes', 'POST', { id: 'model-node', provider: 'external', url: 'https://gpu.fixture', api_key: 'fixture-key', capabilities: ['llm'] });
+  assert.equal((await req('/api/studio/cache/r2', 'GET', undefined, { cookie: '' })).status, 401);
+  const saved = await data('/api/studio/cache/persist-r2', 'POST', { name: 'tiny.gguf', node_id: 'model-node' });
+  assert.equal(saved.sha256, digest);
+  const stored = await data('/api/studio/cache/r2');
+  const items = stored.items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].name, 'tiny.gguf');
+  const restored = await data('/api/studio/cache/restore-r2', 'POST', { name: 'tiny.gguf', sha256: digest, bytes: 3, node_id: 'model-node' });
+  assert.equal(restored.ok, true);
+  await data('/api/studio/llm/switch', 'POST', {
+    source: 'hf', repo: 'owner/model', filename: 'tiny.gguf', sha256: '', trust_on_first_use: true,
+    size: 8 * 1024 ** 3, context_length: 8192, gpu_layers: 99, mode: 'exclusive', model: 'tiny', node_id: 'model-node',
+  });
+  const { settingsFor } = await import('../src/standalone/studio-store.js');
+  const settings = await settingsFor({ KOMA_DB: await mf.getD1Database('KOMA_DB') });
+  assert.equal(settings.llm.sha256, digest);
+  assert.equal(settings.llm.trust_on_first_use, false);
+  assert.deepEqual(calls, ['/cache/export', '/cache/import', '/llm/switch']);
+});
 
 test('P1-3 SeedVR2 native optional controls and continuation overlap', async()=>{
   const native=JSON.parse(await readFile(new URL('../../tests/fixtures/native_media_nodes.json',import.meta.url),'utf8'));

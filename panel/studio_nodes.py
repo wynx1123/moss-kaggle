@@ -130,6 +130,9 @@ class StudioNodes:
                 KOMA_COLAB_MIN_VRAM_GB=str(node.get('min_vram_gb', 0)),
                 KOMA_DUAL_PORT='1' if node.get('dual_port') else '0',
                 KOMA_DEPLOY_PROFILE=deploy_profile,
+                KOMA_DEPLOY_MODELS=os.environ.get('KOMA_DEPLOY_MODELS', ''),
+                KOMA_DEPLOY_ASSETS=os.environ.get('KOMA_DEPLOY_ASSETS', ''),
+                KOMA_COLAB_LLM_CONFIG=os.environ.get('KOMA_COLAB_LLM_CONFIG', ''),
                 KOMA_COLAB_MODEL_DATASET=node.get('model_dataset') or self.panel.ENGINE_SETUP.load_state().get('model_dataset') or DEFAULT_MODEL_DATASET)
             env['KOMA_COLAB_EXIT_WHEN_OFF'] = '1'
             control = ColabControl(state, python, Path(__file__).resolve().parents[1], power, env=env)

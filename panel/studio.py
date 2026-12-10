@@ -34,7 +34,7 @@ class StudioError(ValueError):
 
 
 DEFAULT_SETTINGS = {
-    'llm': {'repo': '', 'filename': '', 'sha256': '', 'context_length': 4096,
+    'llm': {'repo': '', 'filename': '', 'sha256': '', 'trust_on_first_use': False, 'context_length': 4096,
             'gpu_layers': 99, 'mode': 'exclusive'},
     'cache': {'max_gb': 30, 'low_watermark_gb': 5, 'sources': [], 'drive_root': '', 'prefetch': True},
     'budgets': {'enabled': False, 'daily_cu': 0, 'session_cu': 0, 'low_remaining_cu': 0,
@@ -138,7 +138,7 @@ def validate_settings(value, previous=None):
     if not isinstance(value, dict) or any(k not in DEFAULT_SETTINGS for k in value):
         raise StudioError(400, '工作室设置格式无效')
     out = copy.deepcopy(previous or DEFAULT_SETTINGS)
-    allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'size', 'context_length', 'gpu_layers', 'mode', 'model'},
+    allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'trust_on_first_use', 'size', 'context_length', 'gpu_layers', 'mode', 'model'},
                'cache': {'max_gb', 'low_watermark_gb', 'sources', 'drive_root', 'prefetch'},
                'budgets': {'enabled', 'daily_cu', 'session_cu', 'low_remaining_cu', 'low_remaining_kaggle_hours'}}
     for group, patch in value.items():
@@ -149,13 +149,14 @@ def validate_settings(value, previous=None):
     for key in ('source', 'repo', 'filename', 'model'):
         if key in llm:
             llm[key] = _text(llm[key], key, 300)
-    if llm.get('source', 'hf') not in ('hf', 'r2', 'drive'):
-        raise StudioError(400, 'LLM source 应为 hf、r2 或 drive')
+    if llm.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
+        raise StudioError(400, 'LLM source 应为 hf、r2、drive 或 local')
     if 'url' in llm and llm['url']:
         llm['url'] = _endpoint(llm['url'])
         if urllib.parse.urlsplit(llm['url']).query:
             raise StudioError(400, 'LLM 下载地址不能包含查询凭据')
     llm['sha256'] = _text(llm.get('sha256', ''), 'sha256', 64).lower()
+    llm['trust_on_first_use'] = _boolean(llm.get('trust_on_first_use', False), 'trust_on_first_use')
     if llm['sha256'] and not re.fullmatch('[0-9a-f]{64}', llm['sha256']):
         raise StudioError(400, 'sha256 应为 64 位十六进制摘要')
     llm['context_length'] = _number(llm['context_length'], 'context_length', 512, 262144, True)
@@ -179,14 +180,14 @@ def validate_settings(value, previous=None):
         raise StudioError(400, 'sources 应为最多 100 个缓存资产')
     clean_sources = []
     for source in cache['sources']:
-        if not isinstance(source, dict) or any(k not in ('name', 'source', 'repo', 'filename', 'url', 'sha256', 'size', 'target') for k in source):
+        if not isinstance(source, dict) or any(k not in ('name', 'source', 'repo', 'filename', 'url', 'sha256', 'size', 'target', 'trust_on_first_use') for k in source):
             raise StudioError(400, '缓存资产格式无效')
         entry = copy.deepcopy(source)
         for key in ('name', 'source', 'repo', 'filename', 'sha256'):
             if key in entry:
                 entry[key] = _text(entry[key], key, 300)
-        if entry.get('source') not in ('hf', 'drive', 'r2'):
-            raise StudioError(400, '缓存 source 应为 hf、drive 或 r2')
+        if entry.get('source') not in ('hf', 'drive', 'r2', 'local'):
+            raise StudioError(400, '缓存 source 应为 hf、drive、r2 或 local')
         for key in ('name', 'filename'):
             if key in entry:
                 value = entry[key]
@@ -205,8 +206,11 @@ def validate_settings(value, previous=None):
                 raise StudioError(400, '缓存源不能持久保存带查询凭据的 URL')
         if entry['source'] == 'r2' and not entry.get('url', '').startswith('https://'):
             raise StudioError(400, 'R2 缓存源必须使用 HTTPS')
-        if not re.fullmatch('[0-9A-Fa-f]{64}', entry.get('sha256', '')):
+        entry['trust_on_first_use'] = _boolean(entry.get('trust_on_first_use', False), 'trust_on_first_use')
+        if entry.get('sha256') and not re.fullmatch('[0-9A-Fa-f]{64}', entry['sha256']):
             raise StudioError(400, '缓存 sha256 无效')
+        if not entry.get('sha256') and not entry['trust_on_first_use']:
+            raise StudioError(400, '缓存模型需提供 sha256，或明确启用首次下载指纹锁定')
         if 'size' in entry:
             entry['size'] = _number(entry['size'], 'size', 1, 500 * 1024**3, True)
         if entry.get('target'):
@@ -704,7 +708,14 @@ class StudioService:
                           'loaded_llm': info.get('loaded_llm') if isinstance(info.get('loaded_llm'), str) else None}
             except (httpx.HTTPError, ValueError, TypeError):
                 pass
-        updated = self.store.put('nodes', node['id'], {**node, 'health': health})
+        with self.store.lock:
+            current = self.store.get('nodes', node['id'])
+            if not current:
+                raise StudioError(404, '计算节点已删除')
+            if current.get('updated_at') != node.get('updated_at'):
+                return {'ok': bool(current.get('health', {}).get('online')), 'item': current,
+                        'health': current.get('health', {})}
+            updated = self.store.put('nodes', node['id'], {**current, 'health': health})
         return {'ok': health['online'], 'item': updated, 'health': health}
 
     def select_node(self, requirements, job_id=None, node_id=None):
@@ -1609,7 +1620,16 @@ class StudioService:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
                 saved = self.store.save_settings({'llm': payload.get('llm', payload)})
                 config = saved['llm']
-                return await asyncio.to_thread(self.call, 'POST', '/llm/switch', config, node_id=node_id)
+                result = await asyncio.to_thread(self.call, 'POST', '/llm/switch', config, node_id=node_id)
+                resolved_sha = result.get('config', {}).get('sha256') if isinstance(result, dict) and isinstance(result.get('config'), dict) else result.get('sha256') if isinstance(result, dict) else None
+                if not config.get('sha256') and isinstance(resolved_sha, str) and re.fullmatch(r'[0-9a-fA-F]{64}', resolved_sha):
+                    with self.store.lock:
+                        current = self.store.settings()
+                        current_llm = current.get('llm', {})
+                        identity = ('source', 'repo', 'filename', 'url')
+                        if not current_llm.get('sha256') and all(current_llm.get(key, 'hf' if key == 'source' else '') == config.get(key, 'hf' if key == 'source' else '') for key in identity):
+                            self.store.save_settings({**current, 'llm': {**current_llm, 'sha256': resolved_sha.lower(), 'trust_on_first_use': False}})
+                return result
             if action in ('config', 'start', 'fetch'):
                 if action == 'start' and self.budget_tripped:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
