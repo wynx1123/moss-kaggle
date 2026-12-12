@@ -245,12 +245,12 @@ def test_fetch_model_with_hf_token_bypasses_third_party_mirror(tmp_path, monkeyp
 
 
 def test_install_node_uses_github_proxy_for_public_clones_and_falls_back_direct(tmp_path, monkeypatch):
-    monkeypatch.setenv("KOMA_GITHUB_PROXY", "https://gh-proxy.org")
+    monkeypatch.setenv("KOMA_GITHUB_PROXY", "https://ghfast.top,https://gh-proxy.org")
     clone_urls = []
     def fake_run(cmd, **kwargs):
         if cmd[:2] == ["git", "clone"]:
             clone_urls.append(cmd[4])
-            if cmd[4].startswith("https://gh-proxy.org/"):
+            if cmd[4].startswith(("https://ghfast.top/", "https://gh-proxy.org/")):
                 return type("R", (), {"returncode": 1})()
             from pathlib import Path
             Path(cmd[5]).mkdir(parents=True, exist_ok=True)
@@ -259,6 +259,7 @@ def test_install_node_uses_github_proxy_for_public_clones_and_falls_back_direct(
     monkeypatch.setattr(installer.subprocess, "run", fake_run)
     installer.install_node(tmp_path, "https://github.com/yolain/ComfyUI-Easy-Use", {}, tmp_path / "install.log")
     assert clone_urls == [
+        "https://ghfast.top/https://github.com/yolain/ComfyUI-Easy-Use.git",
         "https://gh-proxy.org/https://github.com/yolain/ComfyUI-Easy-Use.git",
         "https://github.com/yolain/ComfyUI-Easy-Use.git",
     ]

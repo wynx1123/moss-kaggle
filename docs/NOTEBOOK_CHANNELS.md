@@ -54,7 +54,7 @@ python notebooks/bootstrap.py --provider amd --instance-type gpu
 | `--tunnel` | 建立只转发网关 8000 端口的公网 HTTPS 地址：AMD Radeon Cloud 优先自动检测并复用内置 `rc-tunnel`，其余平台回退至 `cloudflared`（自动支持 `KOMA_GITHUB_PROXY`） |
 | `--print-token` | 在终端打印一键连接码 `koma-node://...`（同步写入 `0600` 权限的 `node.token`），可直接粘贴到工作台一键接入并测活 |
 
-> **国内 / AMD 云优化提示**：启动器针对 `amd` 与 `modelscope` 会自动注入 `KOMA_GITHUB_PROXY=https://gh-proxy.org` 与 `KOMA_SKIP_COMFY_TEMPLATES=1`（过滤 600+ MB 冗余模板包）。AMD Base 镜像未预装 `unzip` 时，可使用 `python3 -m zipfile -e <archive.zip> .` 解压项目源码。
+> **国内 / AMD 云优化提示**：面板生成的自动拉取命令默认使用 **无 blob 稀疏浅克隆**（仅下载 ~250 KB 运行时文件，跳过示例图片与前端测试截图）并按 `ghfast.top` → `gh-proxy.org` → 直连顺序自动回退；启动器针对 `amd` 与 `modelscope` 会自动注入 `KOMA_GITHUB_PROXY=https://ghfast.top,https://gh-proxy.org` 与 `KOMA_SKIP_COMFY_TEMPLATES=1`（过滤 600+ MB 冗余模板包）。AMD Base 镜像未预装 `unzip` 时，可使用 `python3 -m zipfile -e <archive.zip> .` 解压项目源码。
 
 例如，在允许外部访问的 AMD 实例上安装自己的 ROCm 兼容工作流并输出连接码：
 

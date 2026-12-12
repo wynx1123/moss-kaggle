@@ -48,7 +48,32 @@ export function decodeConnectionInput(text) {
 
 export const DEFAULT_REPO_URL = 'https://github.com/wynx1123/moss-kaggle.git';
 export const DEFAULT_REPO_BRANCH = 'codex/phase5-video-preflight';
-export const DEFAULT_GITHUB_PROXY = 'https://gh-proxy.org';
+export const DEFAULT_GITHUB_PROXIES = ['https://ghfast.top', 'https://gh-proxy.org'];
+export const DEFAULT_GITHUB_PROXY = DEFAULT_GITHUB_PROXIES[0];
+export const RUNTIME_SPARSE_PATTERNS = [
+  '/*',
+  '!/examples/',
+  '!/web/',
+  '!/cloudflare/',
+  '!/panel/',
+  '!/tests/',
+  '!/mobile/',
+  '!/batch/',
+  '!/docs/',
+  '!/scripts/',
+  '/panel/__init__.py',
+  '/panel/video_constraints.py',
+];
+
+function resolveGithubProxies(options = {}) {
+  if (options.useProxy === false) return [];
+  const raw = Array.isArray(options.githubProxies)
+    ? options.githubProxies
+    : typeof options.githubProxy === 'string'
+      ? options.githubProxy.split(',')
+      : DEFAULT_GITHUB_PROXIES;
+  return [...new Set(raw.map(item => String(item || '').trim().replace(/\/+$/, '')).filter(Boolean))];
+}
 
 export function buildBootstrapCommand(channel, options = {}) {
   const parts = [
@@ -64,13 +89,15 @@ export function buildBootstrapCommand(channel, options = {}) {
   if (!options.autoSync) return runCmd;
   const repoUrl = options.repoUrl || DEFAULT_REPO_URL;
   const branch = options.branch || DEFAULT_REPO_BRANCH;
-  const proxy = options.useProxy === false ? '' : (options.githubProxy ?? DEFAULT_GITHUB_PROXY).replace(/\/+$/, '');
-  const cloneUrl = proxy ? `${proxy}/${repoUrl}` : repoUrl;
+  const proxies = resolveGithubProxies(options);
   const dir = options.repoDir || 'moss-kaggle';
-  const cloneCmd = proxy
-    ? `(git clone --depth 1 -b ${branch} ${cloneUrl} ${dir} || git clone --depth 1 -b ${branch} ${repoUrl} ${dir})`
-    : `git clone --depth 1 -b ${branch} ${repoUrl} ${dir}`;
-  return `if [ -f notebooks/bootstrap.py ]; then ([ -d .git ] && (git pull --ff-only || true) || true); elif [ -f ${dir}/notebooks/bootstrap.py ]; then cd ${dir} && ([ -d .git ] && (git pull --ff-only || true) || true); else ${cloneCmd} && cd ${dir}; fi && ${runCmd}`;
+  const sparseArgs = RUNTIME_SPARSE_PATTERNS.map(pattern => `'${pattern}'`).join(' ');
+  const sparseCheckout = `(git -C ${dir} sparse-checkout init --no-cone && git -C ${dir} sparse-checkout set ${sparseArgs} || true)`;
+  const gitEnv = 'GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=15';
+  const cloneCmd = proxies.length > 0
+    ? `(for p in ${proxies.map(proxy => `${proxy}/`).join(' ')} ""; do u="\${p}${repoUrl}"; (! command -v curl >/dev/null 2>&1 || curl -fsS -o /dev/null --connect-timeout 5 --max-time 8 "\${u}/info/refs?service=git-upload-pack") || continue; rm -rf ${dir}; ${gitEnv} git clone --depth 1 --filter=blob:none --no-checkout -b ${branch} "\${u}" ${dir} && ${sparseCheckout} && ${gitEnv} git -C ${dir} checkout && break; done) && test -f ${dir}/notebooks/bootstrap.py`
+    : `(rm -rf ${dir}; ${gitEnv} git clone --depth 1 --filter=blob:none --no-checkout -b ${branch} ${repoUrl} ${dir} && ${sparseCheckout} && ${gitEnv} git -C ${dir} checkout)`;
+  return `if [ -f notebooks/bootstrap.py ]; then ([ -d .git ] && (${gitEnv} git pull --ff-only || true) || true); elif [ -f ${dir}/notebooks/bootstrap.py ]; then cd ${dir} && ([ -d .git ] && (${gitEnv} git pull --ff-only || true) || true); else ${cloneCmd} && cd ${dir}; fi && ${runCmd}`;
 }
 
 export function importedNode(value) {

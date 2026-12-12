@@ -78,8 +78,9 @@ def install(work, *, cpu=False, backend=None, env=None):
     subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], **run_kwargs)
     direct_url = 'https://github.com/ggml-org/llama.cpp.git'
     if not (source / '.git').is_dir():
-        github_prefix = run_env.get('KOMA_GITHUB_PROXY', '').rstrip('/')
-        candidates = [f'{github_prefix}/{direct_url}', direct_url] if github_prefix else [direct_url]
+        raw_proxies = run_env.get('KOMA_GITHUB_PROXY', '')
+        prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
+        candidates = [f'{prefix}/{direct_url}' for prefix in prefixes] + [direct_url]
         last_error = None
         for index, repo_url in enumerate(candidates):
             try:

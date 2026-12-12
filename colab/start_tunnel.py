@@ -20,16 +20,18 @@ CLOUDFLARED_URL = 'https://github.com/cloudflare/cloudflared/releases/latest/dow
 
 
 def _download_cloudflared(binary: Path, attempts: int = 3) -> None:
-    prefix = os.environ.get('KOMA_GITHUB_PROXY', '').rstrip('/')
-    urls = [f'{prefix}/{CLOUDFLARED_URL}', CLOUDFLARED_URL] if prefix else [CLOUDFLARED_URL]
+    raw_proxies = os.environ.get('KOMA_GITHUB_PROXY', '')
+    prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
+    urls = [f'{prefix}/{CLOUDFLARED_URL}' for prefix in prefixes] + [CLOUDFLARED_URL]
+    total_attempts = max(attempts, len(urls))
     last_error = None
     partial = binary.with_suffix('.part')
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, total_attempts + 1):
         url = urls[min(attempt - 1, len(urls) - 1)]
         try:
-            print(f'Downloading cloudflared (attempt {attempt}/{attempts})...', flush=True)
+            print(f'Downloading cloudflared (attempt {attempt}/{total_attempts})...', flush=True)
             request = urllib.request.Request(url, headers={'User-Agent': 'koma-bootstrap/1.0'})
-            with urllib.request.urlopen(request, timeout=30) as response, partial.open('wb') as out:
+            with urllib.request.urlopen(request, timeout=15) as response, partial.open('wb') as out:
                 shutil.copyfileobj(response, out, length=256 * 1024)
             partial.replace(binary)
             binary.chmod(0o700)
@@ -39,7 +41,7 @@ def _download_cloudflared(binary: Path, attempts: int = 3) -> None:
             partial.unlink(missing_ok=True)
             binary.unlink(missing_ok=True)
             time.sleep(min(2 * attempt, 6))
-    raise RuntimeError(f'cloudflared download failed after {attempts} attempts: {last_error}')
+    raise RuntimeError(f'cloudflared download failed after {total_attempts} attempts: {last_error}')
 
 
 def _receipt_is_live(pid_file: Path, receipt: Path, binary: Path) -> bool:

@@ -96,9 +96,11 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     assert env['PIP_CONSTRAINT'] == str(tmp_path / 'torch-constraints.txt')
     assert 'torch==2.10.0+rocm7.2' in (tmp_path / 'torch-constraints.txt').read_text()
     assert env['KOMA_DEPLOY_PROFILE'] == 'video'
-    assert env['KOMA_GITHUB_PROXY'] == 'https://gh-proxy.org'
+    assert env['KOMA_GITHUB_PROXY'] == 'https://ghfast.top,https://gh-proxy.org'
     assert env['HF_ENDPOINT'] == 'https://hf-mirror.com'
     assert env['PIP_INDEX_URL'] == 'https://pypi.tuna.tsinghua.edu.cn/simple'
+    assert env['GIT_HTTP_LOW_SPEED_LIMIT'] == '1024'
+    assert env['GIT_HTTP_LOW_SPEED_TIME'] == '15'
     command = services[0][0][1]
     assert ('--cpu' in command) == (backend == 'cpu')
     assert services[0][1]['work'] == tmp_path
@@ -385,12 +387,13 @@ def test_llama_clone_falls_back_to_direct_when_proxy_fails(tmp_path, monkeypatch
     def fake_run(command, **kwargs):
         if command[:2] == ['git', 'clone']:
             clone_urls.append(command[4])
-            if command[4].startswith('https://gh-proxy.org/'):
+            if command[4].startswith(('https://ghfast.top/', 'https://gh-proxy.org/')):
                 raise subprocess.CalledProcessError(128, command)
             (tmp_path / 'llama.cpp').mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(start_llm.subprocess, 'run', fake_run)
-    start_llm.install(tmp_path, backend='rocm', env={'KOMA_GITHUB_PROXY': 'https://gh-proxy.org'})
+    start_llm.install(tmp_path, backend='rocm', env={'KOMA_GITHUB_PROXY': 'https://ghfast.top,https://gh-proxy.org'})
     assert clone_urls == [
+        'https://ghfast.top/https://github.com/ggml-org/llama.cpp.git',
         'https://gh-proxy.org/https://github.com/ggml-org/llama.cpp.git',
         'https://github.com/ggml-org/llama.cpp.git',
     ]

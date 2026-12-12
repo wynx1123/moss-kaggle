@@ -53,6 +53,13 @@ test('buildBootstrapCommand composes optional flags cleanly', () => {
   const cmd = buildBootstrapCommand(amd, {tunnel: true, withLlm: true, builtinModels: false, printToken: true});
   assert.equal(cmd, 'python notebooks/bootstrap.py --provider amd --instance-type gpu --tunnel --with-llm --print-token');
   const syncCmd = buildBootstrapCommand(amd, {autoSync: true, tunnel: true, printToken: true});
-  assert.match(syncCmd, /git clone --depth 1 -b codex\/phase5-video-preflight https:\/\/gh-proxy\.org\/https:\/\/github\.com\/wynx1123\/moss-kaggle\.git moss-kaggle/);
+  assert.match(syncCmd, /for p in https:\/\/ghfast\.top\/ https:\/\/gh-proxy\.org\/ ""/);
+  assert.match(syncCmd, /--connect-timeout 5 --max-time 8 "\$\{u\}\/info\/refs\?service=git-upload-pack"/);
+  assert.match(syncCmd, /GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=15 git clone --depth 1 --filter=blob:none --no-checkout -b codex\/phase5-video-preflight "\$\{u\}" moss-kaggle/);
+  assert.match(syncCmd, /sparse-checkout init --no-cone && git -C moss-kaggle sparse-checkout set/);
+  assert.match(syncCmd, /'\/panel\/video_constraints\.py'/);
   assert.match(syncCmd, /python notebooks\/bootstrap\.py --provider amd --instance-type gpu --tunnel --print-token$/);
+  const directCmd = buildBootstrapCommand(amd, {autoSync: true, useProxy: false});
+  assert.doesNotMatch(directCmd, /ghfast\.top|gh-proxy\.org/);
+  assert.match(directCmd, /git clone --depth 1 --filter=blob:none --no-checkout -b codex\/phase5-video-preflight https:\/\/github\.com\/wynx1123\/moss-kaggle\.git moss-kaggle/);
 });

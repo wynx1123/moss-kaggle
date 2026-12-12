@@ -47,9 +47,10 @@ def environment():
         return
     comfy = WORK / 'ComfyUI'
     if not (comfy / 'main.py').exists():
-        github_prefix = os.environ.get('KOMA_GITHUB_PROXY', '').rstrip('/')
+        raw_proxies = os.environ.get('KOMA_GITHUB_PROXY', '')
+        prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
         direct_url = 'https://github.com/comfyanonymous/ComfyUI.git'
-        candidates = [f'{github_prefix}/{direct_url}', direct_url] if github_prefix else [direct_url]
+        candidates = [f'{prefix}/{direct_url}' for prefix in prefixes] + [direct_url]
         last_error = None
         for index, repo_url in enumerate(candidates):
             try:

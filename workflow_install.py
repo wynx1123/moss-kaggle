@@ -23,14 +23,26 @@ import httpx
 from workflow_support import WorkflowError, safe_url
 
 
-def _mirror_prefix(env_var: str) -> str:
-    raw = (os.environ.get(env_var) or "").strip().rstrip("/")
+def _mirror_prefixes(env_var: str) -> list[str]:
+    raw = (os.environ.get(env_var) or "").strip()
     if not raw:
-        return ""
-    parsed = urlsplit(raw)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return ""
-    return raw
+        return []
+    prefixes = []
+    for item in raw.split(","):
+        candidate = item.strip().rstrip("/")
+        if not candidate:
+            continue
+        parsed = urlsplit(candidate)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            continue
+        if candidate not in prefixes:
+            prefixes.append(candidate)
+    return prefixes
+
+
+def _mirror_prefix(env_var: str) -> str:
+    prefixes = _mirror_prefixes(env_var)
+    return prefixes[0] if prefixes else ""
 
 
 def _model_candidate_urls(url: str, credentials: dict) -> list[str]:
@@ -49,14 +61,14 @@ def _model_candidate_urls(url: str, credentials: dict) -> list[str]:
 
 
 def _github_clone_candidates(repository: str, token: str | None) -> list[str]:
-    """Use KOMA_GITHUB_PROXY for public custom-node clones, with direct GitHub fallback.
+    """Use KOMA_GITHUB_PROXY (single or comma-separated) for public custom-node clones, with direct GitHub fallback.
 
     Never send a GitHub Bearer token through a third-party proxy.
     """
     if not token:
-        proxy = _mirror_prefix("KOMA_GITHUB_PROXY")
-        if proxy:
-            return [f"{proxy}/{repository}", repository]
+        proxies = _mirror_prefixes("KOMA_GITHUB_PROXY")
+        if proxies:
+            return [f"{proxy}/{repository}" for proxy in proxies] + [repository]
     return [repository]
 
 
