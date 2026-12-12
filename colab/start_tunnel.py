@@ -107,19 +107,59 @@ def _parse_rc_tunnel_output(output: str):
     }
 
 
+RC_TUNNEL_INSTALLERS = (
+    Path('/var/run/secrets/frp-self-service/install'),
+    Path('/run/secrets/frp-self-service/install'),
+)
+
+
 def _find_rc_tunnel() -> str | None:
     found = shutil.which('rc-tunnel')
     if found:
         return found
     for candidate in (
+        Path.home() / '.local/bin/rc-tunnel',
         Path('/usr/local/bin/rc-tunnel'),
         Path('/usr/bin/rc-tunnel'),
         Path('/opt/rc-tunnel/rc-tunnel'),
-        Path.home() / '.local/bin/rc-tunnel',
     ):
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     return None
+
+
+def _ensure_rc_tunnel(work: Path) -> str | None:
+    found = _find_rc_tunnel()
+    if found:
+        return found
+    for installer in RC_TUNNEL_INSTALLERS:
+        if installer.is_file():
+            print('Installing AMD Radeon Cloud rc-tunnel...', flush=True)
+            cmd = [str(installer)] if os.access(installer, os.X_OK) else ['/bin/sh', str(installer)]
+            code, output, _ = _run_rc_command(cmd, work / 'rc-tunnel-install.log', timeout=60.0)
+            found = _find_rc_tunnel()
+            if found:
+                return found
+            snippet = _strip_ansi(output)[-400:]
+            detail = f' ({snippet})' if snippet else ''
+            raise RuntimeError(f'rc-tunnel installer exited with code {code} without installing rc-tunnel{detail}')
+    return None
+
+
+def _rc_command_env(cmd: list[str]) -> dict[str, str]:
+    env = dict(os.environ)
+    extra_dirs = [str(Path.home() / '.local/bin')]
+    if cmd:
+        parent = Path(cmd[0]).parent
+        if str(parent) not in ('', '.'):
+            extra_dirs.insert(0, str(parent))
+    current_path = env.get('PATH', '')
+    parts = [p for p in current_path.split(os.pathsep) if p]
+    for directory in reversed(extra_dirs):
+        if directory not in parts:
+            parts.insert(0, directory)
+    env['PATH'] = os.pathsep.join(parts)
+    return env
 
 
 def _run_rc_command(cmd: list[str], output_path: Path, *, timeout: float = 30.0, wait_for_url: bool = False):
@@ -135,6 +175,7 @@ def _run_rc_command(cmd: list[str], output_path: Path, *, timeout: float = 30.0,
     with output_path.open('wb') as out:
         process = subprocess.Popen(
             cmd,
+            env=_rc_command_env(cmd),
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -275,7 +316,7 @@ def start_tunnel(work=WORK):
     """Return a Popen handle for a new tunnel, or None if a live one already exists."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
-    rc_binary = _find_rc_tunnel()
+    rc_binary = _ensure_rc_tunnel(work)
     if rc_binary:
         return _start_rc_tunnel(work, rc_binary)
     receipt, pid_file = work / 'tunnel.json', work / 'tunnel.pid'

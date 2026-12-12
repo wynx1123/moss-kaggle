@@ -137,6 +137,30 @@ def test_tunnel_timeout_cleans_process_and_stale_receipt(tmp_path, monkeypatch):
     assert not (tmp_path / 'tunnel.pid').exists()
 
 
+def test_rc_tunnel_auto_installs_from_amd_secret_installer_when_missing(tmp_path, monkeypatch):
+    installer = tmp_path / 'install'
+    installer.write_text('#!/bin/sh\necho installed\n', encoding='utf-8')
+    installed_bin = tmp_path / 'rc-tunnel'
+    calls = []
+    monkeypatch.setattr(start_tunnel, 'RC_TUNNEL_INSTALLERS', (installer,))
+    monkeypatch.setattr(start_tunnel, '_find_rc_tunnel', lambda: str(installed_bin) if installed_bin.exists() else None)
+    def fake_run(cmd, output_path, **kwargs):
+        calls.append(cmd)
+        if str(installer) in cmd:
+            installed_bin.write_text('#!/bin/sh\n', encoding='utf-8')
+            return 0, 'installed rc-tunnel', None
+        if cmd[1] == 'status':
+            return 0, 'Status: inactive', None
+        if cmd[1] == 'expose':
+            return 0, 'Public URL: https://rc-auto99.radeon.firstdg.ai\nFRPC PID: 4321', None
+        raise AssertionError(f'unexpected command {cmd}')
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
+    assert start_tunnel.start_tunnel(tmp_path) is None
+    assert str(installer) in calls[0]
+    assert [c[1] for c in calls[1:]] == ['status', 'expose']
+    assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-auto99.radeon.firstdg.ai'
+
+
 def test_rc_tunnel_reuses_active_port_8000_without_restarting(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
