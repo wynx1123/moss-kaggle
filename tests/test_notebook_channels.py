@@ -138,17 +138,17 @@ def test_tunnel_timeout_cleans_process_and_stale_receipt(tmp_path, monkeypatch):
 def test_rc_tunnel_reuses_active_port_8000_without_restarting(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, output_path, **kwargs):
         calls.append(cmd)
         assert cmd == ['/usr/local/bin/rc-tunnel', 'status']
         out = chr(10).join([
-            'Status: active',
+            '\x1b[32mStatus: active\x1b[0m',
             'Local port: 8000',
-            'Public URL: https://rc-abc123.radeon.firstdg.ai',
+            'Public URL: \x1b[1mhttps://rc-abc123.radeon.firstdg.ai\x1b[0m',
             'FRPC PID: 9876',
         ])
-        return SimpleNamespace(returncode=0, stdout=out, stderr='')
-    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+        return 0, out, None
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
     handle = start_tunnel.start_tunnel(tmp_path)
     assert handle is None
     assert calls == [['/usr/local/bin/rc-tunnel', 'status']]
@@ -160,19 +160,19 @@ def test_rc_tunnel_reuses_active_port_8000_without_restarting(tmp_path, monkeypa
 def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, output_path, **kwargs):
         calls.append(cmd)
         if cmd[1] == 'status':
-            return SimpleNamespace(returncode=0, stdout='Status: inactive', stderr='')
+            return 0, 'Status: inactive', None
         if cmd[1] == 'expose':
             out = chr(10).join([
                 'Tunnel started!',
                 'URL: https://rc-new789.radeon.firstdg.ai',
                 'FRPC PID: 5544',
             ])
-            return SimpleNamespace(returncode=0, stdout=out, stderr='')
+            return 0, out, None
         raise AssertionError(f'unexpected command {cmd}')
-    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
     handle = start_tunnel.start_tunnel(tmp_path)
     assert handle is None
     assert calls == [
@@ -187,7 +187,7 @@ def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypa
 def test_rc_tunnel_stops_wrong_port_before_exposing_8000(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, output_path, **kwargs):
         calls.append(cmd)
         if cmd[1] == 'status':
             out = chr(10).join([
@@ -196,17 +196,13 @@ def test_rc_tunnel_stops_wrong_port_before_exposing_8000(tmp_path, monkeypatch):
                 'Public URL: https://rc-old.radeon.firstdg.ai',
                 'FRPC PID: 1111',
             ])
-            return SimpleNamespace(returncode=0, stdout=out, stderr='')
+            return 0, out, None
         if cmd[1] == 'stop':
-            return SimpleNamespace(returncode=0, stdout='Stopped', stderr='')
+            return 0, 'Stopped', None
         if cmd[1] == 'expose':
-            return SimpleNamespace(
-                returncode=0,
-                stdout='Exposed: https://rc-8000.radeon.firstdg.ai (FRPC PID: 2222)',
-                stderr='',
-            )
+            return 0, 'Exposed: https://rc-8000.radeon.firstdg.ai (FRPC PID: 2222)', None
         raise AssertionError(f'unexpected command {cmd}')
-    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
     assert start_tunnel.start_tunnel(tmp_path) is None
     assert [c[1] for c in calls] == ['status', 'stop', 'expose']
     assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-8000.radeon.firstdg.ai'
@@ -217,30 +213,110 @@ def test_rc_tunnel_recovers_when_expose_reports_already_running(tmp_path, monkey
     calls = []
     status_calls = 0
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, output_path, **kwargs):
         nonlocal status_calls
         calls.append(cmd)
         if cmd[1] == 'status':
             status_calls += 1
             if status_calls == 1:
-                return SimpleNamespace(returncode=1, stdout='', stderr='not running')
-            return SimpleNamespace(
-                returncode=0,
-                stdout='Status: active\nLocal port: 8000\nPublic URL: https://rc-race.radeon.firstdg.ai\nFRPC PID: 7788',
-                stderr='',
-            )
+                return 1, 'not running', None
+            return 0, 'Status: active\nLocal port: 8000\nPublic URL: https://rc-race.radeon.firstdg.ai\nFRPC PID: 7788', None
         if cmd[1] == 'expose':
-            return SimpleNamespace(
-                returncode=1,
-                stdout='',
-                stderr='a tunnel process is already running with PID 7788; run rc-tunnel stop first',
-            )
+            return 1, 'a tunnel process is already running with PID 7788; run rc-tunnel stop first', None
         raise AssertionError(f'unexpected command {cmd}')
-    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
     assert start_tunnel.start_tunnel(tmp_path) is None
     assert [c[1] for c in calls] == ['status', 'expose', 'status']
     assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-race.radeon.firstdg.ai'
     assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '7788'
+
+
+def test_run_rc_command_does_not_hang_when_background_child_inherits_stdio(tmp_path):
+    """Real subprocess regression test for the pipe-EOF deadlock caused by background frpc."""
+    import time
+    pid_file = tmp_path / 'child.pid'
+    script = tmp_path / 'fake_rc_tunnel.py'
+    script.write_text(
+        'import subprocess, sys\n'
+        'from pathlib import Path\n'
+        f'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])\n'
+        f'Path({str(pid_file)!r}).write_text(str(child.pid))\n'
+        'print("Public URL: https://rc-noblk.radeon.firstdg.ai", flush=True)\n'
+        'print(f"FRPC PID: {child.pid}", flush=True)\n',
+        encoding='utf-8',
+    )
+    started = time.monotonic()
+    code, output, live_proc = start_tunnel._run_rc_command(
+        [sys.executable, str(script)], tmp_path / 'tunnel.log', timeout=10.0, wait_for_url=True
+    )
+    elapsed = time.monotonic() - started
+    try:
+        assert code == 0
+        assert live_proc is None
+        assert elapsed < 4.0, f'_run_rc_command blocked on inherited grandchild stdio ({elapsed:.2f}s)'
+        parsed = start_tunnel._parse_rc_tunnel_output(output)
+        assert parsed['url'] == 'https://rc-noblk.radeon.firstdg.ai'
+        assert parsed['pid'] == int(pid_file.read_text(encoding='utf-8'))
+    finally:
+        if pid_file.exists():
+            try:
+                os.kill(int(pid_file.read_text(encoding='utf-8')), 9 if os.name == 'posix' else 15)
+            except OSError:
+                pass
+
+
+def test_run_rc_command_handles_foreground_process_printing_url(tmp_path):
+    import time
+    script = tmp_path / 'fake_fg_rc_tunnel.py'
+    script.write_text(
+        'import time\n'
+        'print("Public URL: https://rc-fg123.radeon.firstdg.ai", flush=True)\n'
+        'time.sleep(30)\n',
+        encoding='utf-8',
+    )
+    started = time.monotonic()
+    code, output, live_proc = start_tunnel._run_rc_command(
+        [sys.executable, str(script)], tmp_path / 'fg-tunnel.log', timeout=10.0, wait_for_url=True
+    )
+    elapsed = time.monotonic() - started
+    try:
+        assert code == 0
+        assert live_proc is not None and live_proc.poll() is None
+        assert elapsed < 5.0
+        assert start_tunnel._parse_rc_tunnel_output(output)['url'] == 'https://rc-fg123.radeon.firstdg.ai'
+    finally:
+        if live_proc is not None:
+            start_services.stop_process(live_proc)
+
+
+def test_bootstrap_reuses_healthy_managed_services_and_rejects_foreign_ports(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub('rocm'))
+    class BusyProbe:
+        def __enter__(self): return SimpleNamespace(connect_ex=lambda _: 0)
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(bootstrap.socket, 'socket', lambda: BusyProbe())
+    monkeypatch.setattr(bootstrap.importlib.metadata, 'version', lambda _: '2.10.0+rocm7.2')
+
+    # Unmanaged occupied port must still raise.
+    with pytest.raises(RuntimeError, match='已占用'):
+        bootstrap.main(['--provider', 'amd', '--instance-type', 'gpu', '--work', str(tmp_path)])
+
+    # When our own managed comfy + gateway are alive and healthy, re-running succeeds without setup rerun.
+    (tmp_path / 'comfy.pid').write_text(str(os.getpid()), encoding='utf-8')
+    (tmp_path / 'gateway.pid').write_text(str(os.getpid()), encoding='utf-8')
+    (tmp_path / 'access.json').write_text(json.dumps({'api_key': 'k' * 32}), encoding='utf-8')
+    (tmp_path / 'setup-state.json').write_text(json.dumps({'status': 'ready'}), encoding='utf-8')
+    monkeypatch.setattr(start_services, 'healthy', lambda _: True)
+    setup_calls = []
+    monkeypatch.setattr(bootstrap.subprocess, 'run', lambda *a, **k: setup_calls.append(a))
+    monkeypatch.setattr(start_services, 'start', lambda *a, **k: None)
+    monkeypatch.setattr(start_tunnel, 'start_tunnel', lambda w: (w / 'tunnel.json').write_text(json.dumps({'url': 'https://rc-reused.radeon.firstdg.ai'})) and None)
+    bootstrap.main(['--provider', 'amd', '--instance-type', 'gpu', '--work', str(tmp_path), '--tunnel', '--print-token'])
+    assert setup_calls == []
+    out = capsys.readouterr().out
+    assert 'koma-node://' in out
+    assert json.loads((tmp_path / 'node.json').read_text())['url'] == 'https://rc-reused.radeon.firstdg.ai'
 
 
 @pytest.mark.parametrize('ui', [False, True])

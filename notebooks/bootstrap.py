@@ -90,6 +90,46 @@ def encode_connection_token(receipt):
     return 'koma-node://' + base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
 
 
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == 'posix':
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    return pid == os.getpid()
+
+
+def _managed_service_running(work: Path, name: str, health_url: str) -> bool:
+    pid_file = work / f'{name}.pid'
+    if not pid_file.is_file():
+        return False
+    if name == 'gateway' and not (work / 'access.json').is_file():
+        return False
+    try:
+        pid = int(pid_file.read_text(encoding='utf-8').strip())
+    except (OSError, ValueError):
+        return False
+    if not _pid_alive(pid):
+        return False
+    from colab.start_services import healthy
+    return healthy(health_url)
+
+
+def _setup_already_ready(work: Path) -> bool:
+    state_file = work / 'setup-state.json'
+    if not state_file.is_file():
+        return False
+    try:
+        return json.loads(state_file.read_text(encoding='utf-8')).get('status') == 'ready'
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--provider', required=True, choices=sorted(NOTEBOOK_PROVIDERS))
@@ -104,13 +144,20 @@ def main(argv=None):
     channel = channel_for(args.provider, args.instance_type)
     if sys.platform != 'linux':
         raise RuntimeError('请在平台的 Linux Notebook 终端运行启动器')
-    for port in (8188, 8000):
+    work = args.work.expanduser().resolve()
+    reused = set()
+    for port, name, health_url in (
+        (8188, 'comfy', 'http://127.0.0.1:8188/system_stats'),
+        (8000, 'gateway', 'http://127.0.0.1:8000/health'),
+    ):
         with socket.socket() as probe:
             if probe.connect_ex(('127.0.0.1', port)) == 0:
-                raise RuntimeError(f'端口 {port} 已占用；请先停止该工作区原有服务')
+                if _managed_service_running(work, name, health_url):
+                    reused.add(name)
+                else:
+                    raise RuntimeError(f'端口 {port} 已占用；请先停止该工作区原有服务')
     import torch
     hardware = detect_backend(channel['backend'], torch)
-    work = args.work.expanduser().resolve()
     work.mkdir(parents=True, exist_ok=True, mode=0o700)
     work.chmod(0o700)
     access = access_for(work)
@@ -135,7 +182,8 @@ def main(argv=None):
         os.environ.setdefault('KOMA_GITHUB_PROXY', env['KOMA_GITHUB_PROXY'])
         os.environ.setdefault('HF_ENDPOINT', env['HF_ENDPOINT'])
         os.environ.setdefault('PIP_INDEX_URL', env['PIP_INDEX_URL'])
-    subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
+    if not (reused == {'comfy', 'gateway'} and _setup_already_ready(work) and not args.builtin_models):
+        subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
     if args.with_llm:
         from colab.start_llm import install
@@ -182,12 +230,12 @@ def main(argv=None):
             pass
         print(json.dumps({'status': 'ready', 'channel': channel['label'], **hardware, 'url': url,
             'node_file': str(work / 'node.json'), 'token_file': str(token_file),
-            'access_file': str(work / 'access.json')}, ensure_ascii=False))
+            'access_file': str(work / 'access.json')}, ensure_ascii=False), flush=True)
         if args.print_token:
-            print()
-            print('=== KOMA 一键连接码（含网关密钥，请勿公开分享）===')
-            print(token)
-            print('==================================================')
+            print(flush=True)
+            print('=== KOMA 一键连接码（含网关密钥，请勿公开分享）===', flush=True)
+            print(token, flush=True)
+            print('==================================================', flush=True)
     except BaseException:
         (work / 'node.json').unlink(missing_ok=True)
         (work / 'node.token').unlink(missing_ok=True)

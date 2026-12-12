@@ -68,7 +68,7 @@ def start(name, command, cwd, env, health_url, *, work=None):
     work = work or WORK
     log_path = work / (name + '.log')
     with log_path.open('ab') as log:
-        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log,
+        process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
     pid_file = work / (name + '.pid')
     try:

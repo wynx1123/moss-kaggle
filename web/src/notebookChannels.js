@@ -67,7 +67,10 @@ export function buildBootstrapCommand(channel, options = {}) {
   const proxy = options.useProxy === false ? '' : (options.githubProxy ?? DEFAULT_GITHUB_PROXY).replace(/\/+$/, '');
   const cloneUrl = proxy ? `${proxy}/${repoUrl}` : repoUrl;
   const dir = options.repoDir || 'moss-kaggle';
-  return `if [ -f notebooks/bootstrap.py ]; then git pull --ff-only || true; elif [ -d ${dir}/.git ]; then cd ${dir} && (git pull --ff-only || true); else git clone --depth 1 -b ${branch} ${cloneUrl} ${dir} && cd ${dir}; fi && ${runCmd}`;
+  const cloneCmd = proxy
+    ? `(git clone --depth 1 -b ${branch} ${cloneUrl} ${dir} || git clone --depth 1 -b ${branch} ${repoUrl} ${dir})`
+    : `git clone --depth 1 -b ${branch} ${repoUrl} ${dir}`;
+  return `if [ -f notebooks/bootstrap.py ]; then ([ -d .git ] && (git pull --ff-only || true) || true); elif [ -f ${dir}/notebooks/bootstrap.py ]; then cd ${dir} && ([ -d .git ] && (git pull --ff-only || true) || true); else ${cloneCmd} && cd ${dir}; fi && ${runCmd}`;
 }
 
 export function importedNode(value) {
