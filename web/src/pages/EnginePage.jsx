@@ -22,6 +22,7 @@ export default function EnginePage({
   notebookEntry,
   onCloseNotebook,
   onSelectNotebook,
+  onSelectChannel,
   onOpenProbe,
   onOpenDownload,
   onOpenDrive,
@@ -360,6 +361,26 @@ export default function EnginePage({
     ? Boolean(managed && (!editableSetup || (engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready)))
     : Boolean(managed);
 
+  const channelButtons = [
+    ['kaggle', 'Kaggle'],
+    ['colab', 'Colab'],
+    ['modelscope', '魔搭'],
+    ['amd', 'AMD'],
+  ];
+
+  const handlePickChannel = (key) => {
+    if (onSelectChannel) {
+      onSelectChannel(key);
+      return;
+    }
+    if (key === 'modelscope' || key === 'amd') {
+      onSelectNotebook?.({ provider: key });
+    } else {
+      onCloseNotebook?.();
+      void onSwitchProvider?.(key);
+    }
+  };
+
   if (notebookEntry) {
     const activeNb = notebookEntry.provider === 'amd' ? 'amd' : 'modelscope';
     return (
@@ -368,18 +389,19 @@ export default function EnginePage({
           <div>
             <h1>{activeNb === 'amd' ? 'AMD Radeon Cloud 工作台' : '魔搭 ModelScope 工作台'}</h1>
             <p className="ms-hint" style={{ margin: '2px 0 0' }}>
-              独立 Notebook 算力接入、在线测活与一键模型下发
+              多平台可同时开机共存（如 AMD 生图 + 魔搭 LLM），统一通过下方 Koma 工作台管理模型与调度
             </p>
           </div>
           <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <div className="ms-provider-switch" style={{ padding: 2 }}>
-              {[['modelscope', '魔搭'], ['amd', 'AMD Radeon']].map(([key, label]) => (
+            <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
+              {channelButtons.map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
                   className={`ms-provider-btn ${activeNb === key ? 'active' : ''}`}
                   style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                  onClick={() => onSelectNotebook?.({ provider: key })}
+                  disabled={switchingProvider && (key === 'kaggle' || key === 'colab')}
+                  onClick={() => handlePickChannel(key)}
                 >
                   {label}
                 </button>
@@ -390,9 +412,6 @@ export default function EnginePage({
                 <Cloud size={13} /> Drive 模型库
               </button>
             )}
-            <button type="button" className="ms-btn ms-btn-sm" onClick={onCloseNotebook}>
-              返回 Kaggle / Colab 引擎
-            </button>
           </div>
         </div>
         <NodePool
@@ -418,25 +437,26 @@ export default function EnginePage({
     <div className="ms-stack">
       <div className="ms-page-head">
         <div>
-          <h1>GPU 引擎与电源策略</h1>
+          <h1>{isColab ? 'Colab GPU 引擎与电源策略' : 'Kaggle GPU 引擎与电源策略'}</h1>
+          <p className="ms-hint" style={{ margin: '2px 0 0' }}>
+            切换渠道仅切换当前配置视图，不会关闭已在线的其他平台机器
+          </p>
         </div>
-        <div className="ms-row">
-          {editableSetup && onSwitchProvider && (
-            <div className="ms-provider-switch" style={{ padding: 2 }}>
-              {['kaggle', 'colab'].map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`ms-provider-btn ${provider === key ? 'active' : ''}`}
-                  style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                  disabled={switchingProvider}
-                  onClick={() => void onSwitchProvider(key)}
-                >
-                  {key === 'colab' ? 'Colab' : 'Kaggle'}
-                </button>
-              ))}
-            </div>
-          )}
+        <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
+            {channelButtons.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`ms-provider-btn ${provider === key ? 'active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                disabled={switchingProvider && (key === 'kaggle' || key === 'colab')}
+                onClick={() => handlePickChannel(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           {isCloudflare && (
             <>
               <a className="ms-btn ms-btn-sm" href="setup"><Sliders size={13} /> 配置引擎</a>

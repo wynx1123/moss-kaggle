@@ -325,3 +325,52 @@ def test_panel_drive_models_route_handles_unconfigured_and_dispatch(services, mo
     assert dispatched['body']['source'] == 'url'
     assert dispatched['body']['url'] == 'https://drive.usercontent.google.com/download?id=1ZxYvWuTsRqPoNmLk&export=download&confirm=t'
     assert dispatched['body']['target_dir'] == 'diffusion_models'
+
+
+def test_multi_platform_coexistence_routes_image_to_amd_and_llm_to_modelscope(services, monkeypatch):
+    _, panel = services
+    client = _authed_client(panel)
+
+    amd_res = client.post('/api/studio/nodes', json={
+        'name': 'AMD W7900D 生图机',
+        'provider': 'amd',
+        'instance_type': 'gpu',
+        'url': 'https://rc-amd-draw.radeon.firstdg.ai',
+        'api_key': 'amd-secret-key-1234567890',
+        'capabilities': ['image', 'video'],
+        'vram_gb': 48,
+    })
+    ms_res = client.post('/api/studio/nodes', json={
+        'name': '魔搭 LLM 副驾驶',
+        'provider': 'modelscope',
+        'instance_type': 'gpu',
+        'url': 'https://ms-llm.example.com',
+        'api_key': 'ms-secret-key-1234567890',
+        'capabilities': ['llm'],
+        'vram_gb': 24,
+    })
+    assert amd_res.status_code == 200 and ms_res.status_code == 200
+    amd_id = amd_res.json()['item']['id']
+    ms_id = ms_res.json()['item']['id']
+
+    # Mark both online simultaneously
+    original_client = httpx.Client
+
+    def fake_health(request: httpx.Request):
+        host = request.url.host
+        if 'radeon.firstdg.ai' in host:
+            return httpx.Response(200, json={'status': 'ok', 'comfy_ready': True, 'capabilities': ['image', 'video'], 'vram_total_gb': 48})
+        return httpx.Response(200, json={'status': 'ok', 'llm_ready': True, 'capabilities': ['llm'], 'vram_total_gb': 24})
+
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: original_client(transport=httpx.MockTransport(fake_health), **kw))
+    assert client.post('/api/studio/probe', json={}).status_code == 200
+
+    # Image routing selects AMD node; explicit node_id selects target cleanly
+    picked_img = panel.STUDIO.select_node({'mode': 'image', 'node_id': amd_id}, node_id=amd_id)
+    assert picked_img['id'] == amd_id
+    picked_llm = panel.STUDIO.select_node({'mode': 'llm', 'needs_llm': True, 'node_id': ms_id}, node_id=ms_id)
+    assert picked_llm['id'] == ms_id
+
+    # Explicit primary bypasses pool
+    assert panel.STUDIO.uses_pool({'route_requirements': {'node_id': 'primary', 'mode': 'image'}}) is False
+    assert panel.STUDIO.uses_pool({'route_requirements': {'node_id': amd_id, 'mode': 'image'}}) is True

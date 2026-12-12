@@ -2161,3 +2161,67 @@ body.ms-v2-host > #btnAppearance { display: none !important; }
   gap: 6px;
   flex-wrap: wrap;
 }
+
+.ms-provider-switch-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.ms-provider-switch-4 .ms-provider-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 4px;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.ms-creation-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.ms-creation-bar .ms-creation-tabs {
+  margin-bottom: 0;
+}
+
+.ms-route-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-route-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  font-size: 12px;
+  color: var(--ms-ink-2);
+}
+
+.ms-route-picker span {
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ms-route-picker .ms-select {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  font-size: 12px;
+  width: auto;
+  min-width: 118px;
+  max-width: 210px;
+  box-shadow: none;
+}

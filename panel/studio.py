@@ -106,7 +106,7 @@ def _endpoint(value):
 
 
 def validate_requirements(value):
-    if not isinstance(value, dict) or any(k not in ('min_vram', 'needs_video', 'needs_llm', 'mode', 'preferred_models') for k in value):
+    if not isinstance(value, dict) or any(k not in ('min_vram', 'needs_video', 'needs_llm', 'mode', 'node_id', 'preferred_models') for k in value):
         raise StudioError(400, '节点路由条件无效')
     out = {'min_vram': _number(value.get('min_vram', 0), 'min_vram', 0, 2048),
            'needs_video': _boolean(value.get('needs_video', False), 'needs_video'),
@@ -115,6 +115,8 @@ def validate_requirements(value):
     if mode not in ('image', 'video', 'llm', 'cheapest', 'balanced'):
         raise StudioError(400, '路由 mode 无效')
     out['mode'] = mode
+    if value.get('node_id') is not None:
+        out['node_id'] = _text(value['node_id'], 'node_id', 100, False)
     if 'preferred_models' in value:
         models = value['preferred_models']
         if not isinstance(models, list) or len(models) > 20 or any(not isinstance(m, str) or len(m) > 240 for m in models):
@@ -1242,11 +1244,15 @@ class StudioService:
                 forwarded[key] = body[key]
         requirements = body.get('route_requirements')
         selected_node_id = body.get('node_id')
-        if selected_node_id:
-            selected_node_id = _text(selected_node_id, 'node_id', 100, False)
-            requirements = {**(requirements or {}), 'needs_llm': True, 'mode': 'llm'}
-        if requirements is None and any(node.get('enabled') and 'llm' in node.get('capabilities', []) for node in self.store.listing('nodes')):
-            requirements = {'needs_llm': True, 'mode': 'llm'}
+        if selected_node_id == 'primary':
+            selected_node_id = None
+            requirements = None
+        else:
+            if selected_node_id:
+                selected_node_id = _text(selected_node_id, 'node_id', 100, False)
+                requirements = {**(requirements or {}), 'needs_llm': True, 'mode': 'llm'}
+            if requirements is None and any(node.get('enabled') and 'llm' in node.get('capabilities', []) for node in self.store.listing('nodes')):
+                requirements = {'needs_llm': True, 'mode': 'llm'}
         chat_job = 'chat-' + secrets.token_hex(12)
         url, headers, selected_node = self.reserve_gateway(requirements, chat_job, selected_node_id) if requirements else self.gateway()
         client = response = None
@@ -1702,6 +1708,9 @@ class StudioService:
         return form
 
     def uses_pool(self, snapshot):
+        reqs = snapshot.get('route_requirements') or {}
+        if reqs.get('node_id') == 'primary':
+            return False
         capability = 'video' if snapshot.get('job_type') in ('video', 'seedvr2') else 'image'
         return bool(snapshot.get('route_requirements')) or any(
             node.get('enabled') and capability in node.get('capabilities', [])

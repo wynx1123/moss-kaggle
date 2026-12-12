@@ -4,6 +4,7 @@ import { getRecord, listRecords, budgetBlocked } from './studio-store.js';
 import { selectNode, externalQueueRuntime, emitStudioEvent, routeRequirements } from './studio-pool.js';
 
 function usesPool(snapshot, nodes) {
+  if (snapshot.route_requirements?.node_id === 'primary') return false;
   const capability = ['video','seedvr2'].includes(snapshot.job_type) ? 'video' : 'image';
   return Boolean(snapshot.route_requirements) || nodes.some(node => node.enabled !== false && node.capabilities?.includes(capability));
 }

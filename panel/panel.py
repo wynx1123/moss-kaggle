@@ -1348,7 +1348,8 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
         if STUDIO.uses_pool(snap):
             inferred = {'needs_video': snap.get('job_type') in ('video', 'seedvr2'),
                         'mode': 'video' if snap.get('job_type') in ('video', 'seedvr2') else 'image'}
-            url, headers, node = STUDIO.reserve_gateway(requirements or inferred, job_id)
+            req_node_id = (requirements or {}).get('node_id')
+            url, headers, node = STUDIO.reserve_gateway(requirements or inferred, job_id, node_id=req_node_id)
             _GATEWAY_CONTEXT.key = headers['Authorization'][7:]
             QUEUE_STORE.update_progress(job_id, {'phase': '派发至 ' + node['name'], 'percent': 5, 'node_id': node['id']})
         if not url:

@@ -45,6 +45,14 @@ import DriveModelsModal from './components/DriveModelsModal.jsx';
 
 const DRAFT_KEY = 'koma.studio.draft.v2';
 const ARTIST_SEL_KEY = 'koma.artist.selected.v2';
+const MEDIA_NODE_KEY = 'koma.route.media_node.v1';
+const LLM_NODE_KEY = 'koma.route.llm_node.v1';
+const CHANNEL_TABS = [
+  { id: 'kaggle', label: 'Kaggle' },
+  { id: 'colab', label: 'Colab' },
+  { id: 'modelscope', label: '魔搭' },
+  { id: 'amd', label: 'AMD' },
+];
 
 const DEFAULT_FORM = {
   mode: 'txt2img',
@@ -94,6 +102,13 @@ export default function App() {
   const [powerData, setPowerData] = useState(null);
   const [engineSetup, setEngineSetup] = useState(null);
   const [notebookEntry, setNotebookEntry] = useState(null);
+  const [poolNodes, setPoolNodes] = useState([]);
+  const [mediaNodeId, setMediaNodeId] = useState(() => {
+    try { return localStorage.getItem(MEDIA_NODE_KEY) || ''; } catch { return ''; }
+  });
+  const [llmNodeId, setLlmNodeId] = useState(() => {
+    try { return localStorage.getItem(LLM_NODE_KEY) || ''; } catch { return ''; }
+  });
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [workflowState, setWorkflowState] = useState({ names: [], active: null, online: false, runtime_verified: false, sync_state: 'builtin' });
 
@@ -165,14 +180,42 @@ export default function App() {
   // Poll status & power settings
   const refreshStatus = useCallback(async () => {
     try {
-      const [st, pw] = await Promise.all([
+      const [st, pw, nd] = await Promise.all([
         StudioApi.getStatus(),
         StudioApi.getPowerSettings().catch(() => null),
+        StudioApi.listStudioItems('nodes').catch(() => null),
       ]);
       setStatus(st);
       if (pw) setPowerData(pw);
+      if (Array.isArray(nd?.items)) setPoolNodes(nd.items);
     } catch {}
   }, []);
+
+  const selectMediaNode = useCallback((nextId) => {
+    setMediaNodeId(nextId);
+    try {
+      if (nextId) localStorage.setItem(MEDIA_NODE_KEY, nextId);
+      else localStorage.removeItem(MEDIA_NODE_KEY);
+    } catch {}
+  }, []);
+
+  const selectLlmNode = useCallback((nextId) => {
+    setLlmNodeId(nextId);
+    try {
+      if (nextId) localStorage.setItem(LLM_NODE_KEY, nextId);
+      else localStorage.removeItem(LLM_NODE_KEY);
+    } catch {}
+  }, []);
+
+  const handleSelectChannel = useCallback((channelId) => {
+    if (channelId === 'modelscope' || channelId === 'amd') {
+      setNotebookEntry({ provider: channelId });
+      setTab('engine');
+      return;
+    }
+    setNotebookEntry(null);
+    void handleSwitchProvider(channelId);
+  }, [handleSwitchProvider]);
 
   const refreshWorkflows = useCallback(async () => {
     try {
@@ -547,6 +590,7 @@ export default function App() {
       upscale: Boolean(form.upscale),
       artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
       wf: workflowState.active || null,
+      ...(mediaNodeId ? { route_requirements: { node_id: mediaNodeId, mode: 'image' } } : {}),
       ...(mode !== 'txt2img' && editParent ? { parent_id: editParent, operation: mode } : { operation: form.upscale ? 'upscale' : 'txt2img' }),
     }));
     enqueueSnapshots(batch);
@@ -560,6 +604,9 @@ export default function App() {
   const handleSubmitMedia = async snapshot => {
     if (!durableQueue) throw new Error('服务端持久队列尚未连接');
     try { snapshot = { ...snapshot, workflow_values: normalizeWorkflowForm(await StudioApi.getWorkflowForm(snapshot.wf)).values }; } catch {}
+    if (mediaNodeId && !snapshot.route_requirements) {
+      snapshot = { ...snapshot, route_requirements: { node_id: mediaNodeId, needs_video: true, mode: 'video' } };
+    }
     const response = await StudioApi.enqueueQueue([{ title: snapshot.title, snapshot }]);
     if (response?.queue?.items) setJobs(response.queue.items);
     else await refreshServerQueue();
@@ -1209,6 +1256,11 @@ export default function App() {
   const phaseShort = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.phaseLabel)
     ? window.KomaRuntimeStatus.phaseLabel(status || {}, edgeConfig)
     : ({ ready: '就绪', off: '已关机', booting: '开机中', deploying: '部署中', stopping: '停止中', error: '异常' }[phase] || '检查中');
+  const activeChannelId = notebookEntry?.provider || currentProvider;
+  const onlinePoolNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && n.health?.online), [poolNodes]);
+  const totalOnlineMachines = (phase === 'ready' ? 1 : 0) + onlinePoolNodes.length;
+  const mediaSelectableNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && ((n.capabilities || []).includes('image') || (n.capabilities || []).includes('video'))), [poolNodes]);
+  const llmSelectableNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && (n.capabilities || []).includes('llm')), [poolNodes]);
 
   return (
     <div className="ms-shell">
@@ -1222,44 +1274,52 @@ export default function App() {
           <span className="ms-ver-pill">v2.3</span>
         </div>
 
-        {/* Kaggle / Colab Dual Platform Switcher */}
-        <div className="ms-provider-switch" role="navigation" aria-label="GPU 平台切换">
-          {['kaggle', 'colab'].map((key) => {
-            const href = providerLinks[key];
-            const active = currentProvider === key;
-            const label = key === 'colab' ? 'Colab' : 'Kaggle';
-            return href && !active ? (
-              <a key={key} href={href} className="ms-provider-btn">{label}</a>
+        {/* Unified 4-Channel Switcher (coexisting multi-platform machines) */}
+        <div className="ms-provider-switch ms-provider-switch-4" role="navigation" aria-label="四大算力渠道切换">
+          {CHANNEL_TABS.map(({ id, label }) => {
+            const href = (id === 'kaggle' || id === 'colab') ? providerLinks[id] : '';
+            const active = activeChannelId === id;
+            const hasOnline = (id === currentProvider && phase === 'ready')
+              || onlinePoolNodes.some(n => n.provider === id);
+            return href && id !== currentProvider ? (
+              <a key={id} href={href} className={`ms-provider-btn ${active ? 'active' : ''}`}>
+                {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
+                {label}
+              </a>
             ) : (
               <button
-                key={key}
+                key={id}
                 type="button"
                 className={`ms-provider-btn ${active ? 'active' : ''}`}
-                disabled={switchingProvider}
-                onClick={() => void handleSwitchProvider(key)}
+                disabled={switchingProvider && (id === 'kaggle' || id === 'colab')}
+                onClick={() => handleSelectChannel(id)}
               >
+                {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
                 {label}
               </button>
             );
           })}
         </div>
 
-        {/* Live GPU Status Pill */}
-        <div className="ms-provider-switch" role="navigation" aria-label="Notebook 渠道接入">
-          {[['modelscope', '魔搭'], ['amd', 'AMD Radeon']].map(([provider, label]) => (
-            <button key={provider} type="button" className={`ms-provider-btn ${notebookEntry?.provider === provider && tab === 'engine' ? 'active' : ''}`}
-              onClick={() => { setNotebookEntry({ provider }); setTab('engine'); }}>{label}</button>
-          ))}
-        </div>
-        <div className="ms-gpu-pill" onClick={() => setTab('engine')} style={{ cursor: 'pointer' }}>
+        {/* Multi-Platform Live Status Pill */}
+        <div className="ms-gpu-pill" onClick={() => setTab(onlinePoolNodes.length > 0 ? 'probe' : 'engine')} style={{ cursor: 'pointer' }}>
           <div className="ms-gpu-pill-top">
             <span className="ms-row" style={{ gap: 6 }}>
-              <span className={`ms-dot ${phase}`} />
-              {currentProvider === 'colab' ? 'Colab GPU' : 'Kaggle GPU'}
+              <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} />
+              {totalOnlineMachines > 0
+                ? `多平台在线 (${totalOnlineMachines})`
+                : (currentProvider === 'colab' ? 'Colab GPU' : 'Kaggle GPU')}
             </span>
-            <span className="ms-tag">{phaseShort}</span>
+            <span className="ms-tag">{totalOnlineMachines > 0 ? '并行就绪' : phaseShort}</span>
           </div>
-          <span className="ms-gpu-pill-sub">{status?.detail || (phase === 'off' ? '点击进入引擎页启动' : '实时状态已同步')}</span>
+          <span className="ms-gpu-pill-sub">
+            {totalOnlineMachines > 0
+              ? [
+                  ...(phase === 'ready' ? [currentProvider === 'colab' ? 'Colab' : 'Kaggle'] : []),
+                  ...onlinePoolNodes.map(n => n.name),
+                ].join(' · ')
+              : (status?.detail || (phase === 'off' ? '点击进入引擎页启动或接入节点' : '实时状态已同步'))}
+          </span>
         </div>
 
         {/* Main Navigation */}
@@ -1303,24 +1363,29 @@ export default function App() {
 
       {/* Mobile Top Bar */}
       <header className="ms-mobile-header">
-        <div className="ms-row" style={{ gap: 8 }}>
+        <div className="ms-row" style={{ gap: 8, minWidth: 0 }}>
           <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>Koma</strong>
-          <div className="ms-provider-switch" style={{ padding: 2 }}>
-            {['kaggle', 'colab'].map((key) => {
-              const href = providerLinks[key];
-              const active = currentProvider === key;
-              const label = key === 'colab' ? 'Colab' : 'Kaggle';
-              return href && !active ? (
-                <a key={key} href={href} className="ms-provider-btn" style={{ padding: '3px 7px', fontSize: '0.72rem' }}>{label}</a>
+          <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
+            {CHANNEL_TABS.map(({ id, label }) => {
+              const href = (id === 'kaggle' || id === 'colab') ? providerLinks[id] : '';
+              const active = activeChannelId === id;
+              const hasOnline = (id === currentProvider && phase === 'ready')
+                || onlinePoolNodes.some(n => n.provider === id);
+              return href && id !== currentProvider ? (
+                <a key={id} href={href} className={`ms-provider-btn ${active ? 'active' : ''}`} style={{ padding: '3px 7px', fontSize: '0.72rem' }}>
+                  {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
+                  {label}
+                </a>
               ) : (
                 <button
-                  key={key}
+                  key={id}
                   type="button"
                   className={`ms-provider-btn ${active ? 'active' : ''}`}
                   style={{ padding: '3px 7px', fontSize: '0.72rem' }}
-                  disabled={switchingProvider}
-                  onClick={() => void handleSwitchProvider(key)}
+                  disabled={switchingProvider && (id === 'kaggle' || id === 'colab')}
+                  onClick={() => handleSelectChannel(id)}
                 >
+                  {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
                   {label}
                 </button>
               );
@@ -1328,8 +1393,14 @@ export default function App() {
           </div>
         </div>
         <div className="ms-row" style={{ gap: 5 }}>
-          <button type="button" className="ms-chip" style={{ padding: '3px 8px', fontSize: '0.72rem' }} onClick={() => setTab('engine')}>
-            <span className={`ms-dot ${phase}`} style={{ width: 6, height: 6 }} /> {phaseShort}
+          <button
+            type="button"
+            className="ms-chip"
+            style={{ padding: '3px 8px', fontSize: '0.72rem' }}
+            onClick={() => setTab(totalOnlineMachines > 0 ? 'probe' : 'engine')}
+          >
+            <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} style={{ width: 6, height: 6 }} />
+            {totalOnlineMachines > 0 ? `${totalOnlineMachines} 台在线` : phaseShort}
           </button>
           <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" style={{ padding: 5 }} onClick={openAppearance} aria-label="外观设置">
             <Palette size={15} />
@@ -1337,18 +1408,47 @@ export default function App() {
         </div>
       </header>
 
-      <div className="ms-mobile-header" style={{ justifyContent: 'flex-start', gap: 8, position: 'static', height: 'auto', padding: '8px 12px' }}>
-        {[['modelscope', '接入魔搭'], ['amd', '接入 AMD Radeon']].map(([provider, label]) => (
-          <button key={provider} type="button" className="ms-btn ms-btn-sm"
-            onClick={() => { setNotebookEntry({ provider }); setTab('engine'); }}>{label}</button>
-        ))}
-      </div>
-
       {/* Main View Area */}
       <main className="ms-main">
-        {tab === 'draw' && <div className="ms-creation-tabs" role="tablist" aria-label="创作工坊">{[['image','图像'],['video','视频'],['seedvr2','精修'],['chat','对话']].map(([id,label],index)=><button key={id} type="button" role="tab" aria-selected={creationMode===id} className={creationMode===id?'active':''} onClick={()=>setCreationMode(id)}>{label}<span>{String(index+1).padStart(2,'0')}</span></button>)}</div>}
+        {tab === 'draw' && (
+          <div className="ms-creation-bar">
+            <div className="ms-creation-tabs" role="tablist" aria-label="创作工坊">
+              {[['image','图像'],['video','视频'],['seedvr2','精修'],['chat','对话']].map(([id,label],index)=>(
+                <button key={id} type="button" role="tab" aria-selected={creationMode===id} className={creationMode===id?'active':''} onClick={()=>setCreationMode(id)}>
+                  {label}<span>{String(index+1).padStart(2,'0')}</span>
+                </button>
+              ))}
+            </div>
+            <div className="ms-route-bar" aria-label="多平台并行算力分配">
+              <label className="ms-route-picker">
+                <span>生图/视频</span>
+                <select className="ms-select" value={mediaNodeId} onChange={e => selectMediaNode(e.target.value)}>
+                  <option value="">自动调度（默认）</option>
+                  <option value="primary">主引擎 · {currentProvider === 'colab' ? 'Colab' : 'Kaggle'}{phase === 'ready' ? '（在线）' : ''}</option>
+                  {mediaSelectableNodes.map(n => (
+                    <option key={n.id} value={n.id}>
+                      {n.name}{n.health?.online ? `（在线 · ${n.health?.vram_total_gb ?? n.health?.vram_gb ?? n.vram_gb ?? 0}G）` : '（离线）'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="ms-route-picker">
+                <span>LLM 对话</span>
+                <select className="ms-select" value={llmNodeId} onChange={e => selectLlmNode(e.target.value)}>
+                  <option value="">自动调度（默认）</option>
+                  <option value="primary">主引擎 · {currentProvider === 'colab' ? 'Colab' : 'Kaggle'}{phase === 'ready' ? '（在线）' : ''}</option>
+                  {llmSelectableNodes.map(n => (
+                    <option key={n.id} value={n.id}>
+                      {n.name}{n.health?.online ? '（在线）' : '（离线）'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        )}
         {tab === 'draw' && creationMode !== 'chat' && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
-        {tab === 'draw' && creationMode === 'chat' && <ChatPage onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>}
+        {tab === 'draw' && creationMode === 'chat' && <ChatPage llmNodeId={llmNodeId} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>}
         {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
         {tab === 'draw' && creationMode === 'image' && (
           <DrawPage
@@ -1464,6 +1564,7 @@ export default function App() {
             notebookEntry={notebookEntry}
             onCloseNotebook={() => setNotebookEntry(null)}
             onSelectNotebook={setNotebookEntry}
+            onSelectChannel={handleSelectChannel}
             onOpenProbe={() => setTab('probe')}
             onOpenDownload={(node) => setDownloadNode(node)}
             onOpenDrive={() => setDriveModalNodes([])}
@@ -1594,6 +1695,7 @@ export default function App() {
             artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
             wf: workflowState.active || null,
             loras: buildStoryboardLoraPayload(loraSlots, characterCard),
+            ...(mediaNodeId ? { route_requirements: { node_id: mediaNodeId, mode: 'image' } } : {}),
             ...(referenceImage ? { mode: 'img2img', init_image: referenceImage, denoise: Number(form.denoise ?? 0.72), parent_id: referenceParent, operation: 'img2img' } : { operation: 'txt2img' }),
           }));
           enqueueSnapshots(snapshots);

@@ -20,7 +20,7 @@ function loadPresets() {
   }
 }
 
-export default function ModelSwitcherBar({ kind = 'llm', currentModel = '', workflowName = '', onSelectModel, onToast, onBusyChange }) {
+export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentModel = '', workflowName = '', onSelectModel, onToast, onBusyChange }) {
   const [open, setOpen] = useState(false);
   const [cache, setCache] = useState(null);
   const [r2Items, setR2Items] = useState([]);
@@ -56,8 +56,8 @@ export default function ModelSwitcherBar({ kind = 'llm', currentModel = '', work
         })
         : Promise.resolve(null);
       const [cacheRes, llmRes, workflowRes] = await Promise.all([
-        StudioApi.getCacheStatus().catch(() => null),
-        kind === 'llm' ? StudioApi.getLlmStatus().catch(() => null) : Promise.resolve(null),
+        StudioApi.getCacheStatus(nodeId).catch(() => null),
+        kind === 'llm' ? StudioApi.getLlmStatus(nodeId).catch(() => null) : Promise.resolve(null),
         workflowPromise,
       ]);
       const r2Res = cloudflareDeployment ? await StudioApi.listR2ModelCache().catch(() => null) : null;
@@ -73,7 +73,7 @@ export default function ModelSwitcherBar({ kind = 'llm', currentModel = '', work
 
   useEffect(() => {
     if (open) void refresh();
-  }, [open, workflowName, kind]);
+  }, [open, workflowName, kind, nodeId]);
 
   useEffect(() => {
     onBusyChange?.(Boolean(busy));
@@ -180,6 +180,7 @@ export default function ModelSwitcherBar({ kind = 'llm', currentModel = '', work
           trust_on_first_use: !entry.sha256 && trustOnFirstUse,
         };
         if (entry.url) payload.url = entry.url;
+        if (nodeId) payload.node_id = nodeId;
         const result = await StudioApi.switchLlm(payload);
         setLlm(result);
         if (result?.config?.sha256) presetEntry = { ...entry, sha256: result.config.sha256, trust_on_first_use: false };
@@ -201,7 +202,7 @@ export default function ModelSwitcherBar({ kind = 'llm', currentModel = '', work
     setBusy('persist:' + name);
     setError('');
     try {
-      const res = await StudioApi.persistModelCache(name);
+      const res = await StudioApi.persistModelCache(name, nodeId);
       onToast?.(res.cached ? `Drive 已存在：${name}` : `已持久化到 Drive：${name}`, 'good');
     } catch (failure) {
       setError(failure.message);

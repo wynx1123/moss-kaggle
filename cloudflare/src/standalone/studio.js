@@ -188,7 +188,12 @@ async function chat(context, body, management) {
     else conversation = { id: newId('chat'), title: input.find(item => item.role === 'user')?.content.slice(0, 60) || '新对话' };
     conversation = await saveRecord(context.env, 'conversations', conversation.id, { ...conversation, messages: input, model: body.model || conversation.model || '' });
   }
-  let nodeId = body.node_id || ''; if (!nodeId && (await listRecords(context.env, 'nodes')).some(node => node.enabled !== false && node.capabilities?.includes('llm'))) nodeId = (await selectNode(context, { ...(body.route_requirements || {}), needs_llm: true, mode: 'llm' })).id;
+  let nodeId = body.node_id || '';
+  if (nodeId === 'primary') {
+    nodeId = '';
+  } else if (!nodeId && (await listRecords(context.env, 'nodes')).some(node => node.enabled !== false && node.capabilities?.includes('llm'))) {
+    nodeId = (await selectNode(context, { ...(body.route_requirements || {}), needs_llm: true, mode: 'llm' })).id;
+  }
   const upstreamBody = { messages: input, model: body.model || 'local-llm', stream };
   for (const key of ['temperature','top_p','max_tokens','stop','seed','frequency_penalty','presence_penalty','stream_options']) if (body[key] !== undefined) upstreamBody[key] = body[key];
   const response = await gpu(context, '/v1/chat/completions', 'POST', upstreamBody, nodeId);
