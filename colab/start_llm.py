@@ -5,15 +5,65 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 LLAMA_REVISION = '0a59041a37667478c8dd35f5b37ed264455372ef'
+LLAMA_PYPI_PACKAGE = 'llama-cpp-python==0.3.38'
+LLAMA_PYPI_TAG = 'pypi-0.3.38-qwen4'
+
+
+def _patch_qwen4_vocab(source: Path) -> bool:
+    vocab = source / 'src/llama-vocab.cpp'
+    if not vocab.is_file():
+        return False
+    text = vocab.read_text(encoding='utf-8', errors='replace')
+    if 'tokenizer_pre == "qwen4"' in text:
+        return False
+    pattern = r'(tokenizer_pre == "qwen35"\)\s*\{\s*pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;\s*clean_spaces = false;)'
+    replacement = (
+        r'\1\n'
+        '        } else if (tokenizer_pre == "qwen4") {\n'
+        '            pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;\n'
+        '            ignore_merges = true;\n'
+        '            clean_spaces = false;'
+    )
+    updated, count = re.subn(pattern, replacement, text, count=1)
+    if count:
+        vocab.write_text(updated, encoding='utf-8')
+        return True
+    return False
+
+
+def _extract_pypi_llama_source(work: Path, source: Path, run_kwargs: dict) -> None:
+    staging = work / '_llama_pypi_sdist'
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [sys.executable, '-m', 'pip', 'download', '--no-deps', '--no-binary', ':all:',
+         '-d', str(staging), LLAMA_PYPI_PACKAGE],
+        **run_kwargs,
+    )
+    archives = sorted(staging.glob('llama_cpp_python-*.tar.gz'))
+    if not archives:
+        raise RuntimeError(f'未能在 PyPI 源下载到 {LLAMA_PYPI_PACKAGE} 源码包')
+    with tarfile.open(archives[0], 'r:gz') as archive:
+        archive.extractall(staging)
+    vendored = next(staging.glob('llama_cpp_python-*/vendor/llama.cpp'), None)
+    if vendored is None or not (vendored / 'CMakeLists.txt').is_file():
+        raise RuntimeError(f'{LLAMA_PYPI_PACKAGE} 源码包中缺少 vendor/llama.cpp')
+    if source.exists():
+        shutil.rmtree(source, ignore_errors=True)
+    shutil.move(str(vendored), str(source))
+    shutil.rmtree(staging, ignore_errors=True)
 
 
 def _runtime_files(directory):
@@ -60,10 +110,11 @@ def install(work, *, cpu=False, backend=None, env=None):
     if backend not in ('cpu', 'cuda', 'rocm'):
         raise ValueError('Unsupported llama.cpp backend')
     run_env = dict(os.environ) if env is None else dict(env)
+    use_pypi = (run_env.get('KOMA_LLAMA_SOURCE') or '').strip().lower() == 'pypi'
     source = work / 'llama.cpp'
     executable = source / 'build/bin/llama-server'
     stamp = source / '.koma-revision'
-    target_tag = LLAMA_REVISION + '-' + backend
+    target_tag = (LLAMA_PYPI_TAG if use_pypi else LLAMA_REVISION) + '-' + backend
     if executable.is_file() and stamp.is_file() and stamp.read_text() == target_tag:
         return executable
     drive_root = run_env.get('KOMA_DRIVE_ROOT', '').strip()
@@ -75,36 +126,52 @@ def install(work, *, cpu=False, backend=None, env=None):
             stamp.write_text(target_tag)
             return executable
     run_kwargs = {'check': True} if env is None else {'check': True, 'env': run_env}
-    subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], **run_kwargs)
+    if not (shutil.which('cmake') and shutil.which('ninja')):
+        subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], **run_kwargs)
     direct_url = (run_env.get('KOMA_LLAMA_REPO') or '').strip() or 'https://github.com/ggml-org/llama.cpp.git'
-    if not (source / '.git').is_dir():
-        raw_proxies = run_env.get('KOMA_GITHUB_PROXY', '')
-        prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
-        candidates = [f'{prefix}/{direct_url}' for prefix in prefixes] + [direct_url] if direct_url.startswith('https://github.com/') else [direct_url]
-        last_error = None
-        for index, repo_url in enumerate(candidates):
+    if use_pypi:
+        if not (source / 'CMakeLists.txt').is_file():
+            _extract_pypi_llama_source(work, source, run_kwargs)
+    else:
+        if not (source / '.git').is_dir():
+            raw_proxies = run_env.get('KOMA_GITHUB_PROXY', '')
+            prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
+            candidates = [f'{prefix}/{direct_url}' for prefix in prefixes] + [direct_url] if direct_url.startswith('https://github.com/') else [direct_url]
+            last_error = None
+            for index, repo_url in enumerate(candidates):
+                try:
+                    subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', repo_url, str(source)], **run_kwargs)
+                    last_error = None
+                    break
+                except subprocess.CalledProcessError as error:
+                    last_error = error
+                    if source.exists():
+                        shutil.rmtree(source, ignore_errors=True)
+                    if index + 1 < len(candidates):
+                        print(f'llama.cpp mirror clone failed, falling back to {candidates[index + 1]}', flush=True)
+            if last_error is not None:
+                print('llama.cpp git clone failed, falling back to PyPI sdist source...', flush=True)
+                _extract_pypi_llama_source(work, source, run_kwargs)
+                use_pypi = True
+                target_tag = LLAMA_PYPI_TAG + '-' + backend
+        if not use_pypi:
             try:
-                subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', repo_url, str(source)], **run_kwargs)
-                last_error = None
-                break
-            except subprocess.CalledProcessError as error:
-                last_error = error
-                if source.exists():
-                    shutil.rmtree(source, ignore_errors=True)
-                if index + 1 < len(candidates):
-                    print(f'llama.cpp mirror clone failed, falling back to {candidates[index + 1]}', flush=True)
-        if last_error is not None:
-            raise last_error
-    try:
-        subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], **run_kwargs)
-    except subprocess.CalledProcessError:
-        subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', direct_url, LLAMA_REVISION], **run_kwargs)
-    subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], **run_kwargs)
-    subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
-                    '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF',
-                    '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF'),
-                    '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF')], **run_kwargs)
-    subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], **run_kwargs)
+                subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], **run_kwargs)
+            except subprocess.CalledProcessError:
+                subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', direct_url, LLAMA_REVISION], **run_kwargs)
+            subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], **run_kwargs)
+    _patch_qwen4_vocab(source)
+    native_flag = 'ON' if (backend == 'cpu' and run_env.get('KOMA_LLAMA_NATIVE', '1') != '0' and use_pypi) else 'OFF'
+    jobs = str(min(max(os.cpu_count() or 2, 2), 8))
+    cmake_cmd = ['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
+                 '-DCMAKE_BUILD_TYPE=Release', f'-DGGML_NATIVE={native_flag}',
+                 '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF'),
+                 '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF')]
+    if use_pypi:
+        cmake_cmd.extend(['-DLLAMA_CURL=OFF', '-DLLAMA_BUILD_TESTS=OFF', '-DLLAMA_BUILD_EXAMPLES=OFF'])
+    subprocess.run(cmake_cmd, **run_kwargs)
+    subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', jobs], **run_kwargs)
+    stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text(target_tag)
     if drive_root:
         try:

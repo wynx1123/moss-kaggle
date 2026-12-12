@@ -62,7 +62,7 @@ def environment():
         last_error = None
         for index, repo_url in enumerate(candidates):
             try:
-                subprocess.run(['git', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
+                subprocess.run(['git', '-c', 'http.version=HTTP/1.1', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
                 last_error = None
                 break
             except subprocess.CalledProcessError as error:

@@ -164,18 +164,21 @@ def main(argv=None):
     parser.add_argument('--builtin-models', action='store_true', help='下载已校验的 MOSS 数据集，需 ~/.kaggle/kaggle.json')
     parser.add_argument('--workflow', type=Path, help='安装带模型来源的工作流 JSON')
     parser.add_argument('--with-llm', action='store_true', help='编译适配 CPU / CUDA / ROCm 的 llama-server')
-    parser.add_argument('--tunnel', action='store_true', help='启动仅公开网关的 Cloudflare HTTPS 隧道')
+    parser.add_argument('--llm-only', action='store_true', help='仅启动大模型网关（跳过 ComfyUI，适合纯 CPU 或独立 LLM 节点）')
+    parser.add_argument('--tunnel', action='store_true', help='启动仅公开网关的 HTTPS 隧道')
     parser.add_argument('--print-token', action='store_true', help='在终端输出一键连接码（含网关密钥，请勿公开分享）')
     args = parser.parse_args(argv)
+    if args.llm_only:
+        args.with_llm = True
     channel = channel_for(args.provider, args.instance_type)
     if sys.platform != 'linux':
         raise RuntimeError('请在平台的 Linux Notebook 终端运行启动器')
     work = args.work.expanduser().resolve()
     reused = set()
-    for port, name, health_url in (
-        (8188, 'comfy', 'http://127.0.0.1:8188/system_stats'),
-        (8000, 'gateway', 'http://127.0.0.1:8000/health'),
-    ):
+    port_checks = [(8000, 'gateway', 'http://127.0.0.1:8000/health')]
+    if not args.llm_only:
+        port_checks.insert(0, (8188, 'comfy', 'http://127.0.0.1:8188/system_stats'))
+    for port, name, health_url in port_checks:
         with socket.socket() as probe:
             if probe.connect_ex(('127.0.0.1', port)) == 0:
                 if _managed_service_running(work, name, health_url):
@@ -200,7 +203,8 @@ def main(argv=None):
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUNBUFFERED='1',
         KOMA_NOTEBOOK_WORK=str(work), KOMA_TORCH_CONSTRAINTS=str(constraints), PIP_CONSTRAINT=str(constraints),
         KOMA_SKIP_COMFY_TEMPLATES='1',
-        KOMA_DEPLOY_PROFILE='image-lite' if args.builtin_models else 'video')
+        KOMA_LLM_ONLY='1' if args.llm_only else '0',
+        KOMA_DEPLOY_PROFILE='llm-only' if args.llm_only else ('image-lite' if args.builtin_models else 'video'))
     if args.provider in ('amd', 'modelscope'):
         env.setdefault('KOMA_GITHUB_PROXY', 'https://ghfast.top,https://gh-proxy.org')
         env.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
@@ -208,18 +212,37 @@ def main(argv=None):
             env.setdefault('PIP_INDEX_URL', 'https://pypi.tuna.tsinghua.edu.cn/simple')
         env.setdefault('GIT_HTTP_LOW_SPEED_LIMIT', '1024')
         env.setdefault('GIT_HTTP_LOW_SPEED_TIME', '15')
+        if args.provider == 'modelscope':
+            env.setdefault('KOMA_COMFY_REPO', 'https://www.modelscope.cn/wynx1123/ComfyUI.git')
+            env.setdefault('KOMA_LLAMA_SOURCE', 'pypi')
+            env.setdefault('KOMA_LLAMA_KV_Q8', '1')
         os.environ.setdefault('KOMA_GITHUB_PROXY', env['KOMA_GITHUB_PROXY'])
         os.environ.setdefault('HF_ENDPOINT', env['HF_ENDPOINT'])
         if 'PIP_INDEX_URL' in env:
             os.environ.setdefault('PIP_INDEX_URL', env['PIP_INDEX_URL'])
         os.environ.setdefault('GIT_HTTP_LOW_SPEED_LIMIT', env['GIT_HTTP_LOW_SPEED_LIMIT'])
         os.environ.setdefault('GIT_HTTP_LOW_SPEED_TIME', env['GIT_HTTP_LOW_SPEED_TIME'])
-    if not (reused == {'comfy', 'gateway'} and _setup_already_ready(work) and not args.builtin_models):
+    if args.with_llm and not env.get('KOMA_LLAMA_PORT'):
+        for candidate_port in range(8090, 8100):
+            with socket.socket() as probe:
+                if probe.connect_ex(('127.0.0.1', candidate_port)) != 0:
+                    env['KOMA_LLAMA_PORT'] = str(candidate_port)
+                    break
+    if args.llm_only:
+        try:
+            import fastapi, httpx, uvicorn  # noqa: F401
+        except ImportError:
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', str(ROOT / 'requirements.txt'), '-c', str(constraints)], env=env, check=True)
+    elif not (reused == {'comfy', 'gateway'} and _setup_already_ready(work) and not args.builtin_models):
         subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
     if args.with_llm:
-        from colab.start_llm import install
-        env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend'], env=env))
+        existing_llama = (env.get('KOMA_LLAMA_SERVER') or '').strip()
+        if existing_llama and Path(existing_llama).is_file():
+            env['KOMA_LLAMA_SERVER'] = existing_llama
+        else:
+            from colab.start_llm import install
+            env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend'], env=env))
     env.update(COMFY_URL='http://127.0.0.1:8188', KOMA_COMFY_ROOT=str(work / 'ComfyUI'),
         KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
         KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',
@@ -235,10 +258,11 @@ def main(argv=None):
     from colab.start_services import start, stop_process
     children = []
     try:
-        command = [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188', '--dont-print-server']
-        if channel['backend'] == 'cpu':
-            command.append('--cpu')
-        children.append(start('comfy', command, work / 'ComfyUI', env, 'http://127.0.0.1:8188/system_stats', work=work))
+        if not args.llm_only:
+            command = [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188', '--dont-print-server']
+            if channel['backend'] == 'cpu':
+                command.append('--cpu')
+            children.append(start('comfy', command, work / 'ComfyUI', env, 'http://127.0.0.1:8188/system_stats', work=work))
         children.append(start('gateway', [sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1', '--port', '8000'],
             ROOT, env, 'http://127.0.0.1:8000/health', work=work))
         if args.workflow:
@@ -248,9 +272,10 @@ def main(argv=None):
             from colab.start_tunnel import start_tunnel
             children.append(start_tunnel(work))
             url = json.loads((work / 'tunnel.json').read_text())['url']
+        capabilities = ['llm'] if args.llm_only else (['image', 'video'] + (['llm'] if args.with_llm else []))
         receipt = {'name': channel['label'], 'provider': args.provider, 'instance_type': args.instance_type,
             'managed': False, 'url': url, 'api_key': access['api_key'], 'vram_gb': hardware['vram_gb'],
-            'capabilities': ['image', 'video'] + (['llm'] if args.with_llm else []), 'max_concurrency': 1,
+            'capabilities': capabilities, 'max_concurrency': 1,
             'enabled': True}
         private_json(work / 'node.json', receipt)
         token = encode_connection_token(receipt)

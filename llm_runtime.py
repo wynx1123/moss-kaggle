@@ -19,6 +19,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from model_cache import CacheError
 
 
+def _llama_port() -> int:
+    raw = (os.environ.get('KOMA_LLAMA_PORT') or '').strip()
+    if raw:
+        try:
+            port = int(raw)
+            if 1024 <= port <= 65535:
+                return port
+        except ValueError:
+            pass
+    return 8090
+
+
 class LLMError(ValueError):
     pass
 
@@ -89,9 +101,9 @@ class LLMManager:
         if self.process is not None and self.process.poll() is not None and self.phase not in ('stopped', 'error'):
             self.phase = 'error'
         return {'phase': self.phase, 'running': self.phase == 'ready', 'config': self.config,
-                'active_chats': self.active_chats, 'port': 8090,
+                'active_chats': self.active_chats, 'port': _llama_port(),
                 'installed': bool(os.environ.get('KOMA_LLAMA_SERVER') or shutil.which('llama-server')),
-                'install_hint': '安装支持 CUDA 的 llama.cpp llama-server，或设置 KOMA_LLAMA_SERVER 为已验证的可执行文件路径'}
+                'install_hint': '安装支持 CUDA / ROCm / CPU 的 llama.cpp llama-server，或设置 KOMA_LLAMA_SERVER 为已验证的可执行文件路径'}
 
     def image_allowed(self):
         return self.config['mode'] != 'exclusive' or self.phase not in ('starting', 'ready', 'stopping')
@@ -111,11 +123,12 @@ class LLMManager:
                 raise LLMError('请填写 SHA256，或明确启用首次下载指纹锁定')
             permits = 0
             model = None
+            port = _llama_port()
             self.phase = 'starting'
             try:
                 with socket.socket() as occupied:
-                    if occupied.connect_ex(('127.0.0.1',8090)) == 0:
-                        raise LLMError('8090 端口已有进程，未接管；请先停止原服务')
+                    if occupied.connect_ex(('127.0.0.1', port)) == 0:
+                        raise LLMError(f'{port} 端口已有进程，未接管；请先停止原服务')
                 if self.config['mode'] == 'exclusive' and os.environ.get('KOMA_LLM_ONLY') != '1':
                     for _ in self.gateway.COMFY_URLS:
                         await self.gateway.GPU_LOCK.acquire(); permits += 1
@@ -139,19 +152,27 @@ class LLMManager:
                     temporary.replace(self.path)
                 self.model_path = str(Path(model).resolve())
                 self.gateway.MODEL_CACHE.protected.add(str(Path(model).resolve()))
-                command = [executable, '--model', model, '--host', '127.0.0.1', '--port', '8090',
+                command = [executable, '--model', model, '--host', '127.0.0.1', '--port', str(port),
                            '--ctx-size', str(self.config['context_length']), '--n-gpu-layers', str(self.config['gpu_layers']),
                            '--alias', self.config['model']]
+                if os.environ.get('KOMA_LLAMA_THREADS', '').isdigit():
+                    command.extend(['--threads', os.environ['KOMA_LLAMA_THREADS']])
+                if os.environ.get('KOMA_LLAMA_KV_Q8') == '1':
+                    command.extend(['--flash-attn', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0'])
+                proc_env = dict(os.environ)
+                lib_dir = str(Path(executable).resolve().parent)
+                existing_ld = proc_env.get('LD_LIBRARY_PATH', '')
+                proc_env['LD_LIBRARY_PATH'] = f'{lib_dir}:{existing_ld}' if existing_ld else lib_dir
                 with (self.gateway.MODEL_CACHE.root / '_llama.log').open('ab') as log:
                     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
-                    self.process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, **options)
+                    self.process = subprocess.Popen(command, env=proc_env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **options)
                 deadline = time.monotonic()+180
                 async with httpx.AsyncClient(timeout=2) as client:
                     while time.monotonic() < deadline:
                         if self.process.poll() is not None:
                             raise LLMError('llama-server 启动失败，请检查 GPU 端私有日志')
                         try:
-                            response = await client.get('http://127.0.0.1:8090/health')
+                            response = await client.get(f'http://127.0.0.1:{port}/health')
                             if response.status_code == 200:
                                 self.phase = 'ready'
                                 return self.status()
@@ -277,10 +298,11 @@ def attach_llm(gateway):
         body = validate_chat(await gateway.workflow_body(request))
         # Keep the response open until the caller consumes it. Errors are checked
         # before sending headers, and upstream exception bodies never escape.
+        upstream_url = f'http://127.0.0.1:{_llama_port()}/v1/chat/completions'
         if not body.get('stream'):
             async with manager.chat():
                 async with httpx.AsyncClient(timeout=gateway.TIMEOUT) as client:
-                    response = await client.post('http://127.0.0.1:8090/v1/chat/completions', json=body)
+                    response = await client.post(upstream_url, json=body)
                     if response.status_code >= 400:
                         return gateway.api_error(request, '大模型拒绝请求，请检查模型或上下文长度', 502)
                     return JSONResponse(response.json())
@@ -318,7 +340,7 @@ def attach_llm(gateway):
 
         try:
             client = httpx.AsyncClient(timeout=gateway.TIMEOUT)
-            response = await client.send(client.build_request('POST', 'http://127.0.0.1:8090/v1/chat/completions', json=body), stream=True)
+            response = await client.send(client.build_request('POST', upstream_url, json=body), stream=True)
             if response.status_code >= 400:
                 await cleanup()
                 return gateway.api_error(request, '大模型拒绝流式请求', 502)

@@ -448,6 +448,52 @@ def test_resolve_hf_repo_respects_hf_endpoint_when_source_omitted(monkeypatch):
     ]
 
 
+def test_start_llm_patch_qwen4_vocab_is_idempotent(tmp_path):
+    vocab = tmp_path / 'src' / 'llama-vocab.cpp'
+    vocab.parent.mkdir(parents=True)
+    vocab.write_text(
+        '        } else if (\n'
+        '            tokenizer_pre == "qwen35") {\n'
+        '            pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;\n'
+        '            clean_spaces = false;\n'
+        '        } else if (\n',
+        encoding='utf-8',
+    )
+    assert start_llm._patch_qwen4_vocab(tmp_path) is True
+    assert 'tokenizer_pre == "qwen4"' in vocab.read_text(encoding='utf-8')
+    assert 'ignore_merges = true;' in vocab.read_text(encoding='utf-8')
+    assert start_llm._patch_qwen4_vocab(tmp_path) is False
+
+
+def test_bootstrap_llm_only_skips_comfy_and_selects_free_llama_port(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub('cpu'))
+    fake_bin = tmp_path / 'llama-server'
+    fake_bin.write_text('#!/bin/sh\n', encoding='utf-8')
+    monkeypatch.setenv('KOMA_LLAMA_SERVER', str(fake_bin))
+    monkeypatch.delenv('KOMA_LLAMA_PORT', raising=False)
+
+    class Probe:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def connect_ex(self, addr):
+            return 0 if addr[1] == 8090 else 1
+
+    monkeypatch.setattr(bootstrap.socket, 'socket', lambda: Probe())
+    monkeypatch.setattr(bootstrap.importlib.metadata, 'version', lambda _: '2.10.0')
+    started = []
+    monkeypatch.setattr(start_services, 'start', lambda name, cmd, cwd, env, url, **kw: started.append((name, env)))
+    bootstrap.main(['--provider', 'modelscope', '--instance-type', 'cpu', '--llm-only', '--work', str(tmp_path), '--print-token'])
+    assert [name for name, _ in started] == ['gateway']
+    gw_env = started[0][1]
+    assert gw_env['KOMA_LLM_ONLY'] == '1'
+    assert gw_env['KOMA_LLAMA_PORT'] == '8091'
+    assert gw_env['KOMA_LLAMA_SERVER'] == str(fake_bin)
+    receipt = json.loads((tmp_path / 'node.json').read_text(encoding='utf-8'))
+    assert receipt['capabilities'] == ['llm']
+    assert 'koma-node://' in capsys.readouterr().out
+
+
 def test_bootstrap_preserves_platform_pip_conf_index_url(tmp_path, monkeypatch):
     pip_conf = tmp_path / 'pip.conf'
     pip_conf.write_text('[global]\nindex-url = https://mirrors.cloud.aliyuncs.com/pypi/simple\n', encoding='utf-8')
