@@ -19,6 +19,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from model_cache import CacheError
 
 
+_VALID_IMAGE_DATA_URL_RE = re.compile(r'^data:image/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$', re.IGNORECASE)
+_MAX_CHAT_BODY_BYTES = 24 * 1024 * 1024
+_MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
+
+
 def _llama_port() -> int:
     raw = (os.environ.get('KOMA_LLAMA_PORT') or '').strip()
     if raw:
@@ -55,8 +60,10 @@ class LLMManager:
         self.lock = asyncio.Lock()
         self.active_chats = 0
         self.model_path = None
+        self.mmproj_path = None
         self.phase = 'stopped'
         self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'trust_on_first_use': False, 'size': 8 * 1024**3,
+                       'mmproj_filename': '', 'mmproj_url': '', 'mmproj_sha256': '', 'mmproj_trust_on_first_use': False, 'mmproj_size': 2 * 1024**3,
                        'context_length': 8192, 'gpu_layers': 0 if os.environ.get('KOMA_KERNEL', '').endswith(':cpu') else 99,
                        'mode': 'exclusive', 'model': 'koma-llm'}
         self.path = gateway.MODEL_CACHE.root / '_llm.json'
@@ -66,30 +73,49 @@ class LLMManager:
             except ValueError:
                 pass
 
+    def _model_entry(self, config, prefix=''):
+        filename = config.get(prefix + 'filename', '')
+        entry = {'source': config.get('source', 'hf'), 'filename': filename}
+        if config.get('repo'):
+            entry['repo'] = config['repo']
+        for field in ('sha256', 'trust_on_first_use', 'size', 'url'):
+            value = config.get(prefix + field)
+            if value not in ('', None):
+                entry[field] = value
+        if prefix and 'trust_on_first_use' not in entry and config.get('trust_on_first_use'):
+            entry['trust_on_first_use'] = True
+        return entry
+
     def configure(self, value, *, persist=True):
         if self.phase in ('starting', 'ready', 'stopping'):
             raise LLMError('请先停止大模型再修改配置')
-        if not isinstance(value, dict) or set(value)-set(self.config):
+        if not isinstance(value, dict) or set(value) - set(self.config):
             raise LLMError('大模型配置包含未知字段')
         result = {**self.config, **value}
+        if 'filename' in value and value['filename'] != self.config.get('filename') and 'mmproj_filename' not in value:
+            result.update(mmproj_filename='', mmproj_sha256='', mmproj_url='', mmproj_trust_on_first_use=False)
         if result.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
             raise LLMError('大模型来源仅支持 hf / r2 / drive / local')
-        for key in ('context_length', 'gpu_layers', 'size'):
+        for key, max_bytes, label in (('size', 500 * 1024**3, '主模型'), ('mmproj_size', 20 * 1024**3, 'mmproj')):
+            if type(result[key]) is not int or not 1 <= result[key] <= max_bytes:
+                raise LLMError(f'{label}文件大小超出范围')
+        for key in ('context_length', 'gpu_layers'):
             if type(result[key]) is not int:
                 raise LLMError('大模型数值配置必须为整数')
-        if not 512 <= result['context_length'] <= 262144 or not 0 <= result['gpu_layers'] <= 999 or not 1 <= result['size'] <= 500 * 1024**3:
-            raise LLMError('大模型上下文、GPU层数或文件大小超出范围')
+        if not 512 <= result['context_length'] <= 262144 or not 0 <= result['gpu_layers'] <= 999:
+            raise LLMError('大模型上下文或GPU层数超出范围')
         if result['mode'] not in ('exclusive', 'coexist'):
             raise LLMError('运行模式须为 exclusive / coexist')
         if not isinstance(result['model'], str) or not re.fullmatch('[A-Za-z0-9_.:/-]{1,120}', result['model']):
             raise LLMError('模型别名无效')
-        if result['filename']:
-            entry = {key: result[key] for key in ('source', 'repo', 'filename', 'sha256', 'trust_on_first_use', 'size') if result.get(key) not in ('', None)}
-            if result.get('url'):
-                entry['url'] = result['url']
-            self.gateway.MODEL_CACHE.validate(entry)
-            if not result['filename'].lower().endswith('.gguf'):
-                raise LLMError('llama-server 需要 GGUF 文件')
+        for prefix, err_msg in (('', 'llama-server 需要 GGUF 文件'), ('mmproj_', '视觉投影 mmproj 需要 GGUF 文件')):
+            filename = result.get(prefix + 'filename', '')
+            if not isinstance(filename, str):
+                raise LLMError(err_msg)
+            if filename:
+                self.gateway.MODEL_CACHE.validate(self._model_entry(result, prefix))
+                if not filename.lower().endswith('.gguf'):
+                    raise LLMError(err_msg)
         self.config = result
         if persist:
             temporary = self.path.with_suffix('.tmp')
@@ -102,6 +128,7 @@ class LLMManager:
         if self.process is not None and self.process.poll() is not None and self.phase not in ('stopped', 'error'):
             self.phase = 'error'
         return {'phase': self.phase, 'running': self.phase == 'ready', 'config': self.config,
+                'multimodal': bool(self.mmproj_path or self.config.get('mmproj_filename')),
                 'active_chats': self.active_chats, 'port': _llama_port(),
                 'installed': bool(os.environ.get('KOMA_LLAMA_SERVER') or shutil.which('llama-server')),
                 'install_hint': '安装支持 CUDA / ROCm / CPU 的 llama.cpp llama-server，或设置 KOMA_LLAMA_SERVER 为已验证的可执行文件路径'}
@@ -124,6 +151,7 @@ class LLMManager:
                 raise LLMError('请填写 SHA256，或明确启用首次下载指纹锁定')
             permits = 0
             model = None
+            mmproj = None
             port = _llama_port()
             self.phase = 'starting'
             try:
@@ -140,22 +168,34 @@ class LLMManager:
                                 raise LLMError('ComfyUI 仍有任务，请完成或取消后切换')
                             response = await client.post(comfy + '/free', json={'unload_models': True, 'free_memory': True})
                             response.raise_for_status()
-                entry = {key: self.config[key] for key in ('source', 'repo', 'filename', 'sha256', 'trust_on_first_use', 'size') if self.config.get(key) not in ('', None)}
-                if self.config.get('url'):
-                    entry['url'] = self.config['url']
-                fetched = await self.gateway.MODEL_CACHE.fetch(entry)
+                fetched = await self.gateway.MODEL_CACHE.fetch(self._model_entry(self.config))
                 model = fetched['path']
+                config_updates = {}
                 if fetched.get('sha256') and fetched['sha256'] != self.config.get('sha256'):
-                    self.config = {**self.config, 'sha256': fetched['sha256'], 'trust_on_first_use': False}
+                    config_updates['sha256'] = fetched['sha256']
+                    config_updates['trust_on_first_use'] = False
+                if self.config.get('mmproj_filename'):
+                    fetched_mmproj = await self.gateway.MODEL_CACHE.fetch(self._model_entry(self.config, 'mmproj_'))
+                    mmproj = fetched_mmproj['path']
+                    if fetched_mmproj.get('sha256') and fetched_mmproj['sha256'] != self.config.get('mmproj_sha256'):
+                        config_updates['mmproj_sha256'] = fetched_mmproj['sha256']
+                        config_updates['mmproj_trust_on_first_use'] = False
+                if config_updates:
+                    self.config = {**self.config, **config_updates}
                     temporary = self.path.with_suffix('.tmp')
                     temporary.write_text(json.dumps(self.config), encoding='utf-8')
                     temporary.chmod(0o600)
                     temporary.replace(self.path)
                 self.model_path = str(Path(model).resolve())
-                self.gateway.MODEL_CACHE.protected.add(str(Path(model).resolve()))
+                self.gateway.MODEL_CACHE.protected.add(self.model_path)
+                if mmproj:
+                    self.mmproj_path = str(Path(mmproj).resolve())
+                    self.gateway.MODEL_CACHE.protected.add(self.mmproj_path)
                 command = [executable, '--model', model, '--host', '127.0.0.1', '--port', str(port),
                            '--ctx-size', str(self.config['context_length']), '--n-gpu-layers', str(self.config['gpu_layers']),
                            '--alias', self.config['model']]
+                if mmproj:
+                    command.extend(['--mmproj', mmproj])
                 if os.environ.get('KOMA_LLAMA_THREADS', '').isdigit():
                     command.extend(['--threads', os.environ['KOMA_LLAMA_THREADS']])
                 if os.environ.get('KOMA_LLAMA_KV_Q8') == '1':
@@ -191,6 +231,10 @@ class LLMManager:
                 self.phase = 'error'
                 if model:
                     self.gateway.MODEL_CACHE.protected.discard(str(Path(model).resolve()))
+                if mmproj:
+                    self.gateway.MODEL_CACHE.protected.discard(str(Path(mmproj).resolve()))
+                self.model_path = None
+                self.mmproj_path = None
                 raise
             finally:
                 for _ in range(permits):
@@ -211,6 +255,9 @@ class LLMManager:
             if self.model_path:
                 self.gateway.MODEL_CACHE.protected.discard(self.model_path)
                 self.model_path = None
+            if self.mmproj_path:
+                self.gateway.MODEL_CACHE.protected.discard(self.mmproj_path)
+                self.mmproj_path = None
             return self.status()
 
     async def switch(self, payload):
@@ -235,19 +282,80 @@ class LLMManager:
             self.active_chats -= 1
 
 
+def _validate_content_parts(parts):
+    if not 1 <= len(parts) <= 16:
+        raise LLMError('单条多模态消息分片数应为 1–16')
+    for part in parts:
+        if not isinstance(part, dict):
+            raise LLMError('消息分片格式无效')
+        kind = part.get('type')
+        if kind == 'text':
+            if not isinstance(part.get('text'), str):
+                raise LLMError('文本分片内容无效')
+        elif kind == 'image_url':
+            img = part.get('image_url')
+            url = img.get('url') if isinstance(img, dict) else None
+            if not isinstance(url, str) or len(url) > _MAX_IMAGE_DATA_URL_CHARS:
+                raise LLMError('图片输入过大或格式无效')
+            if not _VALID_IMAGE_DATA_URL_RE.fullmatch(url):
+                raise LLMError('图片仅支持 PNG、JPEG、WEBP 或 GIF 的 base64 Data URL')
+        else:
+            raise LLMError('不支持的消息分片类型')
+
+
 def validate_chat(body):
     if not isinstance(body, dict) or not isinstance(body.get('messages'), list) or not 1 <= len(body['messages']) <= 500:
         raise LLMError('messages 必须包含 1–500 条消息')
     for message in body['messages']:
         if not isinstance(message, dict) or message.get('role') not in ('system','developer','user','assistant','tool'):
             raise LLMError('消息角色无效')
-        if not isinstance(message.get('content', ''), (str,list)):
+        content = message.get('content', '')
+        if isinstance(content, list):
+            _validate_content_parts(content)
+        elif not isinstance(content, str):
             raise LLMError('消息内容无效')
     if 'stream' in body and type(body['stream']) is not bool:
         raise LLMError('stream 必须为布尔值')
     if 'n' in body and body['n'] != 1:
         raise LLMError('当前网关每次请求只允许一条候选回复')
     return body
+
+
+async def _read_chat_body(request: Request, gateway):
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > _MAX_CHAT_BODY_BYTES:
+            raise gateway.WorkflowError('对话请求体积不能超过 24 MB')
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise gateway.WorkflowError('请求不是合法 JSON') from None
+    if not isinstance(body, dict):
+        raise gateway.WorkflowError('请求必须是 JSON 对象')
+    return body
+
+
+def _upstream_chat_error_message(raw_bytes: bytes, fallback: str) -> tuple[str, int]:
+    """Translate actionable llama-server multimodal/context rejections cleanly."""
+    try:
+        payload = json.loads(raw_bytes)
+        err = payload.get('error')
+        detail = err.get('message') if isinstance(err, dict) else err if isinstance(err, str) else ''
+    except (ValueError, AttributeError):
+        detail = ''
+    if isinstance(detail, str) and ('mmproj' in detail.lower() or 'image input is not supported' in detail.lower()):
+        return '当前加载的模型未挂载视觉权重（--mmproj），请在工作台 LLM 设置中配置 mmproj GGUF 文件后重启大模型', 400
+    return fallback, 502
+
+
+async def _read_error_prefix(response, limit: int = 8192) -> bytes:
+    buf = bytearray()
+    async for chunk in response.aiter_bytes():
+        buf.extend(chunk[:max(0, limit - len(buf))])
+        if len(buf) >= limit:
+            break
+    return bytes(buf)
 
 
 def attach_llm(gateway):
@@ -296,7 +404,7 @@ def attach_llm(gateway):
     @gateway.app.post('/v1/chat/completions')
     async def completion(request: Request):
         gateway.check_auth(request)
-        body = validate_chat(await gateway.workflow_body(request))
+        body = validate_chat(await _read_chat_body(request, gateway))
         # Keep the response open until the caller consumes it. Errors are checked
         # before sending headers, and upstream exception bodies never escape.
         upstream_url = f'http://127.0.0.1:{_llama_port()}/v1/chat/completions'
@@ -305,7 +413,8 @@ def attach_llm(gateway):
                 async with httpx.AsyncClient(timeout=gateway.TIMEOUT) as client:
                     response = await client.post(upstream_url, json=body)
                     if response.status_code >= 400:
-                        return gateway.api_error(request, '大模型拒绝请求，请检查模型或上下文长度', 502)
+                        msg, code = _upstream_chat_error_message(response.content[:8192], '大模型拒绝请求，请检查模型或上下文长度')
+                        return gateway.api_error(request, msg, code)
                     return JSONResponse(response.json())
         lease = manager.chat()
         await lease.__aenter__()
@@ -343,8 +452,10 @@ def attach_llm(gateway):
             client = httpx.AsyncClient(timeout=gateway.TIMEOUT)
             response = await client.send(client.build_request('POST', upstream_url, json=body), stream=True)
             if response.status_code >= 400:
+                err_bytes = await _read_error_prefix(response)
                 await cleanup()
-                return gateway.api_error(request, '大模型拒绝流式请求', 502)
+                msg, code = _upstream_chat_error_message(err_bytes, '大模型拒绝流式请求')
+                return gateway.api_error(request, msg, code)
         except BaseException:
             await cleanup()
             raise

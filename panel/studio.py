@@ -49,6 +49,10 @@ PRIVATE_FIELDS = {'api_key', 'token', 'webhook_url', 'url', 'chat_id'}
 MAX_BACKUP_BYTES = 500 * 1024 * 1024
 MAX_ARCHIVE_BYTES = MAX_BACKUP_BYTES + 12 * 1024 * 1024
 MAX_BACKUP_ENTRIES = 5000
+MAX_CHAT_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
+MAX_CHAT_IMAGES_PER_CONVERSATION = 24
+MAX_CHAT_CONVERSATION_BYTES = 20 * 1024 * 1024
+VALID_IMAGE_DATA_URL_RE = re.compile(r'^data:image/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$', re.IGNORECASE)
 
 
 def public_snapshot(value):
@@ -125,16 +129,89 @@ def validate_requirements(value):
     return out
 
 
+def _validate_gguf_relpath(fn: str) -> None:
+    parts = fn.split('/')
+    if (len(fn) > 240 or '\\' in fn or ':' in fn or fn.startswith('/')
+            or any(not part or part.startswith('.') for part in parts)
+            or not fn.lower().endswith('.gguf')):
+        raise StudioError(400, '请选择安全的 GGUF 文件路径')
+
+
+def _validate_sha256_hex(raw: object, key: str) -> str:
+    digest = _text(raw, key, 64).lower()
+    if digest and not re.fullmatch('[0-9a-f]{64}', digest):
+        raise StudioError(400, f'{key} 应为 64 位十六进制摘要')
+    return digest
+
+
+def _validate_content_parts(parts):
+    if not 1 <= len(parts) <= 16:
+        raise StudioError(400, '单条多模态消息分片数应为 1–16')
+    cleaned, text_chars, image_count, part_bytes = [], 0, 0, 0
+    for part in parts:
+        if not isinstance(part, dict):
+            raise StudioError(400, '对话消息分片格式无效')
+        kind = part.get('type')
+        if kind == 'text':
+            value = _text(part.get('text'), 'content', 100000)
+            text_chars += len(value)
+            part_bytes += len(value)
+            cleaned.append({'type': 'text', 'text': value})
+        elif kind == 'image_url':
+            img = part.get('image_url')
+            if not isinstance(img, dict):
+                raise StudioError(400, '图片消息缺少 image_url 对象')
+            url = img.get('url')
+            if not isinstance(url, str) or len(url) > MAX_CHAT_IMAGE_DATA_URL_CHARS or not VALID_IMAGE_DATA_URL_RE.fullmatch(url):
+                raise StudioError(400, '图片仅支持不超过 8 MB Base64 的 PNG/JPEG/WEBP/GIF Data URL')
+            item = {'url': url}
+            if 'detail' in img and img['detail'] is not None:
+                detail = _text(img['detail'], 'detail', 16, False)
+                if detail not in ('auto', 'low', 'high'):
+                    raise StudioError(400, '图片 detail 参数无效')
+                item['detail'] = detail
+            image_count += 1
+            part_bytes += len(url)
+            cleaned.append({'type': 'image_url', 'image_url': item})
+        else:
+            raise StudioError(400, '不支持的消息分片类型')
+    return cleaned, text_chars, image_count, part_bytes
+
+
 def validate_messages(value):
     if not isinstance(value, list) or not 1 <= len(value) <= 200:
         raise StudioError(400, 'messages 应为 1–200 条对话消息')
-    out = []
+    out, total_text, total_images, total_bytes = [], 0, 0, 0
     for row in value:
         if not isinstance(row, dict) or row.get('role') not in ('system', 'user', 'assistant'):
             raise StudioError(400, '对话消息角色无效')
-        out.append({'role': row['role'], 'content': _text(row.get('content'), 'content', 100000)})
-    if sum(len(r['content']) for r in out) > 500000:
-        raise StudioError(400, '对话内容过长')
+        raw_content = row.get('content')
+        if isinstance(raw_content, list):
+            parts, text_chars, image_count, part_bytes = _validate_content_parts(raw_content)
+            total_text += text_chars
+            total_images += image_count
+            total_bytes += part_bytes
+            out.append({'role': row['role'], 'content': parts})
+        else:
+            text_val = _text(raw_content, 'content', 100000)
+            total_text += len(text_val)
+            total_bytes += len(text_val)
+            out.append({'role': row['role'], 'content': text_val})
+    if total_text > 500000 or total_images > MAX_CHAT_IMAGES_PER_CONVERSATION or total_bytes > MAX_CHAT_CONVERSATION_BYTES:
+        raise StudioError(400, '对话内容或图片总体积过大')
+    return out
+
+
+def _llm_gateway_payload(config: dict, force_clear_mmproj: bool = False) -> dict:
+    """Strip empty optional mmproj fields unless explicitly clearing an active mmproj."""
+    out = dict(config)
+    if not out.get('mmproj_filename'):
+        for key in ('mmproj_filename', 'mmproj_sha256', 'mmproj_trust_on_first_use', 'mmproj_size', 'mmproj_url'):
+            out.pop(key, None)
+        if force_clear_mmproj:
+            out['mmproj_filename'] = ''
+            out['mmproj_sha256'] = ''
+            out['mmproj_url'] = ''
     return out
 
 
@@ -142,7 +219,8 @@ def validate_settings(value, previous=None):
     if not isinstance(value, dict) or any(k not in DEFAULT_SETTINGS for k in value):
         raise StudioError(400, '工作室设置格式无效')
     out = copy.deepcopy(previous or DEFAULT_SETTINGS)
-    allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'trust_on_first_use', 'size', 'context_length', 'gpu_layers', 'mode', 'model'},
+    allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'trust_on_first_use', 'size', 'context_length', 'gpu_layers', 'mode', 'model',
+                       'mmproj_filename', 'mmproj_url', 'mmproj_sha256', 'mmproj_trust_on_first_use', 'mmproj_size'},
                'cache': {'max_gb', 'low_watermark_gb', 'sources', 'drive_root', 'prefetch'},
                'budgets': {'enabled', 'daily_cu', 'session_cu', 'low_remaining_cu', 'low_remaining_kaggle_hours'}}
     for group, patch in value.items():
@@ -150,30 +228,31 @@ def validate_settings(value, previous=None):
             raise StudioError(400, f'{group} 设置字段无效')
         out[group].update(copy.deepcopy(patch))
     llm, cache, budget = out['llm'], out['cache'], out['budgets']
-    for key in ('source', 'repo', 'filename', 'model'):
+    for key in ('source', 'repo', 'filename', 'mmproj_filename', 'model'):
         if key in llm:
             llm[key] = _text(llm[key], key, 300)
     if llm.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
         raise StudioError(400, 'LLM source 应为 hf、r2、drive 或 local')
-    if 'url' in llm and llm['url']:
-        llm['url'] = _endpoint(llm['url'])
-        if urllib.parse.urlsplit(llm['url']).query:
-            raise StudioError(400, 'LLM 下载地址不能包含查询凭据')
-    llm['sha256'] = _text(llm.get('sha256', ''), 'sha256', 64).lower()
+    for url_key in ('url', 'mmproj_url'):
+        if url_key in llm and llm[url_key]:
+            llm[url_key] = _endpoint(llm[url_key])
+            if urllib.parse.urlsplit(llm[url_key]).query:
+                raise StudioError(400, 'LLM 下载地址不能包含查询凭据')
+    llm['sha256'] = _validate_sha256_hex(llm.get('sha256', ''), 'sha256')
     llm['trust_on_first_use'] = _boolean(llm.get('trust_on_first_use', False), 'trust_on_first_use')
-    if llm['sha256'] and not re.fullmatch('[0-9a-f]{64}', llm['sha256']):
-        raise StudioError(400, 'sha256 应为 64 位十六进制摘要')
+    if 'mmproj_sha256' in llm:
+        llm['mmproj_sha256'] = _validate_sha256_hex(llm.get('mmproj_sha256', ''), 'mmproj_sha256')
+    if 'mmproj_trust_on_first_use' in llm:
+        llm['mmproj_trust_on_first_use'] = _boolean(llm['mmproj_trust_on_first_use'], 'mmproj_trust_on_first_use')
     llm['context_length'] = _number(llm['context_length'], 'context_length', 512, 262144, True)
     llm['gpu_layers'] = _number(llm['gpu_layers'], 'gpu_layers', 0, 999, True)
-    if llm.get('filename'):
-        fn = llm['filename']
-        parts = fn.split('/')
-        if (len(fn) > 240 or '\\' in fn or ':' in fn or fn.startswith('/')
-                or any(not part or part.startswith('.') for part in parts)
-                or not fn.lower().endswith('.gguf')):
-            raise StudioError(400, '请选择安全的 GGUF 文件路径')
+    for fn_key in ('filename', 'mmproj_filename'):
+        if llm.get(fn_key):
+            _validate_gguf_relpath(llm[fn_key])
     if 'size' in llm:
         llm['size'] = _number(llm['size'], 'size', 1, 500 * 1024**3, True)
+    if 'mmproj_size' in llm:
+        llm['mmproj_size'] = _number(llm['mmproj_size'], 'mmproj_size', 1, 20 * 1024**3, True)
     if llm['mode'] not in ('exclusive', 'coexist'):
         raise StudioError(400, 'LLM mode 应为 exclusive 或 coexist')
     for key in ('max_gb', 'low_watermark_gb'):
@@ -1282,6 +1361,20 @@ class StudioService:
             upstream = client.build_request('POST', url.rstrip('/') + '/v1/chat/completions', json=forwarded, headers=headers)
             response = await client.send(upstream, stream=True)
             if response.status_code >= 300:
+                err_buf = bytearray()
+                async for chunk in response.aiter_bytes():
+                    err_buf.extend(chunk[:max(0, 8192 - len(err_buf))])
+                    if len(err_buf) >= 8192:
+                        break
+                detail = ''
+                try:
+                    err_payload = json.loads(bytes(err_buf))
+                    err_obj = err_payload.get('error')
+                    detail = err_obj.get('message') if isinstance(err_obj, dict) else err_obj if isinstance(err_obj, str) else ''
+                except (ValueError, AttributeError):
+                    detail = ''
+                if isinstance(detail, str) and ('mmproj' in detail.lower() or '视觉权重' in detail or 'image input is not supported' in detail.lower()):
+                    raise StudioError(400, '当前加载的模型未挂载视觉权重（--mmproj），请在工作台 LLM 设置中配置 mmproj GGUF 文件后重启大模型')
                 raise StudioError(502, '大模型请求失败，请检查服务与模型配置')
             if conversation:
                 conversation = self.store.upsert('conversations', {'messages': messages, 'model': model}, conversation_id)
@@ -1746,7 +1839,8 @@ class StudioService:
             return StreamingResponse(self.panel._iter_file_chunks(target, 0, target.stat().st_size, remove=True),
                 media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="koma-studio-backup.zip"',
                     'Content-Length': str(target.stat().st_size), 'Cache-Control': 'no-store'})
-        body = await read_json(request, 10 * 1024 * 1024 if domain == 'backup' else 1024 * 1024) if method in ('POST', 'PUT', 'PATCH') else {}
+        max_body = 24 * 1024 * 1024 if domain in ('chat', 'conversations', 'backup') else 1024 * 1024
+        body = await read_json(request, max_body) if method in ('POST', 'PUT', 'PATCH') else {}
         if domain == 'settings' and len(parts) == 1:
             if method == 'GET':
                 return {'settings': self.store.settings()}
@@ -1809,26 +1903,39 @@ class StudioService:
             if action == 'switch':
                 if self.budget_tripped:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
+                previous_llm = self.store.settings().get('llm', {})
                 saved = self.store.save_settings({'llm': payload.get('llm', payload)})
-                config = saved['llm']
+                config = _llm_gateway_payload(saved['llm'], bool(previous_llm.get('mmproj_filename')))
                 result = await asyncio.to_thread(self.call, 'POST', '/llm/switch', config, node_id=node_id)
-                resolved_sha = result.get('config', {}).get('sha256') if isinstance(result, dict) and isinstance(result.get('config'), dict) else result.get('sha256') if isinstance(result, dict) else None
+                result_cfg = result.get('config') if isinstance(result, dict) and isinstance(result.get('config'), dict) else {}
+                resolved_sha = result_cfg.get('sha256') or (result.get('sha256') if isinstance(result, dict) else None)
+                resolved_mmproj_sha = result_cfg.get('mmproj_sha256')
+                patch_llm = {}
                 if not config.get('sha256') and isinstance(resolved_sha, str) and re.fullmatch(r'[0-9a-fA-F]{64}', resolved_sha):
+                    patch_llm['sha256'] = resolved_sha.lower()
+                    patch_llm['trust_on_first_use'] = False
+                if config.get('mmproj_filename') and not config.get('mmproj_sha256') and isinstance(resolved_mmproj_sha, str) and re.fullmatch(r'[0-9a-fA-F]{64}', resolved_mmproj_sha):
+                    patch_llm['mmproj_sha256'] = resolved_mmproj_sha.lower()
+                    patch_llm['mmproj_trust_on_first_use'] = False
+                if patch_llm:
                     with self.store.lock:
                         current = self.store.settings()
                         current_llm = current.get('llm', {})
                         identity = ('source', 'repo', 'filename', 'url')
-                        if not current_llm.get('sha256') and all(current_llm.get(key, 'hf' if key == 'source' else '') == config.get(key, 'hf' if key == 'source' else '') for key in identity):
-                            self.store.save_settings({**current, 'llm': {**current_llm, 'sha256': resolved_sha.lower(), 'trust_on_first_use': False}})
+                        if all(current_llm.get(key, 'hf' if key == 'source' else '') == config.get(key, 'hf' if key == 'source' else '') for key in identity):
+                            self.store.save_settings({**current, 'llm': {**current_llm, **patch_llm}})
                 return result
             if action in ('config', 'start', 'fetch'):
                 if action == 'start' and self.budget_tripped:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
+                previous_llm = self.store.settings().get('llm', {}) if domain == 'llm' else {}
                 if action == 'config':
                     self.store.save_settings({domain: payload.get(domain, payload)})
                 config = self.store.settings()[domain]
-                if action == 'start' and 'mode' in body:
-                    config = validate_settings({'llm': {**config, 'mode': body['mode']}})['llm']
+                if domain == 'llm':
+                    if action == 'start' and 'mode' in body:
+                        config = validate_settings({'llm': {**config, 'mode': body['mode']}})['llm']
+                    config = _llm_gateway_payload(config, bool(previous_llm.get('mmproj_filename')))
                 await asyncio.to_thread(self.call, 'POST', '/' + domain + '/config', config, node_id=node_id)
                 if action == 'config':
                     return {'ok': True, 'config': config}

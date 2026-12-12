@@ -11,29 +11,83 @@ const text = (value, max = 20000) => { if (typeof value !== 'string' || value.le
 const strings = (value, max = 100) => { if (!Array.isArray(value) || value.length > max || value.some(item => typeof item !== 'string' || item.length > 160)) throw new StudioError('列表格式无效'); return [...new Set(value)]; };
 function modelRelative(value){return typeof value==='string'&&value.length<=240&&!/[\\\u0000-\u001f:]/.test(value)&&/\.(gguf|safetensors|pt|pth|bin|onnx)$/i.test(value)&&value.split('/').every(part=>part&&!part.startsWith('.'));}
 async function assertNodeUnused(env, id) { if (await env.KOMA_DB.prepare("SELECT 1 FROM generation_queue WHERE status IN ('queued','running') AND json_extract(snapshot_json,'$.assigned_node_id')=? LIMIT 1").bind(id).first()) throw new StudioError('节点仍有已分配任务，请先完成或取消后再操作',409); }
+const VALID_IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/i;
+const MAX_CHAT_IMAGE_CHARS = 8 * 1024 * 1024;
+const MAX_CHAT_BODY_BYTES = 24 * 1024 * 1024;
+function messageText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
+}
+function llmGatewayPayload(config) {
+  if (config?.mmproj_filename) return config;
+  const out = { ...config };
+  for (const key of ['mmproj_filename','mmproj_sha256','mmproj_trust_on_first_use','mmproj_size','mmproj_url']) delete out[key];
+  return out;
+}
+function cleanContentParts(parts) {
+  if (!Array.isArray(parts) || parts.length < 1 || parts.length > 16) throw new StudioError('单条多模态消息分片数无效');
+  let textChars = 0, imageCount = 0, totalBytes = 0;
+  const cleaned = parts.map(part => {
+    if (!object(part)) throw new StudioError('消息分片格式无效');
+    if (part.type === 'text') {
+      const value = text(part.text, 100000);
+      textChars += value.length; totalBytes += value.length;
+      return { type: 'text', text: value };
+    }
+    if (part.type === 'image_url') {
+      if (!object(part.image_url) || typeof part.image_url.url !== 'string' || part.image_url.url.length > MAX_CHAT_IMAGE_CHARS || !VALID_IMAGE_DATA_URL.test(part.image_url.url)) {
+        throw new StudioError('图片仅支持不超过 8 MB Base64 的 PNG/JPEG/WEBP/GIF Data URL');
+      }
+      const imageUrl = { url: part.image_url.url };
+      if (part.image_url.detail !== undefined && part.image_url.detail !== null) {
+        const detail = text(part.image_url.detail, 16);
+        if (!['auto', 'low', 'high'].includes(detail)) throw new StudioError('图片 detail 参数无效');
+        imageUrl.detail = detail;
+      }
+      imageCount += 1; totalBytes += imageUrl.url.length;
+      return { type: 'image_url', image_url: imageUrl };
+    }
+    throw new StudioError('不支持的消息分片类型');
+  });
+  return { cleaned, textChars, imageCount, totalBytes };
+}
 function messages(value) {
   if (!Array.isArray(value) || value.length > 200) throw new StudioError('会话消息数量无效');
-  const result = value.map(item => { if (!object(item) || !['system','user','assistant'].includes(item.role)) throw new StudioError('会话消息格式无效'); return { role: item.role, content: text(item.content, 100000) }; });
-  if (result.reduce((total, item) => total + item.content.length, 0) > 500000) throw new StudioError('会话内容过长'); return result;
+  let totalText = 0, totalImages = 0, totalBytes = 0;
+  const result = value.map(item => {
+    if (!object(item) || !['system','user','assistant'].includes(item.role)) throw new StudioError('会话消息格式无效');
+    if (Array.isArray(item.content)) {
+      const parts = cleanContentParts(item.content);
+      totalText += parts.textChars; totalImages += parts.imageCount; totalBytes += parts.totalBytes;
+      return { role: item.role, content: parts.cleaned };
+    }
+    const str = text(item.content, 100000);
+    totalText += str.length; totalBytes += str.length;
+    return { role: item.role, content: str };
+  });
+  if (totalText > 500000 || totalImages > 24 || totalBytes > 20 * 1024 * 1024) throw new StudioError('会话内容或图片体积过长');
+  return result;
 }
 function cleanSettings(value, previous) {
   if (!object(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) throw new StudioError('设置分组无效');
   const next = structuredClone(previous);
-  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','trust_on_first_use','size','model'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
+  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','trust_on_first_use','size','model','mmproj_filename','mmproj_url','mmproj_sha256','mmproj_trust_on_first_use','mmproj_size'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
   for (const [section, update] of Object.entries(value)) {
     if (!object(update) || Object.keys(update).some(key => !allowed[section].includes(key))) throw new StudioError('设置字段无效');
     next[section] = { ...next[section], ...update };
   }
   for (const [key, min, max] of [['context_length',512,262144],['gpu_layers',0,999]]) if (!Number.isInteger(next.llm[key]) || next.llm[key] < min || next.llm[key] > max) throw new StudioError('LLM 上下文或 GPU 层数无效');
   if (!['exclusive','coexist'].includes(next.llm.mode)) throw new StudioError('LLM 运行模式无效');
-  for (const key of ['source','repo','filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
+  for (const key of ['source','repo','filename','mmproj_filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
   if (next.llm.source !== undefined && !['hf','r2','drive','local'].includes(next.llm.source)) throw new StudioError('LLM source 应为 hf、r2、drive 或 local');
-  if (next.llm.url) safeEndpoint(next.llm.url);
-  if (next.llm.sha256 && !/^[a-fA-F0-9]{64}$/.test(next.llm.sha256)) throw new StudioError('模型 SHA256 应为 64 位十六进制摘要');
-  if (typeof next.llm.trust_on_first_use !== 'boolean') throw new StudioError('首次下载指纹选项必须为布尔值');
+  for (const key of ['url','mmproj_url']) if (next.llm[key]) safeEndpoint(next.llm[key]);
+  for (const key of ['sha256','mmproj_sha256']) if (next.llm[key] && !/^[a-fA-F0-9]{64}$/.test(next.llm[key])) throw new StudioError('模型 SHA256 应为 64 位十六进制摘要');
+  if (typeof next.llm.trust_on_first_use !== 'boolean' || (next.llm.mmproj_trust_on_first_use !== undefined && typeof next.llm.mmproj_trust_on_first_use !== 'boolean')) throw new StudioError('首次下载指纹选项必须为布尔值');
   if (next.llm.size !== undefined && (!Number.isSafeInteger(next.llm.size) || next.llm.size < 1 || next.llm.size > 500 * 1024 ** 3)) throw new StudioError('模型文件大小无效');
+  if (next.llm.mmproj_size !== undefined && (!Number.isSafeInteger(next.llm.mmproj_size) || next.llm.mmproj_size < 1 || next.llm.mmproj_size > 20 * 1024 ** 3)) throw new StudioError('mmproj 文件大小无效');
   if (next.llm.model !== undefined && !/^[A-Za-z0-9_.:/-]{1,120}$/.test(next.llm.model)) throw new StudioError('模型别名无效');
-  if (next.llm.filename && (!/\.gguf$/i.test(next.llm.filename) || !modelRelative(next.llm.filename) || next.llm.filename.startsWith('/'))) throw new StudioError('请选择安全的 GGUF 文件路径');
+  for (const key of ['filename','mmproj_filename']) if (next.llm[key] && (!/\.gguf$/i.test(next.llm[key]) || !modelRelative(next.llm[key]) || next.llm[key].startsWith('/'))) throw new StudioError('请选择安全的 GGUF 文件路径');
   for (const key of ['max_gb','low_watermark_gb']) if (typeof next.cache[key] !== 'number' || !Number.isFinite(next.cache[key]) || next.cache[key] < 0 || next.cache[key] > 10000) throw new StudioError('缓存容量无效');
   if (next.cache.low_watermark_gb > next.cache.max_gb || !Array.isArray(next.cache.sources) || next.cache.sources.length > 100) throw new StudioError('缓存水位或来源无效');
   text(next.cache.drive_root || '', 4096);
@@ -185,7 +239,7 @@ async function chat(context, body, management) {
   let conversation = null;
   if (management) {
     if (body.conversation_id) { conversation = await getRecord(context.env, 'conversations', body.conversation_id); if (!conversation) throw new StudioError('对话不存在', 404); }
-    else conversation = { id: newId('chat'), title: input.find(item => item.role === 'user')?.content.slice(0, 60) || '新对话' };
+    else conversation = { id: newId('chat'), title: messageText(input.find(item => item.role === 'user')?.content).slice(0, 60) || '[图片对话]' };
     conversation = await saveRecord(context.env, 'conversations', conversation.id, { ...conversation, messages: input, model: body.model || conversation.model || '' });
   }
   let nodeId = body.node_id || '';
@@ -197,7 +251,13 @@ async function chat(context, body, management) {
   const upstreamBody = { messages: input, model: body.model || 'local-llm', stream };
   for (const key of ['temperature','top_p','max_tokens','stop','seed','frequency_penalty','presence_penalty','stream_options']) if (body[key] !== undefined) upstreamBody[key] = body[key];
   const response = await gpu(context, '/v1/chat/completions', 'POST', upstreamBody, nodeId);
-  if (!response.ok) { await response.body?.cancel(); throw new StudioError('LLM 尚未就绪或对话请求失败', response.status >= 500 ? 502 : response.status); }
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    const errDetail = parse(errText, null)?.error;
+    const msg = typeof errDetail === 'string' ? errDetail : errDetail?.message || '';
+    if (msg && (/mmproj|image input is not supported|视觉权重/i.test(msg))) throw new StudioError('当前加载的模型未挂载视觉权重（--mmproj），请在工作台 LLM 设置中配置 mmproj GGUF 文件后重启大模型', 400);
+    throw new StudioError('LLM 尚未就绪或对话请求失败', response.status >= 500 ? 502 : response.status);
+  }
   const persist = async content => { if (conversation) await saveRecord(context.env, 'conversations', conversation.id, { ...conversation, messages: [...input, { role: 'assistant', content }] }); };
   if (!stream) { const result = JSON.parse(new TextDecoder().decode(await readBytes(response, 2 * 1024 * 1024))); await persist(result.choices?.[0]?.message?.content || ''); return json(management ? { ...result, conversation_id: conversation.id } : result); }
   if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) throw new StudioError('LLM 未返回有效 SSE 数据流', 502);
@@ -226,7 +286,7 @@ export async function handleChatProtocol(context, path) {
       const known = new Map(['moss-image','moss-image-anime'].map(id => [id, { id, object: 'model', created: 0, owned_by: 'openmoss' }])); for (const item of models) if (typeof item.id === 'string') known.set(item.id, item); return json({ object: 'list', data: [...known.values()] });
     }
     if (path !== '/v1/chat/completions' || context.request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
-    return await chat(context, await boundedJson(context.request), false);
+    return await chat(context, await boundedJson(context.request, MAX_CHAT_BODY_BYTES), false);
   } catch (error) { return json({ error: { message: error instanceof StudioError ? error.message : 'LLM 请求暂未完成', type: 'server_error', code: error.status || 502 } }, error.status || 502); }
 }
 export async function handleStudioApi(context, path) {
@@ -236,7 +296,8 @@ export async function handleStudioApi(context, path) {
   const subpath = path.slice('/api/studio'.length), url = new URL(request.url); const method = request.method;
   try {
     if (subpath === '/backup/archive' && method === 'POST') return json(await (await import('./studio-archive.js')).importArchive(context, (value, options) => backupImport(context, value, options)));
-    const body = ['POST','PUT'].includes(method) ? await boundedJson(request, subpath === '/backup' ? 8 * 1024 * 1024 : 2 * 1024 * 1024) : {};
+    const jsonLimit = (subpath === '/chat' || subpath === '/conversations' || subpath.startsWith('/conversations/') || subpath === '/backup') ? MAX_CHAT_BODY_BYTES : 2 * 1024 * 1024;
+    const body = ['POST','PUT'].includes(method) ? await boundedJson(request, jsonLimit) : {};
     if (subpath === '/settings') {
       if (method === 'GET') return json({ settings: await settingsFor(env) });
       if (method === 'PUT') { const previous=await settingsFor(env);const settings = cleanSettings(body.settings || body, previous); await saveRecord(env, 'settings', 'main', settings); if(JSON.stringify(settings.budgets)!==JSON.stringify(previous.budgets))await reconcileBudgetGuard(env,settings.budgets); return json({ ok: true, settings }); }
@@ -266,16 +327,24 @@ export async function handleStudioApi(context, path) {
         const files = (data.siblings || []).filter(item => item && modelRelative(item.rfilename)).map(item => ({ filename: item.rfilename, size: item.lfs?.size || item.size || null, sha256: /^[a-fA-F0-9]{64}$/.test(item.lfs?.sha256 || '') ? item.lfs.sha256 : '' })).sort((a, b) => a.filename.localeCompare(b.filename)).slice(0, 100);
         return json({ ok: true, repo, files });
       }
-      if (action === 'config' && method === 'PUT') { const next = cleanSettings({ [section]: body[section] || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')) }, settings); await saveRecord(env, 'settings', 'main', next); return json(await gpuJson(context, subpath, 'POST', next[section], nodeId)); }
+      if (action === 'config' && method === 'PUT') { const next = cleanSettings({ [section]: body[section] || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')) }, settings); await saveRecord(env, 'settings', 'main', next); return json(await gpuJson(context, subpath, 'POST', section === 'llm' ? llmGatewayPayload(next[section]) : next[section], nodeId)); }
       if (section === 'llm' && action === 'switch' && method === 'POST') {
         if (await budgetBlocked(env)) throw new StudioError('CU 预算保护已暂停操作，请调整预算后重试', 409);
         const payload = body.llm || Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id'));
         const next = cleanSettings({ llm: payload }, settings); await saveRecord(env, 'settings', 'main', next);
-        const result = await gpuJson(context, '/llm/switch', 'POST', next.llm, nodeId);
+        const result = await gpuJson(context, '/llm/switch', 'POST', llmGatewayPayload(next.llm), nodeId);
         const resolvedSha = result?.config?.sha256 || result?.sha256;
+        const resolvedMmprojSha = result?.config?.mmproj_sha256;
+        const llmPatch = {};
         if (!next.llm.sha256 && typeof resolvedSha === 'string' && /^[a-fA-F0-9]{64}$/.test(resolvedSha)) {
-          await env.KOMA_DB.prepare("UPDATE studio_records SET value=json_patch(value,?),updated_at=? WHERE kind='settings' AND id='main' AND (json_extract(value,'$.llm.sha256') IS NULL OR json_extract(value,'$.llm.sha256')='') AND COALESCE(json_extract(value,'$.llm.source'),'hf')=? AND COALESCE(json_extract(value,'$.llm.repo'),'')=? AND COALESCE(json_extract(value,'$.llm.filename'),'')=? AND COALESCE(json_extract(value,'$.llm.url'),'')=?")
-            .bind(JSON.stringify({ llm: { sha256: resolvedSha.toLowerCase(), trust_on_first_use: false } }), Date.now(), next.llm.source || 'hf', next.llm.repo || '', next.llm.filename || '', next.llm.url || '').run();
+          llmPatch.sha256 = resolvedSha.toLowerCase(); llmPatch.trust_on_first_use = false;
+        }
+        if (next.llm.mmproj_filename && !next.llm.mmproj_sha256 && typeof resolvedMmprojSha === 'string' && /^[a-fA-F0-9]{64}$/.test(resolvedMmprojSha)) {
+          llmPatch.mmproj_sha256 = resolvedMmprojSha.toLowerCase(); llmPatch.mmproj_trust_on_first_use = false;
+        }
+        if (Object.keys(llmPatch).length) {
+          await env.KOMA_DB.prepare("UPDATE studio_records SET value=json_patch(value,?),updated_at=? WHERE kind='settings' AND id='main' AND COALESCE(json_extract(value,'$.llm.source'),'hf')=? AND COALESCE(json_extract(value,'$.llm.repo'),'')=? AND COALESCE(json_extract(value,'$.llm.filename'),'')=? AND COALESCE(json_extract(value,'$.llm.url'),'')=?")
+            .bind(JSON.stringify({ llm: llmPatch }), Date.now(), next.llm.source || 'hf', next.llm.repo || '', next.llm.filename || '', next.llm.url || '').run();
         }
         return json(result);
       }
@@ -289,7 +358,7 @@ export async function handleStudioApi(context, path) {
         if (nodeId && !node) throw new StudioError('节点不存在', 404);
         return json(await restoreModelFromR2(context, node, { name: body.name, sha256: body.sha256, bytes: body.bytes, target: body.target }));
       }
-      if (method === 'POST' && ['start','stop','fetch','cleanup','persist'].includes(action)) { if (action === 'start' || action === 'fetch') await gpuJson(context, '/' + section + '/config', 'POST', settings[section], nodeId); return json(await gpuJson(context, subpath, 'POST', Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')), nodeId)); }
+      if (method === 'POST' && ['start','stop','fetch','cleanup','persist'].includes(action)) { if (action === 'start' || action === 'fetch') await gpuJson(context, '/' + section + '/config', 'POST', section === 'llm' ? llmGatewayPayload(settings[section]) : settings[section], nodeId); return json(await gpuJson(context, subpath, 'POST', Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id')), nodeId)); }
     }
     if (subpath === '/usage' && method === 'GET') return json(await usageSummary(env, url.searchParams.get('period') || 'day'));
     if (subpath === '/usage/sample' && method === 'POST') { if (Object.keys(body).some(key => !['mode','node_id'].includes(key))) throw new StudioError('用量必须由官方账户接口采样'); if (!env.KOMA_RUNTIMES) throw new StudioError('官方用量采样暂不可用', 503); const node=body.node_id?await getRecord(env,'nodes',body.node_id):null;if(body.node_id&&!node?.managed)throw new StudioError('请选择托管 Colab 节点');const stub = node?await runtimeForNode(context,node):env.KOMA_RUNTIMES.getByName(context.provider);const selectedProvider=node?.provider||context.provider; const sample = await stub.sampleUsage(selectedProvider, body.mode || 'idle'); return json({ ok: true, ...await recordUsage({...context,runtimeState:await stub.publicSnapshot(selectedProvider),requestPowerOff:()=>stub.power(selectedProvider,'off',context.origin,context.base)}, sample) }); }

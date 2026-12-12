@@ -1,4 +1,68 @@
 import {parseBatchPrompts} from './promptParser.js';
+export const MAX_CHAT_IMAGES = 4;
+const ALLOWED_CHAT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+export function messageText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
+}
+export function messageImages(content) {
+  if (!Array.isArray(content)) return [];
+  return content.filter(part => part?.type === 'image_url' && typeof part.image_url?.url === 'string').map(part => part.image_url.url);
+}
+export function buildUserMessageContent(text, images = []) {
+  const trimmed = String(text || '').trim();
+  const urls = Array.isArray(images) ? images.filter(url => typeof url === 'string' && url.startsWith('data:image/')) : [];
+  if (!urls.length) return trimmed;
+  const parts = urls.map(url => ({ type: 'image_url', image_url: { url } }));
+  if (trimmed) parts.push({ type: 'text', text: trimmed });
+  return parts;
+}
+export function isMmprojFilename(name) {
+  return /(?:^|\/)mmproj[^/]*\.gguf$/i.test(String(name || '').trim());
+}
+export async function encodeChatImageFile(file, { maxEdge = 1280, quality = 0.86 } = {}) {
+  if (!file || typeof file.size !== 'number') throw new Error('无效的图片文件');
+  const mime = String(file.type || '').toLowerCase();
+  if (mime && !ALLOWED_CHAT_IMAGE_TYPES.has(mime)) throw new Error('仅支持 PNG、JPEG、WEBP 或 GIF 图片');
+  if (file.size > 12 * 1024 * 1024) throw new Error('单张对话图片不能超过 12 MB');
+  const rawDataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(file);
+  });
+  if (!/^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(rawDataUrl)) {
+    throw new Error('仅支持 PNG、JPEG、WEBP 或 GIF 图片');
+  }
+  if (mime === 'image/gif' || typeof Image === 'undefined' || typeof document === 'undefined') {
+    return rawDataUrl;
+  }
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('图片解码失败'));
+      el.src = rawDataUrl;
+    });
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    if (!w || !h || (Math.max(w, h) <= maxEdge && file.size <= 350 * 1024)) {
+      return rawDataUrl;
+    }
+    const scale = Math.min(1, maxEdge / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return rawDataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/jpeg', quality);
+    return out.length < rawDataUrl.length || Math.max(w, h) > maxEdge ? out : rawDataUrl;
+  } catch {
+    return rawDataUrl;
+  }
+}
 export function creativePrompt(text) {const first=parseBatchPrompts(text)[0];return {prompt:first?.prompt || String(text).trim(),negative_prompt:first?.negative_prompt || ''};}
 export const CHAT_PRESETS = [
   { id:'storyboard', name:'MOSS 动漫分镜师', prompt:'你是 MOSS 动漫分镜师。把创意拆成连续分镜，每镜使用 ### 分镜 N 标题、正向：英文提示词、负向：英文负向词，保持角色外观与服装一致。' },

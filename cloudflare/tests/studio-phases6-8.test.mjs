@@ -643,3 +643,29 @@ test('P1-9 budget edits recompute the ledger before releasing a tripped guard',a
  await data('/api/studio/settings','PUT',{budgets:{enabled:false,daily_cu:5}});
  assert.equal(await budgetBlocked(env),false);assert.equal(await getRecord(env,'guards','budget'),null);
 });
+
+test('Multimodal chat accepts image_url data URLs, derives safe title, and rejects remote SSRF image URLs', async t => {
+ const img = 'data:image/png;base64,iVBORw0KGgo=';
+ const parts = [{ type: 'image_url', image_url: { url: img } }, { type: 'text', text: '识别构图' }];
+ const { data, req } = await fixture(t, async request => {
+  const url = new URL(request.url);
+  if (url.pathname === '/health') return Response.json({ status: 'ok', comfy_ready: true, vram_total_gb: 24, capabilities: ['llm'] });
+  if (url.pathname === '/v1/chat/completions') {
+   const body = await request.json();
+   const content = body.messages[0].content;
+   assert.ok(Array.isArray(content) && content[0]?.type === 'image_url');
+   return Response.json({ choices: [{ message: { role: 'assistant', content: '画面主体清晰' } }] });
+  }
+  return Response.json({ ok: true });
+ });
+ await data('/api/studio/nodes', 'POST', { name: 'Vision node', provider: 'external', url: 'https://vision.example.com', api_key: 'vision-key', capabilities: ['llm'] });
+ assert.equal((await req('/api/studio/chat', 'POST', { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://evil.invalid/pic.png' } }] }] })).status, 400);
+ const reply = await data('/api/studio/chat', 'POST', { messages: [{ role: 'user', content: parts }], stream: false });
+ assert.equal(reply.choices[0].message.content, '画面主体清晰');
+ const saved = await data('/api/studio/conversations/' + reply.conversation_id);
+ assert.equal(saved.item.title, '识别构图');
+ assert.deepEqual(saved.item.messages[0].content, parts);
+ const imageOnly = await data('/api/studio/chat', 'POST', { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: img } }] }], stream: false });
+ const imageOnlySaved = await data('/api/studio/conversations/' + imageOnly.conversation_id);
+ assert.equal(imageOnlySaved.item.title, '[图片对话]');
+});

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { readEdgeConfig, StudioApi } from '../api.js';
-import { normalizeWorkflowForm } from '../studioUtils.js';
+import { isMmprojFilename, normalizeWorkflowForm } from '../studioUtils.js';
 import {
   buildBaseModelCacheTarget,
   findBaseModelOption,
@@ -30,6 +30,7 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
   const [presets, setPresets] = useState(loadPresets);
   const [repo, setRepo] = useState('');
   const [resolved, setResolved] = useState([]);
+  const [resolvedMmproj, setResolvedMmproj] = useState(null);
   const [trustOnFirstUse, setTrustOnFirstUse] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -92,10 +93,13 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
     setError('');
     try {
       const res = await StudioApi.resolveHfRepo(repo.trim());
-      const files = (res.files || []).filter((item) =>
+      const all = (res.files || []).filter((item) =>
         kind === 'llm' ? item.filename.toLowerCase().endsWith('.gguf') : supportsBaseModelFile(item.filename)
       );
+      const files = kind === 'llm' ? all.filter((item) => !isMmprojFilename(item.filename)) : all;
+      const mmproj = kind === 'llm' ? (all.find((item) => isMmprojFilename(item.filename)) || null) : null;
       setResolved(files);
+      setResolvedMmproj(mmproj);
       if (!files.length) setError('该仓库未找到匹配的模型文件');
     } catch (failure) {
       setError(failure.message);
@@ -167,6 +171,7 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
     try {
       let presetEntry = entry;
       if (kind === 'llm') {
+        const mmprojFilename = entry.mmproj_filename || '';
         const payload = {
           source: entry.source || 'hf',
           repo: entry.repo || '',
@@ -178,12 +183,24 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
           gpu_layers: llm?.config?.gpu_layers ?? 99,
           mode: llm?.config?.mode || 'exclusive',
           trust_on_first_use: !entry.sha256 && trustOnFirstUse,
+          ...(mmprojFilename ? {
+            mmproj_filename: mmprojFilename,
+            mmproj_sha256: entry.mmproj_sha256 || '',
+            mmproj_size: entry.mmproj_size || 2 * 1024 ** 3,
+            mmproj_trust_on_first_use: !entry.mmproj_sha256 && trustOnFirstUse,
+          } : {}),
         };
         if (entry.url) payload.url = entry.url;
         if (nodeId) payload.node_id = nodeId;
         const result = await StudioApi.switchLlm(payload);
         setLlm(result);
-        if (result?.config?.sha256) presetEntry = { ...entry, sha256: result.config.sha256, trust_on_first_use: false };
+        if (result?.config?.sha256 || result?.config?.mmproj_sha256) {
+          presetEntry = {
+            ...entry,
+            ...(result.config.sha256 ? { sha256: result.config.sha256, trust_on_first_use: false } : {}),
+            ...(result.config.mmproj_sha256 ? { mmproj_sha256: result.config.mmproj_sha256, mmproj_trust_on_first_use: false } : {}),
+          };
+        }
         onSelectModel?.(payload.model);
         onToast?.(`已切换大模型：${payload.model}`, 'good');
       } else {
@@ -352,6 +369,11 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
           )}
           {resolved.length > 0 && (
             <div className="ms-stack" style={{ gap: 4, maxHeight: 160, overflow: 'auto' }}>
+              {resolvedMmproj && (
+                <div className="ms-hint" style={{ fontSize: '0.75rem' }}>
+                  已检测到同仓库视觉投影：<span className="ms-mono">{resolvedMmproj.filename}</span>，切换时将自动挂载。
+                </div>
+              )}
               {resolved.map((file) => (
                 <div className="ms-managed-row" key={file.filename} style={{ padding: '6px 0' }}>
                   <div>
@@ -362,7 +384,7 @@ export default function ModelSwitcherBar({ kind = 'llm', nodeId = '', currentMod
                     type="button"
                     className="ms-btn ms-btn-primary ms-btn-sm"
                     disabled={Boolean(busy) || (!file.sha256 && (kind !== 'llm' || !trustOnFirstUse)) || (kind === 'media' && !selectedModelField)}
-                    onClick={() => switchTo({ source: 'hf', repo: repo.trim(), filename: file.filename, name: file.filename, sha256: file.sha256, trust_on_first_use: !file.sha256 && trustOnFirstUse, size: file.size || 8 * 1024 ** 3 })}
+                    onClick={() => switchTo({ source: 'hf', repo: repo.trim(), filename: file.filename, name: file.filename, sha256: file.sha256, trust_on_first_use: !file.sha256 && trustOnFirstUse, size: file.size || 8 * 1024 ** 3, ...(resolvedMmproj ? { mmproj_filename: resolvedMmproj.filename, mmproj_sha256: resolvedMmproj.sha256 || '', mmproj_size: resolvedMmproj.size || 2 * 1024 ** 3 } : {}) })}
                   >
                     {busy === 'switch' ? '切换中…' : busy === 'select' ? '保存中…' : kind === 'llm' ? '热切换并启动' : '下载并快捷替换'}
                   </button>

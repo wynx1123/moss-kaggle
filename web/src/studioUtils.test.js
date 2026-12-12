@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {creativePrompt,markdownBlocks,normalizeWorkflowForm,parseSSEEvent,streamChat,stripSecrets,validateServerUrl,workflowFormWarning} from './studioUtils.js';
+import {buildUserMessageContent,creativePrompt,isMmprojFilename,markdownBlocks,messageImages,messageText,normalizeWorkflowForm,parseSSEEvent,streamChat,stripSecrets,validateServerUrl,workflowFormWarning} from './studioUtils.js';
 import {createDemoFetch,createDemoState,demoImageUrl} from './demoMock.js';
 test('SSE consumes split UTF-8 chunks, CRLF blocks, heartbeats and DONE',async()=>{
   const encoder=new TextEncoder(),bytes=encoder.encode(': heartbeat\r\n\r\ndata: {"choices":[{"delta":{"content":"山间"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"的风"}}]}\n\ndata: [DONE]\n\n'),chunks=[];
@@ -48,4 +48,20 @@ test('workflow form marks offline validation while keeping verified forms clear'
   assert.match(workflowFormWarning(normalizeWorkflowForm({form:{verified:false,groups:[]}})),/尚未连接 GPU/);
   assert.equal(workflowFormWarning({offline:true,warning:'离线仅检查基础类型'}),'离线仅检查基础类型');
   assert.equal(workflowFormWarning({verified:true,fields:[]}), '');
+});
+
+test('multimodal chat helpers extract text, images and recognize mmproj GGUF files',async()=>{
+  const img='data:image/png;base64,iVBORw0KGgo=';
+  assert.equal(buildUserMessageContent('  hello  ',[]),'hello');
+  const parts=buildUserMessageContent('分析构图',[img]);
+  assert.deepEqual(parts,[{type:'image_url',image_url:{url:img}},{type:'text',text:'分析构图'}]);
+  assert.equal(messageText(parts),'分析构图');
+  assert.deepEqual(messageImages(parts),[img]);
+  assert.deepEqual(buildUserMessageContent('',[img]),[{type:'image_url',image_url:{url:img}}]);
+  assert.equal(isMmprojFilename('mmproj-Qwen4-35B-A3B-f16.gguf'),true);
+  assert.equal(isMmprojFilename('sub/mmproj-model-bf16.gguf'),true);
+  assert.equal(isMmprojFilename('Qwen4-35B-A3B-Q3_K_M.gguf'),false);
+  const fetcher=createDemoFetch();
+  const reply=await streamChat({messages:[{role:'user',content:parts}]},{fetcher});
+  assert.match(reply,/参考图片/);
 });

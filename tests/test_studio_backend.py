@@ -1053,3 +1053,51 @@ def test_p1_8_cross_provider_name_collision_is_atomic(studio_env):
         for path,payload in payloads.items():output.writestr(path,payload)
     assert client.post('/api/studio/backup/archive',content=archive.getvalue(),headers={'Content-Type':'application/zip'}).status_code==409
     assert not (panel.IMAGE_CACHE.path/name).exists()
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_multimodal_chat_persistence_and_mmproj_settings(studio_env, monkeypatch, stream):
+    panel, client = studio_env
+    monkeypatch.setitem(panel.STATE, 'url', 'http://gpu.example')
+    img = 'data:image/png;base64,iVBORw0KGgo='
+    parts = [{'type': 'image_url', 'image_url': {'url': img}}, {'type': 'text', 'text': '看图说话'}]
+
+    # Reject non-base64 / external image_url values (SSRF boundary).
+    bad = client.post('/api/studio/chat', json={'messages': [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'https://evil.invalid/a.png'}}]}]})
+    assert bad.status_code == 400
+
+    ident = client.post('/api/studio/conversations', json={'title': '识图', 'messages': []}).json()['item']['id']
+    original = httpx.AsyncClient
+
+    def handler(request):
+        payload = json.loads(request.content)
+        assert payload['messages'][0]['content'] == parts
+        if stream:
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content='data: {"choices":[{"delta":{"content":"看到猫"}}]}\n\ndata: [DONE]\n\n'.encode('utf-8'))
+        return httpx.Response(200, json={'choices': [{'message': {'role': 'assistant', 'content': '看到猫'}}]})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda *args, **kwargs: original(transport=httpx.MockTransport(handler)))
+    res = client.post('/api/studio/chat', json={'conversation_id': ident, 'messages': [{'role': 'user', 'content': parts}], 'stream': stream})
+    assert res.status_code == 200, res.text
+    assert '看到猫' in res.text
+    saved = client.get('/api/studio/conversations/' + ident).json()['item']
+    assert saved['messages'][0]['content'] == parts and saved['messages'][1]['content'] == '看到猫'
+
+    # Actionable missing mmproj error translation from upstream gateway.
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda *args, **kwargs: original(transport=httpx.MockTransport(
+        lambda request: httpx.Response(400, json={'error': {'message': 'image input is not supported without --mmproj'}})
+    )))
+    no_vision = client.post('/api/studio/chat', json={'messages': [{'role': 'user', 'content': parts}], 'stream': True})
+    assert no_vision.status_code == 400 and 'mmproj' in no_vision.json()['error']
+
+    # mmproj settings forward when configured and strip when never configured; force-clear when previously set.
+    calls = []
+    mock_sync(monkeypatch, lambda request: (calls.append(json.loads(request.content)), httpx.Response(200, json={'ok': True}))[1])
+    assert client.put('/api/studio/settings', json={'llm': {'repo': 'owner/vl', 'filename': 'q4.gguf', 'sha256': 'a' * 64}}).status_code == 200
+    assert client.post('/api/studio/llm/start', json={}).status_code == 200
+    assert 'mmproj_filename' not in calls[-2]
+    assert client.put('/api/studio/settings', json={'llm': {'mmproj_filename': 'mmproj-f16.gguf', 'mmproj_sha256': 'b' * 64}}).status_code == 200
+    assert client.post('/api/studio/llm/start', json={}).status_code == 200
+    assert calls[-2]['mmproj_filename'] == 'mmproj-f16.gguf' and calls[-2]['mmproj_sha256'] == 'b' * 64
+    assert client.post('/api/studio/llm/switch', json={'llm': {'repo': 'owner/vl', 'filename': 'q4.gguf', 'sha256': 'a' * 64, 'mmproj_filename': '', 'mmproj_sha256': ''}}).status_code == 200
+    assert calls[-1]['mmproj_filename'] == ''

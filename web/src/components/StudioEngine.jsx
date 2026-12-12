@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { StudioApi } from '../api.js';
 import NodePool from './NodePool.jsx';
 import BackupPanel from './BackupPanel.jsx';
-import { validateServerUrl } from '../studioUtils.js';
+import { isMmprojFilename, validateServerUrl } from '../studioUtils.js';
 import { providerLabels } from '../notebookChannels.js';
 
 const defaults = {
@@ -292,6 +292,7 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
   const [poolNodes, setPoolNodes] = useState([]);
   const [targetNodeId, setTargetNodeId] = useState('');
   const [resolvedGgufs, setResolvedGgufs] = useState([]);
+  const [resolvedMmprojs, setResolvedMmprojs] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [llm, setLlm] = useState(null);
@@ -347,6 +348,7 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
     if (!Array.isArray(parsed)) throw new Error('缓存来源必须是 JSON 数组');
     const payload = { ...settings, llm: { ...settings.llm }, cache: { ...settings.cache, sources: parsed } };
     if (!payload.llm.size) delete payload.llm.size;
+    if (!payload.llm.mmproj_size) delete payload.llm.mmproj_size;
     const data = await StudioApi.saveStudioSettings(payload);
     const result = data.settings || payload;
     setSettings(result);
@@ -366,10 +368,14 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
         throw firstErr;
       }
     }
-    const ggufs = (res.files || []).filter(f => f.filename.toLowerCase().endsWith('.gguf'));
-    if (!ggufs.length) throw new Error('仓库中未找到 GGUF 文件');
+    const allGgufs = (res.files || []).filter(f => f.filename.toLowerCase().endsWith('.gguf'));
+    const ggufs = allGgufs.filter(f => !isMmprojFilename(f.filename));
+    const mmprojs = allGgufs.filter(f => isMmprojFilename(f.filename));
+    if (!ggufs.length) throw new Error('仓库中未找到 GGUF 主模型文件');
     setResolvedGgufs(ggufs);
+    setResolvedMmprojs(mmprojs);
     const first = ggufs[0];
+    const autoMmproj = mmprojs.length === 1 ? mmprojs[0] : null;
     setSettings(prev => ({
       ...prev,
       llm: {
@@ -378,10 +384,13 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
         filename: first.filename,
         sha256: first.sha256 || prev.llm.sha256,
         size: first.size || prev.llm.size,
+        mmproj_filename: autoMmproj ? autoMmproj.filename : '',
+        mmproj_sha256: autoMmproj ? (autoMmproj.sha256 || '') : '',
+        ...(autoMmproj?.size ? { mmproj_size: autoMmproj.size } : {}),
       },
     }));
     onToast?.(
-      `已通过 ${preferredSource === 'hf-mirror' ? 'HF-Mirror 国内镜像' : 'HuggingFace 官方'} 解析出 ${ggufs.length} 个 GGUF 文件`,
+      `已通过 ${preferredSource === 'hf-mirror' ? 'HF-Mirror 国内镜像' : 'HuggingFace 官方'} 解析出 ${ggufs.length} 个模型文件` + (mmprojs.length ? `与 ${mmprojs.length} 个视觉 mmproj` : ''),
       'good',
     );
   });
@@ -516,11 +525,42 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
             </label>
           )}
 
+          {resolvedMmprojs.length > 0 && (
+            <label>
+              选择视觉投影 mmproj GGUF（已发现 {resolvedMmprojs.length} 个，多模态看图必需）
+              <select
+                className="ms-select ms-mono"
+                value={settings.llm.mmproj_filename || ''}
+                onChange={e => {
+                  const chosen = resolvedMmprojs.find(f => f.filename === e.target.value);
+                  setSettings(prev => ({
+                    ...prev,
+                    llm: {
+                      ...prev.llm,
+                      mmproj_filename: chosen ? chosen.filename : '',
+                      mmproj_sha256: chosen ? (chosen.sha256 || '') : '',
+                      ...(chosen?.size ? { mmproj_size: chosen.size } : {}),
+                    },
+                  }));
+                }}
+              >
+                <option value="">不使用视觉权重（纯文本）</option>
+                {resolvedMmprojs.map(f => (
+                  <option key={f.filename} value={f.filename}>
+                    {f.filename}{f.size ? ` (${formatBytes(f.size)})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <div className="ms-media-fields">
             {field('llm', 'repo', 'Hugging Face Repo')}
             {field('llm', 'filename', 'GGUF 文件名')}
             {field('llm', 'sha256', 'SHA-256 校验摘要', { pattern: '[0-9a-fA-F]{64}' })}
             {field('llm', 'size', '下载大小上限（字节，留空 8 GiB）', { type: 'number', min: 1 })}
+            {field('llm', 'mmproj_filename', '视觉投影 mmproj GGUF（可选，支持看图）')}
+            {field('llm', 'mmproj_sha256', 'mmproj SHA-256（可选）', { pattern: '[0-9a-fA-F]{64}' })}
             {field('llm', 'context_length', '上下文长度', { type: 'number', min: 256, max: 262144 })}
             {field('llm', 'gpu_layers', 'GPU 层数', { type: 'number', min: 0 })}
             <label>
@@ -545,6 +585,9 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
               onClick={() => run(async () => {
                 if (!/^[0-9a-f]{64}$/i.test(settings.llm.sha256 || '') && !settings.llm.trust_on_first_use) {
                   throw new Error('填写 SHA-256，或启用首次下载指纹锁定');
+                }
+                if (settings.llm.mmproj_filename && !/^[0-9a-f]{64}$/i.test(settings.llm.mmproj_sha256 || '') && !settings.llm.trust_on_first_use && !settings.llm.mmproj_trust_on_first_use) {
+                  throw new Error('请填写 mmproj SHA-256，或启用首次下载指纹锁定');
                 }
                 await save();
                 setLlm(await StudioApi.studioAction('llm', '', 'start', { mode: settings.llm.mode, ...nodeArg }));

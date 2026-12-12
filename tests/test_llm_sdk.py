@@ -120,3 +120,99 @@ def test_llm_manager_owns_real_child_and_rejects_an_occupied_port(services,monke
             for process in processes:
                 if process.poll() is None:process.kill();process.wait()
     asyncio.run(exercise())
+
+
+def test_llm_manager_loads_mmproj_and_translates_missing_vision_error(services, monkeypatch, tmp_path):
+    import hashlib
+    from llm_runtime import LLMError
+    gateway, _ = services
+    manager = gateway.LLM_MANAGER
+    monkeypatch.setattr(manager, 'phase', 'stopped')
+    monkeypatch.setattr(manager, 'process', None)
+    monkeypatch.setenv('KOMA_LLAMA_SERVER', __import__('sys').executable)
+
+    model = tmp_path / 'qwen4.gguf'
+    mmproj = tmp_path / 'mmproj-qwen4-f16.gguf'
+    model.write_bytes(b'GGUF main')
+    mmproj.write_bytes(b'GGUF mmproj')
+    mmproj_sha = hashlib.sha256(b'GGUF mmproj').hexdigest()
+
+    async def fetched(entry):
+        if entry['filename'] == 'mmproj-qwen4-f16.gguf':
+            return {'path': str(mmproj), 'sha256': mmproj_sha}
+        return {'path': str(model), 'sha256': hashlib.sha256(b'GGUF main').hexdigest()}
+
+    monkeypatch.setattr(gateway.MODEL_CACHE, 'fetch', fetched)
+    monkeypatch.setattr(manager, 'config', {
+        **manager.config,
+        'filename': 'qwen4.gguf',
+        'trust_on_first_use': True,
+        'mmproj_filename': 'mmproj-qwen4-f16.gguf',
+        'mmproj_trust_on_first_use': True,
+        'mode': 'coexist',
+    })
+
+    original_popen = subprocess.Popen
+    commands = []
+    processes = []
+
+    def fake_popen(command, **kwargs):
+        commands.append(command)
+        proc = original_popen([__import__('sys').executable, str(Path(__file__).parent / 'support/fake_llama.py')], **kwargs)
+        processes.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, 'Popen', fake_popen)
+
+    async def exercise():
+        try:
+            status = await manager.start()
+            assert status['running'] and status['multimodal'] is True
+            assert '--mmproj' in commands[0] and str(mmproj) in commands[0]
+            assert manager.config['mmproj_sha256'] == mmproj_sha
+            assert manager.config['mmproj_trust_on_first_use'] is False
+            assert str(mmproj.resolve()) in gateway.MODEL_CACHE.protected
+            await manager.stop()
+            assert str(mmproj.resolve()) not in gateway.MODEL_CACHE.protected
+            # Switching main model without mmproj clears stale mmproj config.
+            manager.configure({'filename': 'other.gguf', 'trust_on_first_use': True})
+            assert manager.config['mmproj_filename'] == '' and manager.config['mmproj_sha256'] == ''
+        finally:
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+
+    asyncio.run(exercise())
+
+    # Validate multimodal chat forwarding, SSRF URL rejection, and actionable mmproj error translation.
+    monkeypatch.setattr(manager, 'phase', 'ready')
+    monkeypatch.setattr(manager, 'process', None)
+    original_client = httpx.AsyncClient
+
+    def vision_upstream(request):
+        body = json.loads(request.content)
+        content = body['messages'][0]['content']
+        assert isinstance(content, list) and content[0]['type'] == 'image_url'
+        if body.get('model') == 'no-mmproj':
+            return httpx.Response(400, json={'error': {'message': 'image input is not supported - launch server with --mmproj'}})
+        return httpx.Response(200, json={'choices': [{'message': {'role': 'assistant', 'content': 'cat seen'}}]})
+
+    async def exercise_chat():
+        transport = httpx.ASGITransport(app=gateway.app)
+        async with original_client(transport=transport, base_url='http://koma.test') as client:
+            monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original_client(transport=httpx.MockTransport(vision_upstream), **kwargs))
+            img = 'data:image/png;base64,iVBORw0KGgo='
+            ok = await client.post('/v1/chat/completions', headers={'Authorization': f'Bearer {KEY}'},
+                                   json={'model': 'qwen4', 'messages': [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': img}}, {'type': 'text', 'text': 'what'}]}]})
+            assert ok.status_code == 200 and ok.json()['choices'][0]['message']['content'] == 'cat seen'
+
+            missing_mmproj = await client.post('/v1/chat/completions', headers={'Authorization': f'Bearer {KEY}'},
+                                               json={'model': 'no-mmproj', 'messages': [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': img}}]}]})
+            assert missing_mmproj.status_code == 400 and 'mmproj' in missing_mmproj.json()['error']['message']
+
+            bad_ssrf = await client.post('/v1/chat/completions', headers={'Authorization': f'Bearer {KEY}'},
+                                         json={'model': 'qwen4', 'messages': [{'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'http://169.254.169.254/latest'}}]}]})
+            assert bad_ssrf.status_code == 409
+
+    asyncio.run(exercise_chat())

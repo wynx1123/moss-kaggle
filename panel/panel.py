@@ -3996,7 +3996,7 @@ async def standard_client(req: Request):
                 from .studio import read_json as _read_studio_json
             else:
                 from studio import read_json as _read_studio_json
-            return await STUDIO.chat(req, await _read_studio_json(req))
+            return await STUDIO.chat(req, await _read_studio_json(req, 24 * 1024 * 1024))
         except StudioError as exc:
             return client_error(req, exc.message, exc.status)
     return await proxy_client(req, path, await req.body())
