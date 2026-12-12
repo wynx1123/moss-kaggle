@@ -248,9 +248,10 @@ def main(argv=None):
         KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',
         KOMA_KERNEL=args.provider + ':' + args.instance_type,
         KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
-        KOMA_MODEL_CACHE=str(work / 'model-cache'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'),
+        KOMA_MODEL_CACHE=env.get('KOMA_MODEL_CACHE') or str(work / 'model-cache'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'),
         KOMA_UPSCALE='0', KOMA_LORA='', KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1',
         KOMA_SAMPLER='euler', KOMA_SCHEDULER='simple')
+    env.setdefault('KOMA_TIMEOUT', '1800')
     if args.builtin_models:
         env.update(KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
             KOMA_CLIP='qwen3.5_9b_int8_convrot.safetensors', KOMA_VAE='flux2-vae_small.safetensors',

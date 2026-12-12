@@ -57,7 +57,8 @@ class LLMManager:
         self.model_path = None
         self.phase = 'stopped'
         self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'trust_on_first_use': False, 'size': 8 * 1024**3,
-                       'context_length': 8192, 'gpu_layers': 99, 'mode': 'exclusive', 'model': 'koma-llm'}
+                       'context_length': 8192, 'gpu_layers': 0 if os.environ.get('KOMA_KERNEL', '').endswith(':cpu') else 99,
+                       'mode': 'exclusive', 'model': 'koma-llm'}
         self.path = gateway.MODEL_CACHE.root / '_llm.json'
         if self.path.is_file():
             try:
