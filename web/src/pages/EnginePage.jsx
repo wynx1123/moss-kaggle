@@ -402,6 +402,14 @@ export default function EnginePage({
           onOpenDownload={onOpenDownload}
           onOpenProbe={onOpenProbe}
         />
+        <StudioEngine
+          key={'studio-' + activeNb}
+          initialTab="settings"
+          notebookProvider={activeNb}
+          onToast={onToast}
+          onOpenDownload={onOpenDownload}
+          onOpenProbe={onOpenProbe}
+        />
       </div>
     );
   }

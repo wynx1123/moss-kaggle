@@ -13,6 +13,7 @@ import pytest
 import model_cache
 from panel.colab_oauth import (
     ColabOAuthError,
+    DRIVE_READONLY_SCOPE,
     PUBLIC_SCOPES,
     classify_drive_model,
     list_drive_models,
@@ -209,7 +210,9 @@ def test_panel_probe_endpoint_records_latency_and_metrics(services, monkeypatch)
 
 
 def test_google_drive_scope_classification_and_listing():
-    assert 'https://www.googleapis.com/auth/drive.readonly' in PUBLIC_SCOPES
+    # Default PUBLIC_SCOPES must NOT include restricted drive.readonly (Google blocks colab-cli client).
+    assert DRIVE_READONLY_SCOPE not in PUBLIC_SCOPES
+    assert 'https://www.googleapis.com/auth/drive.file' in PUBLIC_SCOPES
     assert classify_drive_model('anime_style.safetensors') == {
         'category': 'lora', 'category_label': 'LoRA', 'default_target_dir': 'loras',
     }
@@ -308,3 +311,17 @@ def test_panel_drive_models_route_handles_unconfigured_and_dispatch(services, mo
     assert dispatched['body']['url'] == 'https://www.googleapis.com/drive/v3/files/1AbCdEfGhIjKlMnOp?alt=media'
     assert dispatched['body']['target_dir'] == 'loras'
     assert dispatched['body']['token'] == 'ya29.ephemeral-drive-token'
+
+    # Public Google Drive share link mode works without restricted OAuth scopes
+    dispatched.clear()
+    link_res = client.post('/api/studio/drive/dispatch', json={
+        'mode': 'public_link',
+        'file_id': 'https://drive.google.com/file/d/1ZxYvWuTsRqPoNmLk/view?usp=sharing',
+        'filename': 'flux_q4.gguf',
+        'target_dir': 'diffusion_models',
+        'node_id': node_id,
+    })
+    assert link_res.status_code == 200
+    assert dispatched['body']['source'] == 'url'
+    assert dispatched['body']['url'] == 'https://drive.usercontent.google.com/download?id=1ZxYvWuTsRqPoNmLk&export=download&confirm=t'
+    assert dispatched['body']['target_dir'] == 'diffusion_models'

@@ -35,8 +35,9 @@ PUBLIC_SCOPES = (
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/colaboratory",
     "https://www.googleapis.com/auth/drive.file",
-    "https://www.googleapis.com/auth/drive.readonly",
 )
+
+DRIVE_READONLY_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 
 REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
 DEFAULT_AUTH_URI = "https://accounts.google.com/o/oauth2/auth"
@@ -197,12 +198,14 @@ def build_authorization_url(
     code_challenge: str,
     state: str,
     redirect_uri: str = REMOTE_REDIRECT_URI,
+    include_drive_readonly: bool = False,
 ) -> str:
+    scopes = (*PUBLIC_SCOPES, DRIVE_READONLY_SCOPE) if include_drive_readonly else PUBLIC_SCOPES
     params = {
         "response_type": "code",
         "client_id": client["client_id"],
         "redirect_uri": redirect_uri,
-        "scope": " ".join(PUBLIC_SCOPES),
+        "scope": " ".join(scopes),
         "state": state,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
@@ -335,13 +338,23 @@ class ColabOAuthFlowStore:
             oldest = min(self._flows, key=lambda fid: self._flows[fid]["expires_at"])
             self._flows.pop(oldest, None)
 
-    def start(self, client_override: object | None = None) -> dict:
+    def start(self, client_override: object | None = None, *, include_drive_readonly: bool = False) -> dict:
         client, source = resolve_oauth_client(client_override)
+        if include_drive_readonly and source == "colab_cli":
+            raise ColabOAuthError(
+                400,
+                "google-colab-cli 默认 OAuth 客户端不被 Google 允许申请 drive.readonly（会触发「已阻止此应用」）；如需全盘只读检索请粘贴自建 Google Cloud OAuth Client JSON，或取消勾选全盘只读权限",
+            )
         verifier, challenge = generate_pkce_pair()
         flow_id = secrets.token_urlsafe(24)
         state = secrets.token_urlsafe(16)
         now = time.time()
-        auth_url = build_authorization_url(client, code_challenge=challenge, state=state)
+        auth_url = build_authorization_url(
+            client,
+            code_challenge=challenge,
+            state=state,
+            include_drive_readonly=bool(include_drive_readonly),
+        )
         with self._lock:
             self._prune(now)
             self._flows[flow_id] = {

@@ -10,8 +10,9 @@ export const PUBLIC_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/colaboratory',
   'https://www.googleapis.com/auth/drive.file',
-  'https://www.googleapis.com/auth/drive.readonly',
 ];
+
+export const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
 export const REMOTE_REDIRECT_URI = 'https://sdk.cloud.google.com/applicationdefaultauthcode.html';
 export const DEFAULT_AUTH_URI = 'https://accounts.google.com/o/oauth2/auth';
@@ -147,12 +148,13 @@ export function extractAuthorizationCode(raw) {
   return text;
 }
 
-export function buildAuthorizationUrl(client, { codeChallenge, state, redirectUri = REMOTE_REDIRECT_URI }) {
+export function buildAuthorizationUrl(client, { codeChallenge, state, redirectUri = REMOTE_REDIRECT_URI, includeDriveReadonly = false }) {
+  const scopes = includeDriveReadonly ? [...PUBLIC_SCOPES, DRIVE_READONLY_SCOPE] : PUBLIC_SCOPES;
   const params = new URLSearchParams({
     response_type: 'code',
     client_id: client.client_id,
     redirect_uri: redirectUri,
-    scope: PUBLIC_SCOPES.join(' '),
+    scope: scopes.join(' '),
     state,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
@@ -163,12 +165,12 @@ export function buildAuthorizationUrl(client, { codeChallenge, state, redirectUr
   return `${client.auth_uri}?${params.toString()}`;
 }
 
-export async function startColabOAuthFlow(env, override = null) {
+export async function startColabOAuthFlow(env, override = null, { includeDriveReadonly = false } = {}) {
   const { client, source } = await resolveOAuthClient(env, override);
   const { codeVerifier, codeChallenge } = await generatePkcePair();
   const flowId = b64url(crypto.getRandomValues(new Uint8Array(24)));
   const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  const authUrl = buildAuthorizationUrl(client, { codeChallenge, state });
+  const authUrl = buildAuthorizationUrl(client, { codeChallenge, state, includeDriveReadonly: Boolean(includeDriveReadonly) });
   const record = {
     code_verifier: codeVerifier,
     state,

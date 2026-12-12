@@ -186,7 +186,9 @@ export async function handleSetupApi(context, path) {
           const validatedClient = validateDeployment({ KOMA_COLAB_OAUTH_CLIENT: body.client_config });
           await saveDeploymentCredentials(context.env, validatedClient);
         }
-        const started = await startColabOAuthFlow(context.env, body.client_config || null);
+        const started = await startColabOAuthFlow(context.env, body.client_config || null, {
+          includeDriveReadonly: body.drive_readonly === true,
+        });
         return json({ ok: true, ...started });
       }
 

@@ -853,15 +853,25 @@ class StudioService:
             from .colab_oauth import ColabOAuthError, refresh_access_token, classify_drive_model
         else:
             from colab_oauth import ColabOAuthError, refresh_access_token, classify_drive_model
-        file_id = _text(body.get('file_id'), 'file_id', 160, False)
+        raw_id = _text(body.get('file_id'), 'file_id', 500, False)
+        match = re.search(r'(?:/file/d/|/d/|[?&]id=)([A-Za-z0-9_-]{10,160})', raw_id)
+        file_id = match.group(1) if match else raw_id
         if not re.fullmatch(r'[A-Za-z0-9_-]{4,160}', file_id):
-            raise StudioError(400, 'Google Drive 文件 ID 无效')
+            raise StudioError(400, 'Google Drive 文件 ID 或链接无效')
         filename = _text(body.get('filename'), 'filename', 240, False)
         info = classify_drive_model(filename)
         if not info:
             raise StudioError(400, '仅支持下发 .safetensors（LoRA）或 .gguf（模型）文件')
         target_dir = _text(body.get('target_dir') or info['default_target_dir'], 'target_dir', 40, False)
         node_id = body.get('node_id') or ''
+        mode = str(body.get('mode') or 'oauth').strip().lower()
+        if mode == 'public_link':
+            return self.call('POST', '/cache/download', {
+                'source': 'url',
+                'url': f'https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t',
+                'filename': filename,
+                'target_dir': target_dir,
+            }, node_id=node_id)
         creds, _, _ = self._colab_credentials(body.get('account_id') or '')
         if not creds:
             raise StudioError(409, '请先完成 Google / Colab 网页授权')

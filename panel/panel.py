@@ -1937,7 +1937,11 @@ async def api_colab_oauth_start(req: Request):
             if not isinstance(parsed, dict):
                 return JSONResponse({'ok': False, 'error': '请求体必须是 JSON 对象'}, status_code=422)
             body = parsed
-        started = await asyncio.to_thread(COLAB_OAUTH_FLOWS.start, body.get('client_config'))
+        started = await asyncio.to_thread(
+            COLAB_OAUTH_FLOWS.start,
+            body.get('client_config'),
+            include_drive_readonly=bool(body.get('drive_readonly')),
+        )
         return JSONResponse({'ok': True, **started}, headers={'Cache-Control': 'no-store'})
     except (EngineSetupError, ColabOAuthError) as exc:
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status)

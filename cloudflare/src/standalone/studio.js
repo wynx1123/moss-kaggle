@@ -316,13 +316,24 @@ export async function handleStudioApi(context, path) {
     }
     if (subpath === '/drive/dispatch' && method === 'POST') {
       const { ColabOAuthError, classifyDriveModel, getColabAccountCredentials, refreshGoogleAccessToken } = await import('./colab-oauth.js');
-      const fileId = text(body.file_id || '', 160).trim();
-      if (!/^[A-Za-z0-9_-]{4,160}$/.test(fileId)) throw new StudioError('Google Drive 文件 ID 无效', 400);
+      const rawId = text(body.file_id || '', 500).trim();
+      const idMatch = /(?:\/file\/d\/|\/d\/|[?&]id=)([A-Za-z0-9_-]{10,160})/.exec(rawId);
+      const fileId = idMatch ? idMatch[1] : rawId;
+      if (!/^[A-Za-z0-9_-]{4,160}$/.test(fileId)) throw new StudioError('Google Drive 文件 ID 或链接无效', 400);
       const filename = text(body.filename || '', 240).trim();
       const info = classifyDriveModel(filename);
       if (!info) throw new StudioError('仅支持下发 .safetensors（LoRA）或 .gguf（模型）文件', 400);
       const targetDir = text(body.target_dir || info.default_target_dir, 40).trim();
       const nodeId = body.node_id || '';
+      const mode = String(body.mode || 'oauth').trim().toLowerCase();
+      if (mode === 'public_link') {
+        return json(await gpuJson(context, '/cache/download', 'POST', {
+          source: 'url',
+          url: `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`,
+          filename,
+          target_dir: targetDir,
+        }, nodeId));
+      }
       let creds = null;
       try {
         creds = await getColabAccountCredentials(env, typeof body.account_id === 'string' ? body.account_id : '');
