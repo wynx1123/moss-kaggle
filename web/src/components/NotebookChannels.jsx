@@ -27,6 +27,7 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
     const first = available[0];
     return first ? `${first.provider}:${first.instance_type}` : '';
   });
+  const [autoSync, setAutoSync] = useState(true);
   const [tunnel, setTunnel] = useState(true);
   const [withLlm, setWithLlm] = useState(false);
   const [builtinModels, setBuiltinModels] = useState(false);
@@ -43,7 +44,7 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
 
   const activeChannel = available.find(item => `${item.provider}:${item.instance_type}` === selectedKey) || available[0];
   const command = activeChannel
-    ? buildBootstrapCommand(activeChannel, { tunnel, withLlm, builtinModels, printToken: true })
+    ? buildBootstrapCommand(activeChannel, { autoSync, tunnel, withLlm, builtinModels, printToken: true })
     : '';
 
   const copyCommand = async () => {
@@ -172,11 +173,15 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
           <div className="ms-nb-step-head">
             <span className="ms-nb-step-num">2</span>
             <div>
-              <strong>在实例终端运行启动命令</strong>
-              <small className="ms-hint">进入项目源码根目录后直接粘贴执行，等待终端打印「KOMA 一键连接码」</small>
+              <strong>在实例终端运行一键拉取 & 启动命令</strong>
+              <small className="ms-hint">全新实例打开终端直接粘贴即可（自动经国内镜像克隆/更新最新代码并启动，无需手动上传压缩包）</small>
             </div>
           </div>
           <div className="ms-nb-toggles">
+            <label className="ms-nb-pill-toggle">
+              <input type="checkbox" checked={autoSync} onChange={e => setAutoSync(e.target.checked)} />
+              <span>自动拉取 / 更新最新源码（免上传）</span>
+            </label>
             <label className="ms-nb-pill-toggle">
               <input type="checkbox" checked={tunnel} onChange={e => setTunnel(e.target.checked)} />
               <span>开启公网 HTTPS 隧道 (--tunnel)</span>
@@ -244,7 +249,7 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
 export function NotebookChannelHelp({ node }) {
   const channel = notebookChannel(node);
   if (!channel) return null;
-  const command = buildBootstrapCommand(channel, { tunnel: true, printToken: true });
+  const command = buildBootstrapCommand(channel, { autoSync: true, tunnel: true, printToken: true });
   return (
     <div className="ms-alert info ms-stack">
       <div className="ms-row" style={{ justifyContent: 'space-between' }}>

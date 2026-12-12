@@ -52,4 +52,7 @@ test('buildBootstrapCommand composes optional flags cleanly', () => {
   const amd = notebookChannels.find(item => item.provider === 'amd');
   const cmd = buildBootstrapCommand(amd, {tunnel: true, withLlm: true, builtinModels: false, printToken: true});
   assert.equal(cmd, 'python notebooks/bootstrap.py --provider amd --instance-type gpu --tunnel --with-llm --print-token');
+  const syncCmd = buildBootstrapCommand(amd, {autoSync: true, tunnel: true, printToken: true});
+  assert.match(syncCmd, /git clone --depth 1 -b codex\/phase5-video-preflight https:\/\/gh-proxy\.org\/https:\/\/github\.com\/wynx1123\/moss-kaggle\.git moss-kaggle/);
+  assert.match(syncCmd, /python notebooks\/bootstrap\.py --provider amd --instance-type gpu --tunnel --print-token$/);
 });

@@ -1,11 +1,11 @@
 {
-  "revision": "a7ebe1cdef2e",
-  "built_at": "2026-12-12T08:04:20.863Z",
+  "revision": "ff5085c61a30",
+  "built_at": "2026-12-12T08:15:37.464Z",
   "files": [
     {
       "path": "admin.html",
       "bytes": 23269,
-      "sha256": "fa68e70add60013b580ae00198b1a5d5435f04c53253e2445146ce93cffac613",
+      "sha256": "769e5c3e2d5dc7b2e31f356d61ee96a59e6b4588c73f5a3e71d88fb2fa4fe096",
       "source_bytes": 23061,
       "source_sha256": "ddd70db770e3fa14fc0f7d10d7e5b48cc362b8b63da64fa1b5bf7f028b7caf9b"
     },
@@ -19,14 +19,14 @@
     {
       "path": "index.html",
       "bytes": 2428,
-      "sha256": "7d680fa007f2ae565c89df000a28c03727178596adb406d2d150c1ee21724aaa",
+      "sha256": "09e2f8af1584d9c7470a0a30cafedf9bdea95c668d2106d67f9f090d802b86b0",
       "source_bytes": 2166,
       "source_sha256": "012f76308f72fa57e475e29a1897de72e394e7a8d3ad322a22f4f727f6d1480a"
     },
     {
       "path": "login.html",
       "bytes": 3776,
-      "sha256": "726916e35a9f452d5c8e95987e63526a5e2039411222d420200578a488c408ba",
+      "sha256": "253b3673cfd1e92573c42cc35f7dad65f12e4a6343ca764da7cceab22653ed99",
       "source_bytes": 3574,
       "source_sha256": "223a9b5d5d6d285bd48bdcf9b7bee8432c7db44df866f68488e9f39ec0a1b906"
     },
@@ -74,10 +74,10 @@
     },
     {
       "path": "studio-app.js",
-      "bytes": 625766,
-      "sha256": "f2053d3ea06a3fbd098338df7cad3c80bc8193f7340b5e4dffcd8f01d5f4d970",
-      "source_bytes": 625766,
-      "source_sha256": "f2053d3ea06a3fbd098338df7cad3c80bc8193f7340b5e4dffcd8f01d5f4d970"
+      "bytes": 626572,
+      "sha256": "cba08c02dadd6a9dfa6dfa97947324dada0c86f696daa487c01cd9c516293c0e",
+      "source_bytes": 626572,
+      "source_sha256": "cba08c02dadd6a9dfa6dfa97947324dada0c86f696daa487c01cd9c516293c0e"
     },
     {
       "path": "studio.css",
@@ -138,7 +138,7 @@
     {
       "path": "cloudflare.html",
       "bytes": 5955,
-      "sha256": "3c23eb43abea004bfc6ad6f4e304c9592894505fe4580072c5e89b62ea61f9ba",
+      "sha256": "ee795590907522a37f8abb45df37eba9999c2f83e9d0da5aecacbffda7ba8c5f",
       "source_bytes": 5895,
       "source_sha256": "a39ce6ad4d1b099d1e298cd7e8fb9904d20276bdbdaa290803f06c5304991f3d"
     },
@@ -166,7 +166,7 @@
     {
       "path": "setup.html",
       "bytes": 9277,
-      "sha256": "5cffab68ed6bd89da08e53c1bd3e78e0cd7c7cd7b8ee42839f749d68fefadb72",
+      "sha256": "79f1bf9051bb527689bdf0c9ba753b78e90ebc82df11b175c3630ef09f142cfc",
       "source_bytes": 9037,
       "source_sha256": "b30d653ae0092e9dfcabc5fd65c4786409db9e8b53510ae17f0fda2595cb7ec1"
     },

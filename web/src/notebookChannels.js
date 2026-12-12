@@ -46,6 +46,10 @@ export function decodeConnectionInput(text) {
   }
 }
 
+export const DEFAULT_REPO_URL = 'https://github.com/wynx1123/moss-kaggle.git';
+export const DEFAULT_REPO_BRANCH = 'codex/phase5-video-preflight';
+export const DEFAULT_GITHUB_PROXY = 'https://gh-proxy.org';
+
 export function buildBootstrapCommand(channel, options = {}) {
   const parts = [
     'python notebooks/bootstrap.py',
@@ -56,7 +60,14 @@ export function buildBootstrapCommand(channel, options = {}) {
   if (options.withLlm) parts.push('--with-llm');
   if (options.builtinModels) parts.push('--builtin-models');
   if (options.printToken !== false) parts.push('--print-token');
-  return parts.join(' ');
+  const runCmd = parts.join(' ');
+  if (!options.autoSync) return runCmd;
+  const repoUrl = options.repoUrl || DEFAULT_REPO_URL;
+  const branch = options.branch || DEFAULT_REPO_BRANCH;
+  const proxy = options.useProxy === false ? '' : (options.githubProxy ?? DEFAULT_GITHUB_PROXY).replace(/\/+$/, '');
+  const cloneUrl = proxy ? `${proxy}/${repoUrl}` : repoUrl;
+  const dir = options.repoDir || 'moss-kaggle';
+  return `if [ -f notebooks/bootstrap.py ]; then git pull --ff-only || true; elif [ -d ${dir}/.git ]; then cd ${dir} && (git pull --ff-only || true); else git clone --depth 1 -b ${branch} ${cloneUrl} ${dir} && cd ${dir}; fi && ${runCmd}`;
 }
 
 export function importedNode(value) {
