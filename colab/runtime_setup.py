@@ -48,8 +48,22 @@ def environment():
     comfy = WORK / 'ComfyUI'
     if not (comfy / 'main.py').exists():
         github_prefix = os.environ.get('KOMA_GITHUB_PROXY', '').rstrip('/')
-        repo_url = f'{github_prefix}/https://github.com/comfyanonymous/ComfyUI.git' if github_prefix else 'https://github.com/comfyanonymous/ComfyUI.git'
-        subprocess.run(['git', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
+        direct_url = 'https://github.com/comfyanonymous/ComfyUI.git'
+        candidates = [f'{github_prefix}/{direct_url}', direct_url] if github_prefix else [direct_url]
+        last_error = None
+        for index, repo_url in enumerate(candidates):
+            try:
+                subprocess.run(['git', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
+                last_error = None
+                break
+            except subprocess.CalledProcessError as error:
+                last_error = error
+                if comfy.exists() and not (comfy / 'main.py').exists() and not (comfy / 'models').exists():
+                    shutil.rmtree(comfy, ignore_errors=True)
+                if index + 1 < len(candidates):
+                    print(f'ComfyUI mirror clone failed, falling back to {candidates[index + 1]}', flush=True)
+        if last_error is not None:
+            raise last_error
     comfy_req = comfy / 'requirements.txt'
     req_file = comfy_req
     if os.environ.get('KOMA_SKIP_COMFY_TEMPLATES') == '1' and comfy_req.exists():

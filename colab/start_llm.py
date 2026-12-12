@@ -76,11 +76,28 @@ def install(work, *, cpu=False, backend=None, env=None):
             return executable
     run_kwargs = {'check': True} if env is None else {'check': True, 'env': run_env}
     subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], **run_kwargs)
+    direct_url = 'https://github.com/ggml-org/llama.cpp.git'
     if not (source / '.git').is_dir():
         github_prefix = run_env.get('KOMA_GITHUB_PROXY', '').rstrip('/')
-        repo_url = f'{github_prefix}/https://github.com/ggml-org/llama.cpp.git' if github_prefix else 'https://github.com/ggml-org/llama.cpp.git'
-        subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', repo_url, str(source)], **run_kwargs)
-    subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], **run_kwargs)
+        candidates = [f'{github_prefix}/{direct_url}', direct_url] if github_prefix else [direct_url]
+        last_error = None
+        for index, repo_url in enumerate(candidates):
+            try:
+                subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', repo_url, str(source)], **run_kwargs)
+                last_error = None
+                break
+            except subprocess.CalledProcessError as error:
+                last_error = error
+                if source.exists():
+                    shutil.rmtree(source, ignore_errors=True)
+                if index + 1 < len(candidates):
+                    print(f'llama.cpp mirror clone failed, falling back to {candidates[index + 1]}', flush=True)
+        if last_error is not None:
+            raise last_error
+    try:
+        subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], **run_kwargs)
+    except subprocess.CalledProcessError:
+        subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', direct_url, LLAMA_REVISION], **run_kwargs)
     subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], **run_kwargs)
     subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
                     '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF',

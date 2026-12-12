@@ -11,6 +11,7 @@ import copy
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,6 +21,43 @@ import uuid
 
 import httpx
 from workflow_support import WorkflowError, safe_url
+
+
+def _mirror_prefix(env_var: str) -> str:
+    raw = (os.environ.get(env_var) or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    parsed = urlsplit(raw)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return ""
+    return raw
+
+
+def _model_candidate_urls(url: str, credentials: dict) -> list[str]:
+    """Rewrite public HuggingFace URLs to HF_ENDPOINT when configured, keeping direct fallback.
+
+    Never route requests carrying a private HuggingFace token through a third-party mirror.
+    """
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname == "huggingface.co" and not credentials.get("huggingface"):
+        endpoint = _mirror_prefix("HF_ENDPOINT")
+        if endpoint and urlsplit(endpoint).hostname != "huggingface.co":
+            path_and_query = parts.path + ("?" + parts.query if parts.query else "")
+            mirrored = endpoint + path_and_query
+            return [mirrored, url]
+    return [url]
+
+
+def _github_clone_candidates(repository: str, token: str | None) -> list[str]:
+    """Use KOMA_GITHUB_PROXY for public custom-node clones, with direct GitHub fallback.
+
+    Never send a GitHub Bearer token through a third-party proxy.
+    """
+    if not token:
+        proxy = _mirror_prefix("KOMA_GITHUB_PROXY")
+        if proxy:
+            return [f"{proxy}/{repository}", repository]
+    return [repository]
 
 
 def credentials_clean(value):
@@ -60,13 +98,7 @@ def model_destination(root, folder, filename):
     return destination
 
 
-def fetch_model(url, destination, credentials, progress=lambda **_: None):
-    safe_url(url)
-    if destination.is_file() and destination.stat().st_size > 128:
-        progress(state="cached", bytes=destination.stat().st_size)
-        return False
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".koma-part")
+def _fetch_model_once(url, destination, partial, credentials, progress):
     got = partial.stat().st_size if partial.exists() else 0
     headers = {**token_headers(url, credentials), "Accept-Encoding": "identity", "User-Agent": "KOMA-Workflow/1.0"}
     if got:
@@ -106,6 +138,26 @@ def fetch_model(url, destination, credentials, progress=lambda **_: None):
     partial.replace(destination)
     progress(state="downloaded", bytes=got, total_bytes=got)
     return True
+
+
+def fetch_model(url, destination, credentials, progress=lambda **_: None):
+    safe_url(url)
+    if destination.is_file() and destination.stat().st_size > 128:
+        progress(state="cached", bytes=destination.stat().st_size)
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_name(destination.name + ".koma-part")
+    candidates = _model_candidate_urls(url, credentials)
+    last_error = None
+    for index, candidate in enumerate(candidates):
+        try:
+            return _fetch_model_once(candidate, destination, partial, credentials, progress)
+        except (WorkflowError, httpx.HTTPError) as exc:
+            last_error = exc
+            if index + 1 < len(candidates):
+                continue
+            raise
+    raise last_error
 
 
 def reuse_model(root, folder, filename, candidates):
@@ -167,9 +219,17 @@ def install_node(root, url, credentials, log_path):
     with log_path.open("ab") as log:
         log_path.chmod(0o600)
         if not destination.exists():
-            result = subprocess.run(["git", "clone", "--depth", "1", repository, str(temporary)], env=env,
-                                    stdout=log, stderr=subprocess.STDOUT, timeout=300)
-            if result.returncode:
+            cloned = False
+            for clone_url in _github_clone_candidates(repository, token):
+                if temporary.exists():
+                    shutil.rmtree(temporary, ignore_errors=True)
+                result = subprocess.run(["git", "clone", "--depth", "1", clone_url, str(temporary)], env=env,
+                                        stdout=log, stderr=subprocess.STDOUT, timeout=300)
+                if result.returncode == 0:
+                    cloned = True
+                    break
+            if not cloned:
+                shutil.rmtree(temporary, ignore_errors=True)
                 raise WorkflowError("节点仓库拉取失败，请检查仓库链接与 GitHub 权限")
             temporary.replace(destination)
         requirements = destination / "requirements.txt"

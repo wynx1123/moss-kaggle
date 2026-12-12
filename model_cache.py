@@ -643,12 +643,18 @@ class ModelCache:
             partial.unlink(missing_ok=True)
 
 
-async def resolve_hf_repo(repo, source='huggingface'):
+async def resolve_hf_repo(repo, source=''):
     if not isinstance(repo, str) or not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo.strip()):
         raise CacheError('HF repo 必须为 owner/repository')
     repo = repo.strip()
-    host = 'hf-mirror.com' if str(source or '').strip().lower() == 'hf-mirror' else 'huggingface.co'
-    url = f'https://{host}/api/models/{repo}?blobs=true'
+    raw_source = str(source or '').strip().lower()
+    if raw_source == 'hf-mirror':
+        base = 'https://hf-mirror.com'
+    elif raw_source == 'huggingface':
+        base = 'https://huggingface.co'
+    else:
+        base = _default_hf_base()
+    url = f'{base}/api/models/{repo}?blobs=true'
     await asyncio.to_thread(public_https, url)
     headers = {'User-Agent': 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'}
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
@@ -752,7 +758,7 @@ def attach_cache(gateway):
     async def resolve_hf(request: Request):
         gateway.check_auth(request)
         body = await gateway.workflow_body(request)
-        return await resolve_hf_repo(body.get('repo', ''), body.get('source', 'huggingface'))
+        return await resolve_hf_repo(body.get('repo', ''), body.get('source', ''))
 
     @gateway.app.post('/cache/download')
     async def start_download(request: Request):

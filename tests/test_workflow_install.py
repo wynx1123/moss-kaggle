@@ -215,3 +215,55 @@ def test_gateway_install_is_authenticated_and_returns_background_job(services, m
     assert client.get("/workflow/install").status_code == 401
     result = client.post("/workflow/install", json={"workflow": GRAPH}, headers={"Authorization": "Bearer " + KEY})
     assert result.status_code == 200 and result.json()["state"] == "queued"
+
+
+def test_fetch_model_uses_hf_endpoint_mirror_with_direct_fallback(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
+    seen_hosts = []
+    def handle_fallback(request):
+        seen_hosts.append(request.url.host)
+        if request.url.host == "hf-mirror.com":
+            return httpx.Response(502)
+        return httpx.Response(200, content=b"weights" * 100)
+    mock_http(monkeypatch, handle_fallback)
+    dest = tmp_path / "public.safetensors"
+    installer.fetch_model("https://huggingface.co/owner/repo/resolve/main/a.safetensors", dest, {})
+    assert seen_hosts == ["hf-mirror.com", "huggingface.co"]
+    assert dest.read_bytes() == b"weights" * 100
+
+
+def test_fetch_model_with_hf_token_bypasses_third_party_mirror(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.com")
+    auth_calls = []
+    def handle_auth(request):
+        auth_calls.append((request.url.host, request.headers.get("authorization")))
+        return httpx.Response(200, content=b"private" * 100)
+    mock_http(monkeypatch, handle_auth)
+    dest = tmp_path / "private.safetensors"
+    installer.fetch_model("https://huggingface.co/owner/repo/resolve/main/b.safetensors", dest, {"huggingface": "hf_secret"})
+    assert auth_calls == [("huggingface.co", "Bearer hf_secret")]
+
+
+def test_install_node_uses_github_proxy_for_public_clones_and_falls_back_direct(tmp_path, monkeypatch):
+    monkeypatch.setenv("KOMA_GITHUB_PROXY", "https://gh-proxy.org")
+    clone_urls = []
+    def fake_run(cmd, **kwargs):
+        if cmd[:2] == ["git", "clone"]:
+            clone_urls.append(cmd[4])
+            if cmd[4].startswith("https://gh-proxy.org/"):
+                return type("R", (), {"returncode": 1})()
+            from pathlib import Path
+            Path(cmd[5]).mkdir(parents=True, exist_ok=True)
+            return type("R", (), {"returncode": 0})()
+        return type("R", (), {"returncode": 0})()
+    monkeypatch.setattr(installer.subprocess, "run", fake_run)
+    installer.install_node(tmp_path, "https://github.com/yolain/ComfyUI-Easy-Use", {}, tmp_path / "install.log")
+    assert clone_urls == [
+        "https://gh-proxy.org/https://github.com/yolain/ComfyUI-Easy-Use.git",
+        "https://github.com/yolain/ComfyUI-Easy-Use.git",
+    ]
+
+    # When GitHub token is provided, never route through third-party proxy.
+    clone_urls.clear()
+    installer.install_node(tmp_path, "https://github.com/owner/private-node", {"github": "ghp_secret"}, tmp_path / "install.log")
+    assert clone_urls == ["https://github.com/owner/private-node.git"]

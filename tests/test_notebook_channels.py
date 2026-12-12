@@ -376,3 +376,45 @@ def test_llama_clone_uses_github_proxy_only_when_configured(tmp_path, monkeypatc
     start_llm.install(work2, backend='rocm', env={'KOMA_GITHUB_PROXY': 'https://gh-proxy.org'})
     clone_proxy = next(c for c in commands if c[:2] == ['git', 'clone'])
     assert 'https://gh-proxy.org/https://github.com/ggml-org/llama.cpp.git' in clone_proxy
+
+
+def test_llama_clone_falls_back_to_direct_when_proxy_fails(tmp_path, monkeypatch):
+    import subprocess
+    clone_urls = []
+    monkeypatch.delenv('KOMA_DRIVE_ROOT', raising=False)
+    def fake_run(command, **kwargs):
+        if command[:2] == ['git', 'clone']:
+            clone_urls.append(command[4])
+            if command[4].startswith('https://gh-proxy.org/'):
+                raise subprocess.CalledProcessError(128, command)
+            (tmp_path / 'llama.cpp').mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(start_llm.subprocess, 'run', fake_run)
+    start_llm.install(tmp_path, backend='rocm', env={'KOMA_GITHUB_PROXY': 'https://gh-proxy.org'})
+    assert clone_urls == [
+        'https://gh-proxy.org/https://github.com/ggml-org/llama.cpp.git',
+        'https://github.com/ggml-org/llama.cpp.git',
+    ]
+
+
+def test_resolve_hf_repo_respects_hf_endpoint_when_source_omitted(monkeypatch):
+    import asyncio
+    import httpx
+    import model_cache
+
+    monkeypatch.setenv('HF_ENDPOINT', 'https://hf-mirror.com')
+    monkeypatch.setattr(model_cache, 'public_https', lambda url: url)
+    seen = []
+    real_async_client = httpx.AsyncClient
+    def fake_handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={'siblings': [{'rfilename': 'demo.gguf', 'size': 1234}]})
+    monkeypatch.setattr(model_cache.httpx, 'AsyncClient', lambda **kw: real_async_client(transport=httpx.MockTransport(fake_handler), **kw))
+
+    res_default = asyncio.run(model_cache.resolve_hf_repo('Qwen/Qwen3-8B-GGUF'))
+    res_explicit_hf = asyncio.run(model_cache.resolve_hf_repo('Qwen/Qwen3-8B-GGUF', source='huggingface'))
+    assert res_default['files'][0]['filename'] == 'demo.gguf'
+    assert res_explicit_hf['files'][0]['filename'] == 'demo.gguf'
+    assert seen == [
+        'https://hf-mirror.com/api/models/Qwen/Qwen3-8B-GGUF?blobs=true',
+        'https://huggingface.co/api/models/Qwen/Qwen3-8B-GGUF?blobs=true',
+    ]
