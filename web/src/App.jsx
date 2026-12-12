@@ -207,16 +207,6 @@ export default function App() {
     } catch {}
   }, []);
 
-  const handleSelectChannel = useCallback((channelId) => {
-    if (channelId === 'modelscope' || channelId === 'amd') {
-      setNotebookEntry({ provider: channelId });
-      setTab('engine');
-      return;
-    }
-    setNotebookEntry(null);
-    void handleSwitchProvider(channelId);
-  }, [handleSwitchProvider]);
-
   const refreshWorkflows = useCallback(async () => {
     try {
       const wf = await StudioApi.listWorkflows();
@@ -436,6 +426,16 @@ export default function App() {
       setSwitchingProvider(false);
     }
   }, [currentProvider, providerLinks, status?.single_panel_switch, engineSetup?.editable, switchingProvider, refreshStatus, addToast]);
+
+  const handleSelectChannel = useCallback((channelId) => {
+    if (channelId === 'modelscope' || channelId === 'amd') {
+      setNotebookEntry({ provider: channelId });
+      setTab('engine');
+      return;
+    }
+    setNotebookEntry(null);
+    void handleSwitchProvider(channelId);
+  }, [handleSwitchProvider]);
 
   const handleSaveEngineSetup = useCallback(async (payload) => {
     const res = await StudioApi.saveEngineSetup(payload);
