@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
 import StudioEngine from '../components/StudioEngine.jsx';
+import NodePool from '../components/NodePool.jsx';
 
 const PHASE_NAMES = {
   off: '已关机',
@@ -20,6 +21,10 @@ const PHASE_NAMES = {
 export default function EnginePage({
   notebookEntry,
   onCloseNotebook,
+  onSelectNotebook,
+  onOpenProbe,
+  onOpenDownload,
+  onOpenDrive,
   status,
   powerData,
   edgeConfig,
@@ -355,11 +360,51 @@ export default function EnginePage({
     ? Boolean(managed && (!editableSetup || (engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready)))
     : Boolean(managed);
 
-  if (notebookEntry) return <div className="ms-stack">
-    <div className="ms-page-head"><h1>{notebookEntry.provider === 'amd' ? 'AMD Radeon Cloud' : '魔搭 ModelScope'} 算力渠道</h1>
-      <button type="button" className="ms-btn" onClick={onCloseNotebook}>返回引擎配置</button></div>
-    <StudioEngine key={notebookEntry.provider} onToast={onToast} initialTab="nodes" notebookProvider={notebookEntry.provider}/>
-  </div>;
+  if (notebookEntry) {
+    const activeNb = notebookEntry.provider === 'amd' ? 'amd' : 'modelscope';
+    return (
+      <div className="ms-stack">
+        <div className="ms-page-head">
+          <div>
+            <h1>{activeNb === 'amd' ? 'AMD Radeon Cloud 工作台' : '魔搭 ModelScope 工作台'}</h1>
+            <p className="ms-hint" style={{ margin: '2px 0 0' }}>
+              独立 Notebook 算力接入、在线测活与一键模型下发
+            </p>
+          </div>
+          <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="ms-provider-switch" style={{ padding: 2 }}>
+              {[['modelscope', '魔搭'], ['amd', 'AMD Radeon']].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`ms-provider-btn ${activeNb === key ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                  onClick={() => onSelectNotebook?.({ provider: key })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {onOpenDrive && (
+              <button type="button" className="ms-btn ms-btn-sm" onClick={() => onOpenDrive()}>
+                <Cloud size={13} /> Drive 模型库
+              </button>
+            )}
+            <button type="button" className="ms-btn ms-btn-sm" onClick={onCloseNotebook}>
+              返回 Kaggle / Colab 引擎
+            </button>
+          </div>
+        </div>
+        <NodePool
+          key={activeNb}
+          notebookProvider={activeNb}
+          onToast={onToast}
+          onOpenDownload={onOpenDownload}
+          onOpenProbe={onOpenProbe}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="ms-stack">
@@ -389,6 +434,11 @@ export default function EnginePage({
               <a className="ms-btn ms-btn-sm" href="setup"><Sliders size={13} /> 配置引擎</a>
               <a className="ms-btn ms-btn-sm" href="cloudflare"><Cloud size={13} /> Cloudflare 状态</a>
             </>
+          )}
+          {onOpenDrive && (
+            <button type="button" className="ms-btn ms-btn-sm" onClick={() => onOpenDrive()}>
+              <Cloud size={13} /> Google Drive 模型库
+            </button>
           )}
           <a className="ms-btn ms-btn-sm" href="admin"><ShieldCheck size={13} /> 管理后台</a>
         </div>
@@ -1066,7 +1116,7 @@ export default function EnginePage({
           </div>
         </form>
       )}
-      <StudioEngine onToast={onToast}/>
+      <StudioEngine onToast={onToast} onOpenDownload={onOpenDownload} onOpenProbe={onOpenProbe} />
     </div>
   );
 }

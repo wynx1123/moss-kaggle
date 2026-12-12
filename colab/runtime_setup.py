@@ -47,9 +47,18 @@ def environment():
         return
     comfy = WORK / 'ComfyUI'
     if not (comfy / 'main.py').exists():
-        subprocess.run(['git', 'clone', '--depth', '1',
-                        'https://github.com/comfyanonymous/ComfyUI.git', str(comfy)], check=True)
-    command = [sys.executable, '-m', 'pip', 'install', '-r', str(comfy / 'requirements.txt'),
+        github_prefix = os.environ.get('KOMA_GITHUB_PROXY', '').rstrip('/')
+        repo_url = f'{github_prefix}/https://github.com/comfyanonymous/ComfyUI.git' if github_prefix else 'https://github.com/comfyanonymous/ComfyUI.git'
+        subprocess.run(['git', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
+    comfy_req = comfy / 'requirements.txt'
+    req_file = comfy_req
+    if os.environ.get('KOMA_SKIP_COMFY_TEMPLATES') == '1' and comfy_req.exists():
+        filtered = WORK / 'comfy-requirements-filtered.txt'
+        lines = [line for line in comfy_req.read_text(encoding='utf-8').splitlines()
+                 if not line.strip().lower().startswith('comfyui-workflow-templates')]
+        filtered.write_text(chr(10).join(lines) + chr(10), encoding='utf-8')
+        req_file = filtered
+    command = [sys.executable, '-m', 'pip', 'install', '-r', str(req_file),
                '-r', str(ROOT / 'requirements.txt')]
     constraints = os.environ.get('KOMA_TORCH_CONSTRAINTS')
     if constraints:

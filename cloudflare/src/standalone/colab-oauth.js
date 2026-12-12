@@ -10,6 +10,7 @@ export const PUBLIC_SCOPES = [
   'https://www.googleapis.com/auth/cloud-platform',
   'https://www.googleapis.com/auth/colaboratory',
   'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.readonly',
 ];
 
 export const REMOTE_REDIRECT_URI = 'https://sdk.cloud.google.com/applicationdefaultauthcode.html';
@@ -508,4 +509,117 @@ export async function verifyPanelPassword(request, env, password) {
        updated_at=excluded.updated_at`,
   ).bind(clientId, now, now - 900, now - 900, now + 900).run();
   throw new ColabOAuthError(403, '面板密码不正确，拒绝导出凭据');
+}
+
+export async function refreshGoogleAccessToken(credentials, { fetcher = fetch } = {}) {
+  if (!credentials || !credentials.client_id || !credentials.refresh_token) {
+    throw new ColabOAuthError(400, 'Google OAuth 凭据不完整，请重新授权');
+  }
+  let response;
+  try {
+    response = await fetcher(DEFAULT_TOKEN_URI, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: credentials.client_id,
+        client_secret: credentials.client_secret || '',
+        refresh_token: credentials.refresh_token,
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new ColabOAuthError(502, '无法连接 Google OAuth 令牌接口，请稍后重试');
+  }
+  let body = {};
+  try { body = await response.json(); } catch { body = {}; }
+  if (!response.ok || !body?.access_token) {
+    if (body?.error === 'invalid_grant') {
+      throw new ColabOAuthError(401, 'Google 授权已失效或被撤销，请重新授权 Google 账号');
+    }
+    throw new ColabOAuthError(502, '刷新 Google 访问令牌失败，请稍后重试');
+  }
+  return String(body.access_token);
+}
+
+export function classifyDriveModel(name) {
+  const lower = String(name || '').trim().toLowerCase();
+  if (lower.endsWith('.safetensors')) {
+    return { category: 'lora', category_label: 'LoRA', default_target_dir: 'loras' };
+  }
+  if (lower.endsWith('.gguf')) {
+    return { category: 'gguf', category_label: '模型（GGUF）', default_target_dir: 'diffusion_models' };
+  }
+  return null;
+}
+
+export async function listDriveModels(credentials, { query = '', category = '', pageSize = 100, fetcher = fetch } = {}) {
+  const accessToken = await refreshGoogleAccessToken(credentials, { fetcher });
+  const qParts = ["trashed = false", "(name contains '.safetensors' or name contains '.gguf')"];
+  const cleanQuery = String(query || '').trim().slice(0, 120);
+  if (cleanQuery) {
+    const escaped = cleanQuery.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
+    qParts.push(`name contains '${escaped}'`);
+  }
+  const params = new URLSearchParams({
+    q: qParts.join(' and '),
+    fields: 'files(id,name,size,modifiedTime,mimeType)',
+    pageSize: String(Math.max(1, Math.min(200, Number(pageSize) || 100))),
+    orderBy: 'modifiedTime desc',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+  let response;
+  try {
+    response = await fetcher(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw new ColabOAuthError(502, '无法连接 Google Drive API，请稍后重试');
+  }
+  let body = {};
+  try { body = await response.json(); } catch { body = {}; }
+  if (response.status === 401) throw new ColabOAuthError(401, 'Google 访问令牌已过期，请重新授权');
+  if (response.status === 403) {
+    const text = JSON.stringify(body || {}).toLowerCase();
+    if (text.includes('insufficient') || text.includes('scope') || text.includes('permission')) {
+      throw new ColabOAuthError(403, '当前 Google 凭据缺少 Drive 只读权限（drive.readonly），请点击「重新授权 Google」以开启云盘模型检索');
+    }
+    throw new ColabOAuthError(403, 'Google Drive 拒绝访问，请确认已授予只读权限');
+  }
+  if (!response.ok) throw new ColabOAuthError(502, `读取 Google Drive 模型列表失败（HTTP ${response.status}）`);
+
+  const rawFiles = Array.isArray(body?.files) ? body.files : [];
+  const items = [];
+  let loraCount = 0;
+  let ggufCount = 0;
+  const wantCat = String(category || '').trim().toLowerCase();
+  for (const entry of rawFiles) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = String(entry.id || '').trim();
+    const name = String(entry.name || '').trim();
+    if (!id || !name) continue;
+    const info = classifyDriveModel(name);
+    if (!info) continue;
+    if (info.category === 'lora') loraCount += 1;
+    else if (info.category === 'gguf') ggufCount += 1;
+    if ((wantCat === 'lora' || wantCat === 'gguf') && info.category !== wantCat) continue;
+    const sizeNum = entry.size != null && /^\d+$/.test(String(entry.size)) ? Number(entry.size) : null;
+    items.push({
+      id,
+      name,
+      size: sizeNum,
+      modified_time: String(entry.modifiedTime || ''),
+      mime_type: String(entry.mimeType || ''),
+      ...info,
+    });
+  }
+  return {
+    ok: true,
+    authorized: true,
+    items,
+    summary: { total: loraCount + ggufCount, lora: loraCount, gguf: ggufCount },
+  };
 }

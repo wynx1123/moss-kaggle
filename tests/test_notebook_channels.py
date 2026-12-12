@@ -118,6 +118,7 @@ def test_tunnel_timeout_cleans_process_and_stale_receipt(tmp_path, monkeypatch):
     (tmp_path / 'tunnel.json').write_text('{"url":"https://stale.example"}')
     stopped = []
     process = SimpleNamespace(pid=4243, poll=lambda: None)
+    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda _: None)
     monkeypatch.setattr(start_tunnel.subprocess, 'Popen', lambda *a, **k: process)
     monkeypatch.setattr(start_tunnel.time, 'sleep', lambda _: None)
     monkeypatch.setattr(start_services, 'stop_process', stopped.append)
@@ -126,6 +127,114 @@ def test_tunnel_timeout_cleans_process_and_stale_receipt(tmp_path, monkeypatch):
     assert stopped == [process]
     assert not (tmp_path / 'tunnel.json').exists()
     assert not (tmp_path / 'tunnel.pid').exists()
+
+
+def test_rc_tunnel_reuses_active_port_8000_without_restarting(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        assert cmd == ['/usr/local/bin/rc-tunnel', 'status']
+        out = chr(10).join([
+            'Status: active',
+            'Local port: 8000',
+            'Public URL: https://rc-abc123.radeon.firstdg.ai',
+            'FRPC PID: 9876',
+        ])
+        return SimpleNamespace(returncode=0, stdout=out, stderr='')
+    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    handle = start_tunnel.start_tunnel(tmp_path)
+    assert handle is None
+    assert calls == [['/usr/local/bin/rc-tunnel', 'status']]
+    receipt = json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))
+    assert receipt['url'] == 'https://rc-abc123.radeon.firstdg.ai'
+    assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '9876'
+
+
+def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'status':
+            return SimpleNamespace(returncode=0, stdout='Status: inactive', stderr='')
+        if cmd[1] == 'expose':
+            out = chr(10).join([
+                'Tunnel started!',
+                'URL: https://rc-new789.radeon.firstdg.ai',
+                'FRPC PID: 5544',
+            ])
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
+        raise AssertionError(f'unexpected command {cmd}')
+    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    handle = start_tunnel.start_tunnel(tmp_path)
+    assert handle is None
+    assert calls == [
+        ['/usr/local/bin/rc-tunnel', 'status'],
+        ['/usr/local/bin/rc-tunnel', 'expose', '--port', '8000'],
+    ]
+    receipt = json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))
+    assert receipt['url'] == 'https://rc-new789.radeon.firstdg.ai'
+    assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '5544'
+
+
+def test_rc_tunnel_stops_wrong_port_before_exposing_8000(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[1] == 'status':
+            out = chr(10).join([
+                'Status: active',
+                'Local port: 8888',
+                'Public URL: https://rc-old.radeon.firstdg.ai',
+                'FRPC PID: 1111',
+            ])
+            return SimpleNamespace(returncode=0, stdout=out, stderr='')
+        if cmd[1] == 'stop':
+            return SimpleNamespace(returncode=0, stdout='Stopped', stderr='')
+        if cmd[1] == 'expose':
+            return SimpleNamespace(
+                returncode=0,
+                stdout='Exposed: https://rc-8000.radeon.firstdg.ai (FRPC PID: 2222)',
+                stderr='',
+            )
+        raise AssertionError(f'unexpected command {cmd}')
+    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    assert start_tunnel.start_tunnel(tmp_path) is None
+    assert [c[1] for c in calls] == ['status', 'stop', 'expose']
+    assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-8000.radeon.firstdg.ai'
+    assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '2222'
+
+
+def test_rc_tunnel_recovers_when_expose_reports_already_running(tmp_path, monkeypatch):
+    calls = []
+    status_calls = 0
+    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
+    def fake_run(cmd, **kwargs):
+        nonlocal status_calls
+        calls.append(cmd)
+        if cmd[1] == 'status':
+            status_calls += 1
+            if status_calls == 1:
+                return SimpleNamespace(returncode=1, stdout='', stderr='not running')
+            return SimpleNamespace(
+                returncode=0,
+                stdout='Status: active\nLocal port: 8000\nPublic URL: https://rc-race.radeon.firstdg.ai\nFRPC PID: 7788',
+                stderr='',
+            )
+        if cmd[1] == 'expose':
+            return SimpleNamespace(
+                returncode=1,
+                stdout='',
+                stderr='a tunnel process is already running with PID 7788; run rc-tunnel stop first',
+            )
+        raise AssertionError(f'unexpected command {cmd}')
+    monkeypatch.setattr(start_tunnel.subprocess, 'run', fake_run)
+    assert start_tunnel.start_tunnel(tmp_path) is None
+    assert [c[1] for c in calls] == ['status', 'expose', 'status']
+    assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-race.radeon.firstdg.ai'
+    assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '7788'
 
 
 @pytest.mark.parametrize('ui', [False, True])

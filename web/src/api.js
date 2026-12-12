@@ -178,6 +178,7 @@ export const StudioApi = {
   },
   importBackupArchive: file => apiRequest('api/studio/backup/archive',{method:'POST',body:file,headers:{'content-type':'application/zip'},timeoutMs:300000}),
   getNodeStatus: id => apiRequest('api/studio/nodes/'+encodeURIComponent(id)+'/status',{timeoutMs:30000}),
+  probeNodes: (refresh = true) => apiRequest('api/studio/probe', { method: refresh ? 'POST' : 'GET', ...(refresh ? { json: {} } : {}), timeoutMs: 25000 }),
   getVideoProfiles: () => apiRequest('api/video/profiles', { timeoutMs: 15000 }),
   getVideoCapabilities: () => apiRequest('api/video/capabilities', { timeoutMs: 20000 }),
   validateVideo: (parameters) => apiRequest('api/video/validate', { method: 'POST', json: parameters }),
@@ -396,7 +397,19 @@ export const StudioApi = {
 
   getPromptCatalog: () => apiRequest('api/prompt-library', { timeoutMs: 20000 }),
 
-  resolveHfRepo: (repo) => apiRequest('api/studio/cache/resolve-hf', { method: 'POST', json: { repo }, timeoutMs: 20000 }),
+  resolveHfRepo: (repo, source = 'huggingface') => apiRequest('api/studio/cache/resolve-hf', { method: 'POST', json: { repo, source }, timeoutMs: 20000 }),
+  startNodeDownload: (payload) => apiRequest('api/studio/cache/download', { method: 'POST', json: payload, timeoutMs: 30000 }),
+  listNodeDownloads: (nodeId = '') => apiRequest('api/studio/cache/downloads' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 15000 }),
+  cancelNodeDownload: (taskId, nodeId = '') => apiRequest('api/studio/cache/downloads/' + encodeURIComponent(taskId) + '/cancel', { method: 'POST', json: nodeId ? { node_id: nodeId } : {}, timeoutMs: 15000 }),
+  listDriveModels: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.account_id) qs.set('account_id', params.account_id);
+    if (params.q) qs.set('q', params.q);
+    if (params.category) qs.set('category', params.category);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiRequest('api/studio/drive/models' + suffix, { timeoutMs: 25000 });
+  },
+  dispatchDriveModel: (payload) => apiRequest('api/studio/drive/dispatch', { method: 'POST', json: payload, timeoutMs: 30000 }),
   persistModelCache: (name, nodeId = '') => apiRequest('api/studio/cache/persist', { method: 'POST', json: { name, ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 120000 }),
   persistModelCacheR2: (name, nodeId = '') => apiRequest('api/studio/cache/persist-r2', { method: 'POST', json: { name, ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 3600000 }),
   listR2ModelCache: () => apiRequest('api/studio/cache/r2', { timeoutMs: 15000 }),

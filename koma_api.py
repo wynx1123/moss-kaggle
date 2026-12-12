@@ -38,6 +38,7 @@ import json
 import os
 import random
 import re
+import shutil
 import time
 import urllib.parse
 import uuid
@@ -1389,13 +1390,19 @@ async def identity(challenge: str):
 
 
 @app.get("/health")
+@app.get("/probe")
 async def health():
     llm_only = os.environ.get('KOMA_LLM_ONLY') == '1'
     llm_ready = bool(globals().get('LLM_MANAGER') and LLM_MANAGER.status()['running'])
     image_allowed = not llm_only and (not globals().get('LLM_MANAGER') or LLM_MANAGER.image_allowed())
     comfy_ok = image_allowed and await comfy_ready()
     ok = comfy_ok or llm_ready
-    gpu_info = await _comfy_gpu_info() if ok and not llm_only else {}
+    gpu_task = _comfy_gpu_info() if ok and not llm_only else asyncio.sleep(0, result={})
+    sys_task = asyncio.to_thread(_system_probe_metrics)
+    queue_task = _comfy_queue_counts() if comfy_ok else asyncio.sleep(0, result=(None, None))
+    gpu_info, system_metrics, (queue_running, queue_pending) = await asyncio.gather(gpu_task, sys_task, queue_task)
+    if gpu_info.get('vram_total_gb') is not None and gpu_info.get('vram_free_gb') is not None:
+        gpu_info['vram_used_gb'] = round(max(0, gpu_info['vram_total_gb'] - gpu_info['vram_free_gb']), 2)
     metrics = {}
     try:
         metrics = json.loads(Path(os.environ.get('KOMA_STARTUP_METRICS', '/kaggle/working/startup_metrics.json')).read_text())
@@ -1406,6 +1413,8 @@ async def health():
             "comfy_ports": list(COMFY_URLS), "max_concurrency": len(COMFY_URLS),
             "cached_models": [item["name"] for item in MODEL_CACHE.status().get("items", [])] if globals().get("MODEL_CACHE") else [],
             "loaded_llm": LLM_MANAGER.config.get("model") if llm_ready else None,
+            **system_metrics,
+            "queue_running": queue_running, "queue_pending": queue_pending,
             **gpu_info,
             "unet": UNET, "clip": CLIP, "vae": VAE, "lora": LORA, "lora_strength": LORA_STR,
             "lora_clip": LORA_CLIP_STR, "turbo": TURBO,
@@ -1413,6 +1422,39 @@ async def health():
             "workflow": active_workflow_name(),
             "workflow_hash": workflow_hash(saved_bundle(active_workflow_name())) if active_workflow_name() else None,
             "steps": DEF_STEPS, "cfg": DEF_CFG, "auth": bool(API_KEY), "startup": metrics}
+
+
+def _system_probe_metrics() -> dict[str, Any]:
+    metrics: dict[str, Any] = {}
+    try:
+        import psutil
+        memory = psutil.virtual_memory()
+        metrics.update(cpu_percent=round(float(psutil.cpu_percent(interval=None)), 1),
+                       ram_used_gb=round((memory.total - memory.available) / 1024 ** 3, 2),
+                       ram_total_gb=round(memory.total / 1024 ** 3, 2))
+    except (ImportError, OSError, AttributeError, ValueError):
+        pass
+    try:
+        usage = shutil.disk_usage(os.environ.get('KOMA_DISK_PATH', '/'))
+        metrics.update(disk_free_gb=round(usage.free / 1024 ** 3, 2),
+                       disk_total_gb=round(usage.total / 1024 ** 3, 2))
+    except (OSError, ValueError):
+        pass
+    return metrics
+
+
+async def _comfy_queue_counts() -> tuple[int | None, int | None]:
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            response = await client.get(COMFY.rstrip('/') + '/queue')
+            response.raise_for_status()
+            queue = response.json()
+        running, pending = queue.get('queue_running'), queue.get('queue_pending')
+        if isinstance(running, list) and isinstance(pending, list):
+            return len(running), len(pending)
+    except (httpx.HTTPError, ValueError, AttributeError):
+        pass
+    return None, None
 
 
 _HOP_HEADERS = frozenset({

@@ -35,6 +35,7 @@ PUBLIC_SCOPES = (
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/colaboratory",
     "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/drive.readonly",
 )
 
 REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
@@ -397,3 +398,137 @@ class ColabOAuthFlowStore:
 
 
 _DEFAULT_EXCHANGE_TOKEN_HTTP = exchange_token_http
+
+
+def refresh_access_token(credentials: dict[str, str], *, http_post=None) -> str:
+    """Exchange a saved authorized_user refresh_token for a short-lived access_token."""
+    if not isinstance(credentials, dict):
+        raise ColabOAuthError(400, "缺少 Google OAuth 凭据")
+    client_id = str(credentials.get("client_id") or "").strip()
+    client_secret = str(credentials.get("client_secret") or "").strip()
+    refresh_token = str(credentials.get("refresh_token") or "").strip()
+    if not client_id or not refresh_token:
+        raise ColabOAuthError(400, "Google OAuth 凭据不完整，请重新授权")
+    payload = {
+        "grant_type": "refresh_token",
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "refresh_token": refresh_token,
+    }
+    try:
+        if http_post is not None:
+            status_code, body = http_post(DEFAULT_TOKEN_URI, payload)
+        else:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(DEFAULT_TOKEN_URI, data=payload, headers={"Accept": "application/json"})
+            status_code = resp.status_code
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+    except httpx.HTTPError:
+        raise ColabOAuthError(502, "无法连接 Google OAuth 令牌接口，请检查网络后重试") from None
+    if status_code >= 400 or not isinstance(body, dict) or not body.get("access_token"):
+        err = str(body.get("error") or "") if isinstance(body, dict) else ""
+        if err == "invalid_grant":
+            raise ColabOAuthError(401, "Google 授权已失效或被撤销，请重新授权 Google 账号")
+        raise ColabOAuthError(502, "刷新 Google 访问令牌失败，请稍后重试")
+    return str(body["access_token"])
+
+
+def classify_drive_model(name: str) -> dict[str, str] | None:
+    lower = str(name or "").strip().lower()
+    if lower.endswith(".safetensors"):
+        return {"category": "lora", "category_label": "LoRA", "default_target_dir": "loras"}
+    if lower.endswith(".gguf"):
+        return {"category": "gguf", "category_label": "模型（GGUF）", "default_target_dir": "diffusion_models"}
+    return None
+
+
+def list_drive_models(
+    credentials: dict[str, str],
+    *,
+    query: str = "",
+    category: str = "",
+    page_size: int = 100,
+    http_post=None,
+    http_get=None,
+) -> dict:
+    """List .safetensors (LoRA) and .gguf (Model) files from Google Drive via OAuth2."""
+    access_token = refresh_access_token(credentials, http_post=http_post)
+    q_parts = ["trashed = false", "(name contains '.safetensors' or name contains '.gguf')"]
+    clean_query = str(query or "").strip()[:120]
+    if clean_query:
+        escaped = clean_query.replace("\\", "\\\\").replace("'", "\\'")
+        q_parts.append(f"name contains '{escaped}'")
+    params = {
+        "q": " and ".join(q_parts),
+        "fields": "files(id,name,size,modifiedTime,mimeType)",
+        "pageSize": str(max(1, min(200, int(page_size)))),
+        "orderBy": "modifiedTime desc",
+        "supportsAllDrives": "true",
+        "includeItemsFromAllDrives": "true",
+    }
+    drive_url = "https://www.googleapis.com/drive/v3/files?" + urllib.parse.urlencode(params)
+    headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
+    try:
+        if http_get is not None:
+            status_code, body = http_get(drive_url, headers)
+        else:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.get(drive_url, headers=headers)
+            status_code = resp.status_code
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {}
+    except httpx.HTTPError:
+        raise ColabOAuthError(502, "无法连接 Google Drive API，请检查网络或代理后重试") from None
+
+    if status_code == 401:
+        raise ColabOAuthError(401, "Google 访问令牌已过期，请重新授权")
+    if status_code == 403:
+        msg = json.dumps(body, ensure_ascii=False) if isinstance(body, dict) else ""
+        if "insufficient" in msg.lower() or "scope" in msg.lower() or "permission" in msg.lower():
+            raise ColabOAuthError(403, "当前 Google 凭据缺少 Drive 只读权限（drive.readonly），请点击「重新授权 Google」以开启云盘模型检索")
+        raise ColabOAuthError(403, "Google Drive 拒绝访问，请确认已启用 Drive API 并授予只读权限")
+    if status_code >= 400 or not isinstance(body, dict):
+        raise ColabOAuthError(502, f"读取 Google Drive 模型列表失败（HTTP {status_code}）")
+
+    raw_files = body.get("files") if isinstance(body.get("files"), list) else []
+    items = []
+    lora_count = 0
+    gguf_count = 0
+    want_cat = str(category or "").strip().lower()
+    for entry in raw_files:
+        if not isinstance(entry, dict):
+            continue
+        file_id = str(entry.get("id") or "").strip()
+        name = str(entry.get("name") or "").strip()
+        if not file_id or not name:
+            continue
+        info = classify_drive_model(name)
+        if not info:
+            continue
+        if info["category"] == "lora":
+            lora_count += 1
+        elif info["category"] == "gguf":
+            gguf_count += 1
+        if want_cat in ("lora", "gguf") and info["category"] != want_cat:
+            continue
+        raw_size = entry.get("size")
+        size_int = int(raw_size) if isinstance(raw_size, (int, str)) and str(raw_size).isdigit() else None
+        items.append({
+            "id": file_id,
+            "name": name,
+            "size": size_int,
+            "modified_time": str(entry.get("modifiedTime") or ""),
+            "mime_type": str(entry.get("mimeType") or ""),
+            **info,
+        })
+    return {
+        "ok": True,
+        "authorized": True,
+        "items": items,
+        "summary": {"total": lora_count + gguf_count, "lora": lora_count, "gguf": gguf_count},
+    }

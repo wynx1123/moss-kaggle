@@ -9,10 +9,11 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import socket
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 import httpx
 from fastapi import Request
@@ -29,9 +30,88 @@ def relative_model(value):
     path = PurePosixPath(value)
     if path.is_absolute() or not path.parts or any(not part or part.startswith('.') for part in value.split('/')):
         raise CacheError('模型文件必须位于缓存目录内')
-    if path.suffix.lower() not in ('.gguf', '.safetensors', '.pt', '.pth', '.bin', '.onnx'):
+    if path.suffix.lower() not in ('.gguf', '.safetensors', '.pt', '.pth', '.bin', '.onnx', '.ckpt'):
         raise CacheError('不支持的模型扩展名')
     return path.as_posix()
+
+
+DOWNLOAD_TARGET_DIRS = frozenset({
+    'checkpoints', 'loras', 'vae', 'diffusion_models', 'text_encoders',
+    'unet', 'clip', 'controlnet', 'upscale_models', 'embeddings', 'llm',
+})
+_REPO_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
+_REV_RE = re.compile(r'^[A-Za-z0-9_./-]{1,120}$')
+
+
+def resolve_download_spec(body: dict) -> dict:
+    if not isinstance(body, dict):
+        raise CacheError('下载请求格式无效')
+    raw_source = str(body.get('source') or 'huggingface').strip().lower()
+    source = 'huggingface' if raw_source == 'hf' else raw_source
+    if source not in ('huggingface', 'hf-mirror', 'modelscope', 'url', 'gdrive'):
+        raise CacheError('下载来源仅支持 huggingface / hf-mirror / modelscope / url / gdrive')
+
+    raw_url = str(body.get('url') or '').strip()
+    repo = str(body.get('repo') or '').strip()
+    revision = str(body.get('revision') or '').strip()
+    if revision and (not _REV_RE.fullmatch(revision) or '..' in revision):
+        raise CacheError('分支/版本 revision 格式无效')
+
+    raw_filename = str(body.get('filename') or '').strip()
+    if not raw_filename and source == 'url' and raw_url:
+        parsed_path = urlsplit(raw_url).path
+        candidate = parsed_path.rstrip('/').rsplit('/', 1)[-1]
+        if candidate:
+            raw_filename = candidate
+    filename = relative_model(raw_filename)
+    basename = PurePosixPath(filename).name
+
+    target_dir = str(body.get('target_dir') or '').strip().lower()
+    if not target_dir:
+        target_dir = 'llm' if basename.lower().endswith('.gguf') else 'loras' if basename.lower().endswith('.safetensors') else 'checkpoints'
+    if target_dir not in DOWNLOAD_TARGET_DIRS:
+        raise CacheError('目标目录无效，仅支持 ComfyUI 模型目录或 llm')
+
+    if source in ('huggingface', 'hf-mirror', 'modelscope'):
+        if not _REPO_RE.fullmatch(repo):
+            raise CacheError('仓库名必须为 owner/repository 格式')
+        if source == 'huggingface':
+            url = f'https://huggingface.co/{repo}/resolve/{revision or "main"}/{quote(filename, safe="/")}'
+        elif source == 'hf-mirror':
+            url = f'https://hf-mirror.com/{repo}/resolve/{revision or "main"}/{quote(filename, safe="/")}'
+        else:
+            url = f'https://modelscope.cn/models/{repo}/resolve/{revision or "master"}/{quote(filename, safe="/")}'
+    else:
+        if not raw_url:
+            raise CacheError('直链下载必须提供 HTTPS URL')
+        parsed = urlsplit(raw_url)
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
+            raise CacheError('模型下载必须使用无内嵌凭据的 HTTPS URL')
+        if source == 'gdrive' and (parsed.hostname.lower() != 'www.googleapis.com' or not parsed.path.startswith('/drive/v3/files/')):
+            raise CacheError('Google Drive 下载地址无效')
+        url = raw_url
+
+    sha256 = str(body.get('sha256') or '').strip().lower()
+    if sha256 and not re.fullmatch('[a-f0-9]{64}', sha256):
+        raise CacheError('模型 SHA256 格式无效')
+
+    token = str(body.get('token') or '').strip()
+    if len(token) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        raise CacheError('访问令牌格式无效')
+
+    target = '' if target_dir == 'llm' else f'{target_dir}/{basename}'
+    return {
+        'source': source,
+        'repo': repo,
+        'revision': revision,
+        'filename': filename,
+        'basename': basename,
+        'target_dir': target_dir,
+        'target': target,
+        'url': url,
+        'sha256': sha256,
+        'token': token,
+    }
 
 
 def digest(path):
@@ -74,6 +154,8 @@ class ModelCache:
         self.active_jobs = 0
         self.comfy_root = Path(os.environ.get('KOMA_COMFY_ROOT', '/content/koma-runtime/ComfyUI'))
         self.prefetch_state = {'phase': 'idle', 'completed': 0}
+        self.downloads: dict[str, dict] = {}
+        self._download_tasks: dict[str, asyncio.Task] = {}
         self.fingerprints = {}
         fingerprints_path = self.root / '_fingerprints.json'
         if fingerprints_path.is_file():
@@ -401,11 +483,161 @@ class ModelCache:
                 partial.unlink(missing_ok=True)
 
 
-async def resolve_hf_repo(repo):
+    def list_downloads(self):
+        items = sorted(self.downloads.values(), key=lambda item: item.get('created_at', 0), reverse=True)
+        return {'ok': True, 'items': [dict(item) for item in items[:50]]}
+
+    def start_download(self, body: dict):
+        spec = resolve_download_spec(body)
+        task_id = 'dl_' + secrets.token_hex(8)
+        now_ms = int(time.time() * 1000)
+        record = {
+            'id': task_id,
+            'source': spec['source'],
+            'repo': spec['repo'],
+            'filename': spec['filename'],
+            'basename': spec['basename'],
+            'target_dir': spec['target_dir'],
+            'target': spec['target'],
+            'status': 'queued',
+            'downloaded_bytes': 0,
+            'total_bytes': None,
+            'percent': 0.0,
+            'speed_bps': 0,
+            'sha256': '',
+            'path': '',
+            'error': '',
+            'created_at': now_ms,
+            'updated_at': now_ms,
+        }
+        self.downloads[task_id] = record
+        # Keep history bounded
+        if len(self.downloads) > 60:
+            finished = sorted(
+                (k for k, v in self.downloads.items() if v['status'] in ('done', 'failed', 'cancelled')),
+                key=lambda k: self.downloads[k].get('created_at', 0),
+            )
+            for old_id in finished[:max(0, len(self.downloads) - 50)]:
+                self.downloads.pop(old_id, None)
+                self._download_tasks.pop(old_id, None)
+        task = asyncio.create_task(self._run_download(task_id, spec))
+        self._download_tasks[task_id] = task
+        return {'ok': True, 'task': dict(record)}
+
+    def cancel_download(self, task_id: str):
+        record = self.downloads.get(task_id)
+        if not record:
+            raise CacheError('下载任务不存在')
+        task = self._download_tasks.get(task_id)
+        if task and not task.done():
+            task.cancel()
+            record.update(status='cancelled', error='已取消', updated_at=int(time.time() * 1000))
+        return {'ok': True, 'task': dict(record)}
+
+    async def _run_download(self, task_id: str, spec: dict):
+        record = self.downloads[task_id]
+        destination = (self.root / spec['basename']).resolve()
+        if not destination.is_relative_to(self.root.resolve()):
+            record.update(status='failed', error='模型路径超出缓存目录', updated_at=int(time.time() * 1000))
+            return
+        partial = destination.with_suffix(destination.suffix + f'.{task_id}.part')
+        limit = min(500 * 1024**3, max(self.config['max_bytes'], 100 * 1024**3))
+        try:
+            record.update(status='downloading', updated_at=int(time.time() * 1000))
+            self.active_jobs += 1
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            url = spec['url']
+            initial_host = (urlsplit(url).hostname or '').lower()
+            hasher = hashlib.sha256()
+            total = 0
+            started = time.monotonic()
+            last_report = started
+            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=30, read=120, write=30, pool=30), follow_redirects=False) as client:
+                for _ in range(8):
+                    await asyncio.to_thread(public_https, url)
+                    req_headers = {'User-Agent': 'Koma-Studio/1.0'}
+                    current_host = (urlsplit(url).hostname or '').lower()
+                    if spec['token'] and current_host == initial_host:
+                        req_headers['Authorization'] = 'Bearer ' + spec['token']
+                    async with client.stream('GET', url, headers=req_headers) as response:
+                        if response.status_code in (301, 302, 303, 307, 308):
+                            location = response.headers.get('location', '')
+                            if not location:
+                                raise CacheError('模型下载重定向缺少目标地址')
+                            url = urljoin(url, location)
+                            continue
+                        if response.status_code in (401, 403):
+                            raise CacheError(f'远程拒绝访问（HTTP {response.status_code}），请检查仓库权限或访问令牌')
+                        if response.status_code == 404:
+                            raise CacheError('远程找不到该模型文件（HTTP 404），请检查仓库名与文件路径')
+                        response.raise_for_status()
+                        raw_len = response.headers.get('content-length')
+                        total_bytes = int(raw_len) if raw_len and raw_len.isdigit() else None
+                        if total_bytes is not None and total_bytes > limit:
+                            raise CacheError('模型文件超过允许的下载上限')
+                        record.update(total_bytes=total_bytes, updated_at=int(time.time() * 1000))
+                        with partial.open('wb') as output:
+                            async for chunk in response.aiter_bytes(512 * 1024):
+                                total += len(chunk)
+                                if total > limit:
+                                    raise CacheError('模型下载超过允许大小上限')
+                                hasher.update(chunk)
+                                output.write(chunk)
+                                now = time.monotonic()
+                                if now - last_report >= 0.35:
+                                    elapsed = max(0.05, now - started)
+                                    pct = round(min(100.0, (total / total_bytes) * 100.0), 1) if total_bytes else None
+                                    record.update(
+                                        downloaded_bytes=total,
+                                        percent=pct if pct is not None else record.get('percent', 0.0),
+                                        speed_bps=int(total / elapsed),
+                                        updated_at=int(time.time() * 1000),
+                                    )
+                                    last_report = now
+                        break
+                else:
+                    raise CacheError('模型下载重定向过多')
+
+            actual_digest = hasher.hexdigest()
+            if spec['sha256'] and actual_digest != spec['sha256']:
+                raise CacheError('模型 SHA256 校验失败')
+            partial.replace(destination)
+            if spec['target']:
+                link_entry = {
+                    'name': spec['basename'],
+                    'source': 'local',
+                    'sha256': actual_digest,
+                    'size': max(1, total),
+                    'target': spec['target'],
+                }
+                self.link_model(link_entry, destination)
+            elapsed = max(0.05, time.monotonic() - started)
+            record.update(
+                status='done',
+                downloaded_bytes=total,
+                total_bytes=total,
+                percent=100.0,
+                speed_bps=int(total / elapsed),
+                sha256=actual_digest,
+                path=str(destination),
+                error='',
+                updated_at=int(time.time() * 1000),
+            )
+        except asyncio.CancelledError:
+            record.update(status='cancelled', error='已取消', updated_at=int(time.time() * 1000))
+        except (CacheError, httpx.HTTPError, OSError) as exc:
+            record.update(status='failed', error=str(exc)[:300] or '模型下载失败', updated_at=int(time.time() * 1000))
+        finally:
+            self.active_jobs = max(0, self.active_jobs - 1)
+            partial.unlink(missing_ok=True)
+
+
+async def resolve_hf_repo(repo, source='huggingface'):
     if not isinstance(repo, str) or not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo.strip()):
         raise CacheError('HF repo 必须为 owner/repository')
     repo = repo.strip()
-    url = f'https://huggingface.co/api/models/{repo}?blobs=true'
+    host = 'hf-mirror.com' if str(source or '').strip().lower() == 'hf-mirror' else 'huggingface.co'
+    url = f'https://{host}/api/models/{repo}?blobs=true'
     await asyncio.to_thread(public_https, url)
     headers = {'User-Agent': 'Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)'}
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
@@ -509,4 +741,20 @@ def attach_cache(gateway):
     async def resolve_hf(request: Request):
         gateway.check_auth(request)
         body = await gateway.workflow_body(request)
-        return await resolve_hf_repo(body.get('repo', ''))
+        return await resolve_hf_repo(body.get('repo', ''), body.get('source', 'huggingface'))
+
+    @gateway.app.post('/cache/download')
+    async def start_download(request: Request):
+        gateway.check_auth(request)
+        body = await gateway.workflow_body(request)
+        return manager.start_download(body)
+
+    @gateway.app.get('/cache/downloads')
+    async def list_downloads(request: Request):
+        gateway.check_auth(request)
+        return manager.list_downloads()
+
+    @gateway.app.post('/cache/downloads/{task_id}/cancel')
+    async def cancel_download(task_id: str, request: Request):
+        gateway.check_auth(request)
+        return manager.cancel_download(task_id)

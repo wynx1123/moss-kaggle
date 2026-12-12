@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles, ListOrdered, Layers, Image as ImageIcon, Cpu, Palette, LogOut,
-  Cloud, ShieldCheck, Sliders, Square, ChevronRight,
+  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity,
 } from 'lucide-react';
 import {
   StudioApi,
@@ -32,6 +32,7 @@ import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
 import EnginePage from './pages/EnginePage.jsx';
+import ProbePage from './pages/ProbePage.jsx';
 import MossLayoutModal from './components/MossLayoutModal.jsx';
 import BatchParserModal from './components/BatchParserModal.jsx';
 import PromptLibraryDrawer from './components/PromptLibraryDrawer.jsx';
@@ -39,6 +40,8 @@ import ArtistLibraryModal from './components/ArtistLibraryModal.jsx';
 import LightboxModal from './components/LightboxModal.jsx';
 import MaskEditorModal from './components/MaskEditorModal.jsx';
 import CloudGalleryModal from './components/CloudGalleryModal.jsx';
+import NodeDownloadModal from './components/NodeDownloadModal.jsx';
+import DriveModelsModal from './components/DriveModelsModal.jsx';
 
 const DRAFT_KEY = 'koma.studio.draft.v2';
 const ARTIST_SEL_KEY = 'koma.artist.selected.v2';
@@ -130,6 +133,8 @@ export default function App() {
   const [artistsOpen, setArtistsOpen] = useState(false);
   const [maskOpen, setMaskOpen] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [downloadNode, setDownloadNode] = useState(null);
+  const [driveModalNodes, setDriveModalNodes] = useState(null);
   const [lightboxItem, setLightboxItem] = useState(null);
   const [toasts, setToasts] = useState([]);
 
@@ -1196,6 +1201,7 @@ export default function App() {
     { id: 'queue', label: '任务队列', icon: ListOrdered, badge: (activeJob ? 1 : 0) + queuedCount || null },
     { id: 'workflows', label: '工作流', icon: Layers, badge: workflowState.names?.length || null },
     { id: 'gallery', label: '作品图库', icon: ImageIcon, badge: galleryItems.length || null },
+    { id: 'probe', label: '负载探针', icon: Activity },
     { id: 'engine', label: 'GPU 引擎', icon: Cpu },
   ];
 
@@ -1437,10 +1443,30 @@ export default function App() {
           />
         )}
 
+        {tab === 'probe' && (
+          <ProbePage
+            onToast={addToast}
+            onOpenDownload={(node) => setDownloadNode(node)}
+            onOpenDrive={(nodesList) => setDriveModalNodes(Array.isArray(nodesList) ? nodesList : [])}
+            onGoEngine={(node) => {
+              if (node && ['modelscope', 'amd'].includes(node.provider)) {
+                setNotebookEntry({ provider: node.provider });
+              } else {
+                setNotebookEntry(null);
+              }
+              setTab('engine');
+            }}
+          />
+        )}
+
         {tab === 'engine' && (
           <EnginePage
             notebookEntry={notebookEntry}
             onCloseNotebook={() => setNotebookEntry(null)}
+            onSelectNotebook={setNotebookEntry}
+            onOpenProbe={() => setTab('probe')}
+            onOpenDownload={(node) => setDownloadNode(node)}
+            onOpenDrive={() => setDriveModalNodes([])}
             status={status}
             powerData={powerData}
             edgeConfig={edgeConfig}
@@ -1645,6 +1671,24 @@ export default function App() {
         config={cloudGalleryConfig}
         onClose={() => setCloudModalOpen(false)}
         onSaved={(saved) => setCloudGalleryConfig(saved)}
+        onToast={addToast}
+      />
+
+      <NodeDownloadModal
+        open={Boolean(downloadNode)}
+        node={downloadNode}
+        onClose={() => setDownloadNode(null)}
+        onToast={addToast}
+      />
+
+      <DriveModelsModal
+        open={driveModalNodes !== null}
+        nodes={driveModalNodes || []}
+        onClose={() => setDriveModalNodes(null)}
+        onDispatched={(targetNode) => {
+          setDriveModalNodes(null);
+          if (targetNode) setDownloadNode(targetNode);
+        }}
         onToast={addToast}
       />
 

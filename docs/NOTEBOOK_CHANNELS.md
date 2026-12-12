@@ -51,24 +51,27 @@ python notebooks/bootstrap.py --provider amd --instance-type gpu
 | `--workflow /path/workflow.json` | 安装 ComfyUI API JSON、UI JSON 或包含模型来源的 Koma 工作流；缺失来源或授权时返回明确错误 |
 | `--builtin-models` | 下载并校验内置 MOSS 四个核心权重，需 `~/.kaggle/kaggle.json` 及对应私有数据集访问权限 |
 | `--with-llm` | 编译 CPU / CUDA / ROCm 对应的 llama-server，之后通过工作台 LLM 页面配置 GGUF 模型 |
-| `--tunnel` | 使用 cloudflared 建立只转发网关 8000 端口的 HTTPS 临时地址；需平台允许 |
+| `--tunnel` | 建立只转发网关 8000 端口的公网 HTTPS 地址：AMD Radeon Cloud 优先自动检测并复用内置 `rc-tunnel`，其余平台回退至 `cloudflared`（自动支持 `KOMA_GITHUB_PROXY`） |
+| `--print-token` | 在终端打印一键连接码 `koma-node://...`（同步写入 `0600` 权限的 `node.token`），可直接粘贴到工作台一键接入并测活 |
 
-例如，在允许外部访问的 AMD 实例上安装自己的 ROCm 兼容工作流：
+> **国内 / AMD 云优化提示**：启动器针对 `amd` 与 `modelscope` 会自动注入 `KOMA_GITHUB_PROXY=https://gh-proxy.org` 与 `KOMA_SKIP_COMFY_TEMPLATES=1`（过滤 600+ MB 冗余模板包）。AMD Base 镜像未预装 `unzip` 时，可使用 `python3 -m zipfile -e <archive.zip> .` 解压项目源码。
+
+例如，在允许外部访问的 AMD 实例上安装自己的 ROCm 兼容工作流并输出连接码：
 
 ```bash
 python notebooks/bootstrap.py --provider amd --instance-type gpu \
-  --workflow /workspace/my-workflow.json --tunnel
+  --workflow /workspace/my-workflow.json --tunnel --print-token
 ```
 
-CPU 适合小模型与调试。大显存不保证 CUDA 专用自定义节点、量化算子或内置 MOSS 量化模型能在 AMD 上运行；需要工作流及其依赖支持对应后端。本次没有在真实平台运行模型做兼容性验收。
+CPU 适合小模型与调试。大显存不保证 CUDA 专用自定义节点、量化算子或内置 MOSS 量化模型能在 AMD 上运行；需要工作流及其依赖支持对应后端。
 
-## 导入工作台
+## 3 步极速导入工作台
 
-1. 等待启动命令输出 `status: ready`，记录 `node_file` 路径。默认是 `koma-notebook-runtime/node.json`。
-2. 下载该连接文件，打开工作台侧栏的 **魔搭** 或 **AMD Radeon**；手机顶部也有入口。也可进入 **配置引擎 → 工作台管理 → 算力池**。
-3. 点击 **导入 Notebook 连接文件**，核对平台、实例类型、网关地址、实际显存和能力标签，点击 **保存节点**。
-4. 点击 **检查健康**，确认在线，再用 **路由预检** 检查任务类型和显存要求。CPU 节点的最低显存需设为 0。
-5. 在工作台上传、选择对应工作流并提交任务。已启用且通过健康检查的算力池节点会按能力、实际显存、成本和负载参与分发；如只希望使用某个渠道，可停用其他节点。
+1. 打开工作台左侧的 **魔搭** 或 **AMD Radeon** 独立工作台，点选对应实例规格卡片，一键复制启动命令。
+2. 在实例终端进入项目目录运行该命令，等待输出 `KOMA 一键连接码`（`koma-node://...`）或 `node.json` 路径。
+3. 将 `koma-node://...` 连接码粘贴到向导第 3 步输入框并点击 **一键接入**（也支持导入 `node.json` 或手动填写表单），系统会自动保存节点并立刻执行健康检查与显存探测。
+4. 前往左侧导航栏 **负载探针**，可实时查看所有平台（Kaggle / Colab / 魔搭 / AMD / 外部节点）的在线状态、延迟（ms）、显存已用/总量、CPU、系统内存、磁盘剩余与当前队列负载（默认每 5 秒自动轮询，支持暂停与手动探测）。
+5. 在任意在线节点的探针卡片上点击 **模型下载**，即可通过 HuggingFace、HF-Mirror（国内镜像）、ModelScope（魔搭）或直链 HTTPS URL 下发后台下载任务并自动软链至 ComfyUI 目标目录，实时追踪下载进度；也可通过 **Google Drive 模型库**（复用 Colab OAuth 凭据，含 `drive.readonly` 权限）检索云盘中的 `.safetensors`（LoRA）与 `.gguf`（模型）并一键下发到节点。
 
 网关地址必须能由部署工作台的服务器访问。默认 `http://127.0.0.1:8000` 只适用于同一实例内的控制台；远程服务器需要平台提供的网关转发或允许使用的 HTTPS 隧道。独立 Cloudflare 要求公网 HTTPS 地址，不能访问实例回环地址。Notebook 的网页登录地址不能直接填作网关。
 

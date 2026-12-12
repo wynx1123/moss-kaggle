@@ -126,7 +126,10 @@ def main(argv=None):
     constraints.write_text('\n'.join(pins) + '\n', encoding='utf-8')
     env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUNBUFFERED='1',
         KOMA_NOTEBOOK_WORK=str(work), KOMA_TORCH_CONSTRAINTS=str(constraints), PIP_CONSTRAINT=str(constraints),
+        KOMA_SKIP_COMFY_TEMPLATES='1',
         KOMA_DEPLOY_PROFILE='image-lite' if args.builtin_models else 'video')
+    if args.provider in ('amd', 'modelscope') and not env.get('KOMA_GITHUB_PROXY'):
+        env['KOMA_GITHUB_PROXY'] = 'https://gh-proxy.org'
     subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
     if args.with_llm:

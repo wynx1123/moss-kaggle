@@ -1,6 +1,6 @@
 import { authenticate, json, sameOrigin } from './auth.js';
 import { StudioError, object, parse, newId, validId, publicValue, listRecords, getRecord, saveRecord, deleteRecord, loadSecrets, saveSecrets, DEFAULT_SETTINGS, settingsFor, safeEndpoint, boundedJson, budgetBlocked } from './studio-store.js';
-import { healthNode, selectNode, nodeFetch, emitStudioEvent, usageSummary, recordUsage, runtimeForNode, reconcileBudgetGuard, persistModelToR2, restoreModelFromR2, listR2Models } from './studio-pool.js';
+import { healthNode, probeAllNodes, selectNode, nodeFetch, emitStudioEvent, usageSummary, recordUsage, runtimeForNode, reconcileBudgetGuard, persistModelToR2, restoreModelFromR2, listR2Models } from './studio-pool.js';
 import { gatewayFetch, normalizeWorkflow, workflowHash } from './workflows.js';
 import { validateAsset } from './media-jobs.js';
 import { metadata, galleryItem, readBytes, imageKey, artistEntries, validateProjectName } from './storage.js';
@@ -102,8 +102,9 @@ function cleanCollection(kind, value, previous = {}) {
   return { item: publicValue(next), secret };
 }
 async function gpu(context, path, method = 'GET', body, nodeId = '') {
-  const node = nodeId ? await getRecord(context.env, 'nodes', nodeId) : null;
-  if (nodeId && !node) throw new StudioError('节点不存在', 404);
+  const effectiveId = nodeId === 'primary' ? '' : nodeId;
+  const node = effectiveId ? await getRecord(context.env, 'nodes', effectiveId) : null;
+  if (effectiveId && !node) throw new StudioError('节点不存在', 404);
   return node ? nodeFetch(context, node, path, { method, body }) : gatewayFetch(context, path, { method, body });
 }
 async function gpuJson(context, path, method = 'GET', body, nodeId = '') {
@@ -236,14 +237,24 @@ export async function handleStudioApi(context, path) {
       if (method === 'PUT') { const previous=await settingsFor(env);const settings = cleanSettings(body.settings || body, previous); await saveRecord(env, 'settings', 'main', settings); if(JSON.stringify(settings.budgets)!==JSON.stringify(previous.budgets))await reconcileBudgetGuard(env,settings.budgets); return json({ ok: true, settings }); }
     }
     if (subpath === '/chat' && method === 'POST') return await chat(context, body, true);
-    if (/^\/(llm|cache)\/(status|config|start|stop|switch|fetch|cleanup|persist|persist-r2|restore-r2|r2|resolve-hf)$/.test(subpath)) {
+    const cancelDownload = /^\/cache\/downloads\/([A-Za-z0-9_-]{1,80})\/cancel$/.exec(subpath);
+    if (cancelDownload && method === 'POST') {
+      const nodeId = body.node_id || url.searchParams.get('node_id') || '';
+      return json(await gpuJson(context, `/cache/downloads/${cancelDownload[1]}/cancel`, 'POST', {}, nodeId));
+    }
+    if (/^\/(llm|cache)\/(status|config|start|stop|switch|fetch|cleanup|persist|persist-r2|restore-r2|r2|resolve-hf|download|downloads)$/.test(subpath)) {
       const [, section, action] = subpath.split('/'); const settings = await settingsFor(env); const nodeId = body.node_id || url.searchParams.get('node_id') || '';
       if (section === 'cache' && action === 'r2' && method === 'GET') return json({ ok: true, items: await listR2Models(context) });
-      if (action === 'status' && method === 'GET') return json(await gpuJson(context, subpath, 'GET', undefined, nodeId));
+      if ((action === 'status' || (section === 'cache' && action === 'downloads')) && method === 'GET') return json(await gpuJson(context, subpath, 'GET', undefined, nodeId));
+      if (section === 'cache' && action === 'download' && method === 'POST') {
+        const payload = Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'node_id'));
+        return json(await gpuJson(context, '/cache/download', 'POST', payload, nodeId));
+      }
       if (section === 'cache' && action === 'resolve-hf' && method === 'POST') {
         const repo = String(body.repo || '').trim();
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new StudioError('HF repo 必须为 owner/repository');
-        const res = await (context.fetcher || fetch)('https://huggingface.co/api/models/' + repo + '?blobs=true', { headers: { 'user-agent': 'Koma-Studio/1.0' }, signal: AbortSignal.timeout(15000) });
+        const host = String(body.source || '').trim().toLowerCase() === 'hf-mirror' ? 'hf-mirror.com' : 'huggingface.co';
+        const res = await (context.fetcher || fetch)(`https://${host}/api/models/${repo}?blobs=true`, { headers: { 'user-agent': 'Koma-Studio/1.0' }, signal: AbortSignal.timeout(15000) });
         if (res.status === 404) throw new StudioError('未找到该 Hugging Face 模型仓库', 404);
         if (!res.ok) throw new StudioError('读取 Hugging Face 模型列表失败', 502);
         const data = await res.json();
@@ -277,6 +288,69 @@ export async function handleStudioApi(context, path) {
     }
     if (subpath === '/usage' && method === 'GET') return json(await usageSummary(env, url.searchParams.get('period') || 'day'));
     if (subpath === '/usage/sample' && method === 'POST') { if (Object.keys(body).some(key => !['mode','node_id'].includes(key))) throw new StudioError('用量必须由官方账户接口采样'); if (!env.KOMA_RUNTIMES) throw new StudioError('官方用量采样暂不可用', 503); const node=body.node_id?await getRecord(env,'nodes',body.node_id):null;if(body.node_id&&!node?.managed)throw new StudioError('请选择托管 Colab 节点');const stub = node?await runtimeForNode(context,node):env.KOMA_RUNTIMES.getByName(context.provider);const selectedProvider=node?.provider||context.provider; const sample = await stub.sampleUsage(selectedProvider, body.mode || 'idle'); return json({ ok: true, ...await recordUsage({...context,runtimeState:await stub.publicSnapshot(selectedProvider),requestPowerOff:()=>stub.power(selectedProvider,'off',context.origin,context.base)}, sample) }); }
+    if (subpath === '/drive/models' && method === 'GET') {
+      const { ColabOAuthError, getColabAccountCredentials, listColabAccounts, listDriveModels } = await import('./colab-oauth.js');
+      const accountId = url.searchParams.get('account_id') || '';
+      const vault = await listColabAccounts(env);
+      let creds = null;
+      try {
+        creds = await getColabAccountCredentials(env, accountId);
+      } catch (err) {
+        if (err instanceof ColabOAuthError) throw new StudioError(err.message, err.status);
+        throw err;
+      }
+      if (!creds) {
+        return json({ ok: true, authorized: false, account_id: '', accounts: vault.accounts, items: [], summary: { total: 0, lora: 0, gguf: 0 } });
+      }
+      try {
+        const result = await listDriveModels(creds, {
+          query: url.searchParams.get('q') || '',
+          category: url.searchParams.get('category') || '',
+          fetcher: context.fetcher || fetch,
+        });
+        return json({ ...result, account_id: accountId || vault.active_id, accounts: vault.accounts });
+      } catch (err) {
+        if (err instanceof ColabOAuthError) throw new StudioError(err.message, err.status);
+        throw err;
+      }
+    }
+    if (subpath === '/drive/dispatch' && method === 'POST') {
+      const { ColabOAuthError, classifyDriveModel, getColabAccountCredentials, refreshGoogleAccessToken } = await import('./colab-oauth.js');
+      const fileId = text(body.file_id || '', 160).trim();
+      if (!/^[A-Za-z0-9_-]{4,160}$/.test(fileId)) throw new StudioError('Google Drive 文件 ID 无效', 400);
+      const filename = text(body.filename || '', 240).trim();
+      const info = classifyDriveModel(filename);
+      if (!info) throw new StudioError('仅支持下发 .safetensors（LoRA）或 .gguf（模型）文件', 400);
+      const targetDir = text(body.target_dir || info.default_target_dir, 40).trim();
+      const nodeId = body.node_id || '';
+      let creds = null;
+      try {
+        creds = await getColabAccountCredentials(env, typeof body.account_id === 'string' ? body.account_id : '');
+      } catch (err) {
+        if (err instanceof ColabOAuthError) throw new StudioError(err.message, err.status);
+        throw err;
+      }
+      if (!creds) throw new StudioError('请先完成 Google / Colab 网页授权', 409);
+      let accessToken;
+      try {
+        accessToken = await refreshGoogleAccessToken(creds, { fetcher: context.fetcher || fetch });
+      } catch (err) {
+        if (err instanceof ColabOAuthError) throw new StudioError(err.message, err.status);
+        throw err;
+      }
+      return json(await gpuJson(context, '/cache/download', 'POST', {
+        source: 'gdrive',
+        url: `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+        filename,
+        target_dir: targetDir,
+        token: accessToken,
+      }, nodeId));
+    }
+    if (subpath === '/probe') {
+      if (method === 'GET') return json(await probeAllNodes(context, { refresh: ['1', 'true', 'yes'].includes(url.searchParams.get('refresh') || '') }));
+      if (method === 'POST') return json(await probeAllNodes(context, { refresh: true }));
+      return json({ error: 'Method not allowed' }, 405);
+    }
     if (subpath === '/nodes/route' && method === 'POST') return json({ item: await selectNode(context, body) });
     const nodeHealth = /^\/nodes\/([A-Za-z0-9_.-]+)\/health$/.exec(subpath); if (nodeHealth && ['POST','GET'].includes(method)) { const node = await getRecord(env, 'nodes', nodeHealth[1]); if (!node) throw new StudioError('节点不存在', 404); return json(await healthNode(context, node)); }
     const nodeLifecycle = /^\/nodes\/([A-Za-z0-9_.-]+)\/(power|status)$/.exec(subpath);

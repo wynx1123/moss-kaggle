@@ -6,6 +6,7 @@ read only by the server, from an atomically written private companion file.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import io
@@ -671,6 +672,8 @@ class StudioService:
         threading.Thread(target=send, daemon=True).start()
 
     def gateway(self, requirements=None, node_id=None):
+        if node_id == 'primary':
+            node_id = None
         if node_id:
             node = self.store.get('nodes', _text(node_id, 'node_id', 100, False))
             if not node:
@@ -698,6 +701,7 @@ class StudioService:
             url = self.panel.STATE.get('url') if ready else None
             headers = self.panel.gateway_headers()
         if url:
+            probe_started = time.monotonic()
             try:
                 with httpx.Client(timeout=10, follow_redirects=False) as client:
                     response = client.get(url.rstrip('/') + '/health', headers=headers)
@@ -712,12 +716,18 @@ class StudioService:
                                 and (value != 'llm' or info.get('llm_ready') is not False)
                                 and (value not in ('image', 'video') or info.get('comfy_ready') is not False)]
                 health = {'online': online, 'checked_at': checked_at, 'capabilities': capabilities,
+                          'latency_ms': round((time.monotonic() - probe_started) * 1000, 1),
                           'vram_gb': _number(info.get('vram_total_gb', info.get('vram_gb', info.get('gpu_vram_gb', node.get('vram_gb', 0)))), 'vram_gb', 0, 2048),
                           'load': _number(info.get('load', node.get('load', 0)), 'load', 0, 10000),
+                          **{key: _number(info.get(key), key, 0, 1_000_000)
+                             for key in ('vram_used_gb', 'vram_total_gb', 'cpu_percent', 'ram_used_gb',
+                                         'ram_total_gb', 'disk_free_gb', 'disk_total_gb', 'queue_running', 'queue_pending')
+                             if info.get(key) is not None},
+                          'gpu_name': str(info.get('gpu_name') or '')[:120],
                           'cached_models': [str(m) for m in (info.get('cached_models') or [])[:100] if isinstance(m, str)],
                           'loaded_llm': info.get('loaded_llm') if isinstance(info.get('loaded_llm'), str) else None}
             except (httpx.HTTPError, ValueError, TypeError):
-                pass
+                health['latency_ms'] = round((time.monotonic() - probe_started) * 1000, 1)
         with self.store.lock:
             current = self.store.get('nodes', node['id'])
             if not current:
@@ -727,6 +737,146 @@ class StudioService:
                         'health': current.get('health', {})}
             updated = self.store.put('nodes', node['id'], {**current, 'health': health})
         return {'ok': health['online'], 'item': updated, 'health': health}
+
+    def probe_primary(self, refresh=True):
+        provider = self.panel.CFG.get('runtime_provider') or 'kaggle'
+        state = dict(self.panel.STATE or {})
+        phase = state.get('phase') or 'off'
+        checked_at = int(time.time() * 1000)
+        url = state.get('url') if phase == 'ready' else None
+        health = {
+            'online': phase == 'ready' and bool(url),
+            'checked_at': checked_at,
+            'vram_gb': state.get('gpu_vram_gb') or 0,
+            'load': 0,
+            'capabilities': ['image', 'video'] if phase == 'ready' else [],
+            'gpu_name': str(state.get('gpu_accelerator') or '')[:120],
+        }
+        if refresh and url:
+            probe_started = time.monotonic()
+            try:
+                with httpx.Client(timeout=8, follow_redirects=False) as client:
+                    response = client.get(url.rstrip('/') + '/health', headers=self.panel.gateway_headers())
+                if response.status_code >= 300:
+                    raise ValueError()
+                info = response.json()
+                online = info.get('status') == 'ok' if 'status' in info else info.get('ok') is True
+                raw_caps = info.get('capabilities')
+                capabilities = [c for c in raw_caps if isinstance(c, str)] if isinstance(raw_caps, list) else []
+                health = {
+                    'online': online,
+                    'checked_at': int(time.time() * 1000),
+                    'latency_ms': round((time.monotonic() - probe_started) * 1000, 1),
+                    'capabilities': capabilities,
+                    'vram_gb': _number(info.get('vram_total_gb', info.get('vram_gb', info.get('gpu_vram_gb', state.get('gpu_vram_gb') or 0))), 'vram_gb', 0, 2048),
+                    'load': _number(info.get('load', 0), 'load', 0, 10000),
+                    **{key: _number(info.get(key), key, 0, 1_000_000)
+                       for key in ('vram_used_gb', 'vram_total_gb', 'cpu_percent', 'ram_used_gb',
+                                   'ram_total_gb', 'disk_free_gb', 'disk_total_gb', 'queue_running', 'queue_pending')
+                       if info.get(key) is not None and not isinstance(info.get(key), bool)},
+                    'gpu_name': str(info.get('gpu_name') or state.get('gpu_accelerator') or '')[:120],
+                    'cached_models': [str(m) for m in (info.get('cached_models') or [])[:100] if isinstance(m, str)],
+                    'loaded_llm': info.get('loaded_llm') if isinstance(info.get('loaded_llm'), str) else None,
+                }
+            except (httpx.HTTPError, ValueError, TypeError):
+                health['online'] = False
+                health['latency_ms'] = round((time.monotonic() - probe_started) * 1000, 1)
+        return {
+            'id': 'primary',
+            'is_primary': True,
+            'name': '主引擎 · Colab' if provider == 'colab' else '主引擎 · Kaggle',
+            'provider': provider,
+            'phase': phase,
+            'detail': str(state.get('detail') or ''),
+            'enabled': True,
+            'managed': True,
+            'capabilities': health.get('capabilities', []),
+            'vram_gb': health.get('vram_gb', 0),
+            'health': health,
+        }
+
+    def probe_all(self, refresh=True):
+        nodes = self.store.listing('nodes')
+        if not refresh:
+            return {'ok': True, 'probed_at': int(time.time() * 1000), 'primary': self.probe_primary(refresh=False), 'nodes': nodes}
+        def _probe_one(node):
+            if not node.get('enabled', True):
+                return node
+            try:
+                return self.health_node(node).get('item', node)
+            except Exception:
+                return node
+        workers = min(8, max(2, len(nodes) + 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            primary_future = pool.submit(self.probe_primary, True)
+            node_futures = [pool.submit(_probe_one, node) for node in nodes]
+            primary = primary_future.result()
+            probed_nodes = [future.result() for future in node_futures]
+        return {'ok': True, 'probed_at': int(time.time() * 1000), 'primary': primary, 'nodes': probed_nodes}
+
+    def _colab_credentials(self, account_id=''):
+        setup = self.panel.ENGINE_SETUP
+        accounts_info = setup.list_colab_accounts()
+        target_id = str(account_id or '').strip() or accounts_info.get('active_id') or ''
+        if not target_id:
+            return None, '', accounts_info.get('accounts', [])
+        with setup._lock:
+            vault = setup._load_colab_vault_unlocked()
+            account = next((entry for entry in vault['accounts'] if entry['id'] == target_id), None)
+            if not account:
+                raise StudioError(404, '未找到指定的 Google / Colab 账号')
+            return copy.deepcopy(account['credentials']), target_id, accounts_info.get('accounts', [])
+
+    def list_drive_models(self, account_id='', query='', category=''):
+        if __package__:
+            from .colab_oauth import ColabOAuthError, list_drive_models as fetch_drive_models
+        else:
+            from colab_oauth import ColabOAuthError, list_drive_models as fetch_drive_models
+        creds, resolved_id, accounts = self._colab_credentials(account_id)
+        if not creds:
+            return {
+                'ok': True,
+                'authorized': False,
+                'account_id': '',
+                'accounts': accounts,
+                'items': [],
+                'summary': {'total': 0, 'lora': 0, 'gguf': 0},
+            }
+        try:
+            result = fetch_drive_models(creds, query=query, category=category)
+        except ColabOAuthError as exc:
+            raise StudioError(exc.status, exc.message) from None
+        return {**result, 'account_id': resolved_id, 'accounts': accounts}
+
+    def dispatch_drive_model(self, body):
+        if __package__:
+            from .colab_oauth import ColabOAuthError, refresh_access_token, classify_drive_model
+        else:
+            from colab_oauth import ColabOAuthError, refresh_access_token, classify_drive_model
+        file_id = _text(body.get('file_id'), 'file_id', 160, False)
+        if not re.fullmatch(r'[A-Za-z0-9_-]{4,160}', file_id):
+            raise StudioError(400, 'Google Drive 文件 ID 无效')
+        filename = _text(body.get('filename'), 'filename', 240, False)
+        info = classify_drive_model(filename)
+        if not info:
+            raise StudioError(400, '仅支持下发 .safetensors（LoRA）或 .gguf（模型）文件')
+        target_dir = _text(body.get('target_dir') or info['default_target_dir'], 'target_dir', 40, False)
+        node_id = body.get('node_id') or ''
+        creds, _, _ = self._colab_credentials(body.get('account_id') or '')
+        if not creds:
+            raise StudioError(409, '请先完成 Google / Colab 网页授权')
+        try:
+            access_token = refresh_access_token(creds)
+        except ColabOAuthError as exc:
+            raise StudioError(exc.status, exc.message) from None
+        download_url = f'https://www.googleapis.com/drive/v3/files/{file_id}?alt=media'
+        return self.call('POST', '/cache/download', {
+            'source': 'gdrive',
+            'url': download_url,
+            'filename': filename,
+            'target_dir': target_dir,
+            'token': access_token,
+        }, node_id=node_id)
 
     def select_node(self, requirements, job_id=None, node_id=None):
         if self.budget_tripped:
@@ -1611,22 +1761,32 @@ class StudioService:
             return await asyncio.to_thread(self.backup if method == 'GET' else self.restore, *(() if method == 'GET' else (body,)))
         if domain == 'lineage' and method == 'GET':
             return await asyncio.to_thread(self.lineage, request.query_params.get('id'))
+        if domain == 'cache' and len(parts) == 4 and parts[1] == 'downloads' and parts[3] == 'cancel':
+            if method != 'POST':
+                raise StudioError(405, '请求方法不支持')
+            task_id = _text(parts[2], 'task_id', 100, False)
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', task_id):
+                raise StudioError(400, '下载任务标识无效')
+            node_id = body.get('node_id') or request.query_params.get('node_id')
+            return await asyncio.to_thread(self.call, 'POST', f'/cache/downloads/{task_id}/cancel', {}, node_id=node_id)
         if domain in ('llm', 'cache') and len(parts) == 2:
             action = parts[1]
             node_id = body.get('node_id') or request.query_params.get('node_id')
             payload = {key: value for key, value in body.items() if key != 'node_id'}
-            if (domain == 'llm' and action not in ('status', 'config', 'start', 'stop', 'switch')) or (domain == 'cache' and action not in ('status', 'config', 'fetch', 'cleanup', 'persist', 'resolve-hf')):
+            if (domain == 'llm' and action not in ('status', 'config', 'start', 'stop', 'switch')) or (domain == 'cache' and action not in ('status', 'config', 'fetch', 'cleanup', 'persist', 'resolve-hf', 'download', 'downloads')):
                 raise StudioError(404, '工作室操作不存在')
-            if action == 'status' and method == 'GET':
+            if action in ('status', 'downloads') and method == 'GET':
                 return await asyncio.to_thread(self.call, 'GET', '/' + path, node_id=node_id)
             if method not in ('POST', 'PUT'):
                 raise StudioError(405, '请求方法不支持')
             if domain == 'cache' and action == 'resolve-hf':
                 from model_cache import resolve_hf_repo
                 try:
-                    return await resolve_hf_repo(payload.get('repo', ''))
+                    return await resolve_hf_repo(payload.get('repo', ''), payload.get('source', 'huggingface'))
                 except ValueError as exc:
                     raise StudioError(400, str(exc)) from None
+            if domain == 'cache' and action == 'download':
+                return await asyncio.to_thread(self.call, 'POST', '/cache/download', payload, node_id=node_id)
             if action == 'switch':
                 if self.budget_tripped:
                     raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
@@ -1659,6 +1819,24 @@ class StudioService:
             wf = _text(wf, 'wf', 60, False)
             if method in ('GET', 'POST'):
                 return await asyncio.to_thread(self.workflow_form, wf, body if method == 'POST' else None)
+        if domain == 'drive' and len(parts) == 2:
+            if parts[1] == 'models' and method == 'GET':
+                return await asyncio.to_thread(
+                    self.list_drive_models,
+                    request.query_params.get('account_id', ''),
+                    request.query_params.get('q', ''),
+                    request.query_params.get('category', ''),
+                )
+            if parts[1] == 'dispatch' and method == 'POST':
+                return await asyncio.to_thread(self.dispatch_drive_model, body)
+            raise StudioError(405, '请求方法不支持')
+        if domain == 'probe' and len(parts) == 1:
+            if method == 'GET':
+                refresh = request.query_params.get('refresh') in ('1', 'true', 'yes')
+                return await asyncio.to_thread(self.probe_all, refresh)
+            if method == 'POST':
+                return await asyncio.to_thread(self.probe_all, True)
+            raise StudioError(405, '请求方法不支持')
         if domain == 'nodes' and len(parts) == 2 and parts[1] == 'route' and method == 'POST':
             return {'item': await asyncio.to_thread(self.select_node, body)}
         if domain == 'nodes' and len(parts) == 3 and parts[2] in ('power', 'status'):

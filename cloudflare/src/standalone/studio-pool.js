@@ -131,16 +131,112 @@ export async function listR2Models(context) {
     name: item.customMetadata?.name || item.key.split('/').slice(2).join('/'),
     sha256: item.customMetadata?.sha256 || item.key.split('/')[1] || '' }));
 }
+function extractProbeMetrics(raw) {
+  const keys = ['vram_used_gb','vram_total_gb','cpu_percent','ram_used_gb','ram_total_gb','disk_free_gb','disk_total_gb','queue_running','queue_pending'];
+  const out = {};
+  for (const key of keys) {
+    const val = raw?.[key];
+    if (val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && Number.isFinite(Number(val))) {
+      out[key] = Number(val);
+    }
+  }
+  return out;
+}
+
+export async function probePrimary(context, { refresh = true } = {}) {
+  const provider = context.provider || 'kaggle';
+  const checkedAt = Date.now();
+  let state = { phase: 'off', detail: '' };
+  let runtime = null;
+  if (context.env.KOMA_RUNTIMES) {
+    try {
+      const stub = context.env.KOMA_RUNTIMES.getByName(provider);
+      state = await stub.publicSnapshot(provider);
+      if (refresh && state?.phase === 'ready') {
+        runtime = await stub.snapshot(provider);
+      }
+    } catch {}
+  }
+  let health = {
+    online: state?.phase === 'ready',
+    checked_at: checkedAt,
+    vram_gb: Number(state?.gpu_vram_gb || 0),
+    load: 0,
+    capabilities: state?.phase === 'ready' ? ['image', 'video'] : [],
+    gpu_name: typeof state?.gpu_accelerator === 'string' ? state.gpu_accelerator : '',
+  };
+  if (refresh && runtime?.phase === 'ready' && runtime?.url && runtime?.gateway_key) {
+    const started = Date.now();
+    try {
+      const url = new URL(runtime.url.replace(/\/$/, '') + '/health');
+      const response = await (context.fetcher || fetch)(url, {
+        method: 'GET',
+        headers: { authorization: 'Bearer ' + runtime.gateway_key, accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      const raw = response.ok ? await response.json() : {};
+      const latencyMs = Math.round((Date.now() - started) * 10) / 10;
+      const capabilities = Array.isArray(raw.capabilities) ? raw.capabilities.filter(c => typeof c === 'string') : [];
+      health = {
+        online: response.ok && raw.ok !== false && raw.status !== 'degraded',
+        checked_at: Date.now(),
+        latency_ms: latencyMs,
+        capabilities,
+        vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? state?.gpu_vram_gb ?? 0),
+        load: Number(raw.load ?? 0),
+        ...extractProbeMetrics(raw),
+        gpu_name: typeof raw.gpu_name === 'string' && raw.gpu_name ? raw.gpu_name.slice(0, 120) : (state?.gpu_accelerator || ''),
+        cached_models: Array.isArray(raw.cached_models) ? raw.cached_models.slice(0, 100).map(String) : [],
+        loaded_llm: typeof raw.loaded_llm === 'string' ? raw.loaded_llm : null,
+      };
+    } catch {
+      health = { ...health, online: false, checked_at: Date.now(), latency_ms: Math.round((Date.now() - started) * 10) / 10 };
+    }
+  }
+  return {
+    id: 'primary',
+    is_primary: true,
+    name: provider === 'colab' ? '主引擎 · Colab' : '主引擎 · Kaggle',
+    provider,
+    phase: state?.phase || 'off',
+    detail: state?.detail || '',
+    enabled: true,
+    managed: true,
+    capabilities: health.capabilities,
+    vram_gb: health.vram_gb || 0,
+    health,
+  };
+}
+
+export async function probeAllNodes(context, { refresh = true } = {}) {
+  const nodes = await listRecords(context.env, 'nodes');
+  const [primary, probedNodes] = await Promise.all([
+    probePrimary(context, { refresh }),
+    Promise.all(nodes.map(async node => {
+      if (!refresh || node.enabled === false) return node;
+      try {
+        const res = await healthNode(context, node);
+        return res.item || node;
+      } catch {
+        return node;
+      }
+    })),
+  ]);
+  return { ok: true, probed_at: Date.now(), primary, nodes: probedNodes };
+}
+
 export async function healthNode(context, node) {
   let health;
+  const probeStarted = Date.now();
   try {
     const response = await nodeFetch(context, node, '/health');
     const raw = response.ok ? await response.json() : {};
     const declared=Array.isArray(raw.capabilities)?raw.capabilities:node.capabilities||[];
     const capabilities=(node.capabilities||[]).filter(capability=>declared.includes(capability) && (capability==='llm'?raw.llm_ready!==false:raw.comfy_ready!==false));
-    health = { online: response.ok && raw.ok !== false && raw.status!=='degraded' && capabilities.length>0, capabilities, checked_at: Date.now(), vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? node.vram_gb ?? 0), load: Number(raw.load ?? node.load ?? 0), cached_models: Array.isArray(raw.cached_models) ? raw.cached_models.slice(0, 100).map(String) : [], loaded_llm: typeof raw.loaded_llm === 'string' ? raw.loaded_llm : null };
+    health = { online: response.ok && raw.ok !== false && raw.status!=='degraded' && capabilities.length>0, capabilities, checked_at: Date.now(), latency_ms: Math.round((Date.now() - probeStarted) * 10) / 10, vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? node.vram_gb ?? 0), load: Number(raw.load ?? node.load ?? 0), ...extractProbeMetrics(raw), gpu_name: typeof raw.gpu_name === 'string' ? raw.gpu_name.slice(0, 120) : '', cached_models: Array.isArray(raw.cached_models) ? raw.cached_models.slice(0, 100).map(String) : [], loaded_llm: typeof raw.loaded_llm === 'string' ? raw.loaded_llm : null };
     if (!Number.isFinite(health.vram_gb) || !Number.isFinite(health.load)) throw new Error();
-  } catch { health = { online: false, checked_at: Date.now(), vram_gb: node.vram_gb || 0, load: node.load || 0 }; }
+  } catch { health = { online: false, checked_at: Date.now(), latency_ms: Math.round((Date.now() - probeStarted) * 10) / 10, vram_gb: node.vram_gb || 0, load: node.load || 0 }; }
   // Preserve concurrent management edits and never resurrect a deleted record.
   await context.env.KOMA_DB.prepare("UPDATE studio_records SET value=json_set(value,'$.health',json(?)),updated_at=? WHERE kind='nodes' AND id=? AND updated_at=?").bind(JSON.stringify(health),Date.now(),node.id,node.updated_at).run();
   const item=await getRecord(context.env,'nodes',node.id);if(!item)throw new StudioError('节点已删除',404);return { item, health:item.health||{online:false} };
