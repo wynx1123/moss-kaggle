@@ -82,6 +82,7 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     monkeypatch.delenv('KOMA_GITHUB_PROXY', raising=False)
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
     monkeypatch.delenv('PIP_INDEX_URL', raising=False)
+    monkeypatch.setattr(bootstrap, '_has_configured_pip_index', lambda env: False)
     bootstrap.main(['--provider', provider, '--instance-type', instance, '--work', str(tmp_path)])
     receipt = json.loads((tmp_path / 'node.json').read_text())
     assert receipt['provider'] == provider and receipt['instance_type'] == instance
@@ -445,3 +446,25 @@ def test_resolve_hf_repo_respects_hf_endpoint_when_source_omitted(monkeypatch):
         'https://hf-mirror.com/api/models/Qwen/Qwen3-8B-GGUF?blobs=true',
         'https://huggingface.co/api/models/Qwen/Qwen3-8B-GGUF?blobs=true',
     ]
+
+
+def test_bootstrap_preserves_platform_pip_conf_index_url(tmp_path, monkeypatch):
+    pip_conf = tmp_path / 'pip.conf'
+    pip_conf.write_text('[global]\nindex-url = https://mirrors.cloud.aliyuncs.com/pypi/simple\n', encoding='utf-8')
+    assert bootstrap._has_configured_pip_index({'PIP_CONFIG_FILE': str(pip_conf)}) is True
+
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub('cpu'))
+    probe = SimpleNamespace(connect_ex=lambda _: 1)
+    class Probe:
+        def __enter__(self): return probe
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(bootstrap.socket, 'socket', lambda: Probe())
+    monkeypatch.setattr(bootstrap.importlib.metadata, 'version', lambda _: '2.10.0')
+    setup = []
+    monkeypatch.setattr(bootstrap.subprocess, 'run', lambda command, **kwargs: setup.append((command, kwargs)))
+    monkeypatch.setattr(start_services, 'start', lambda *args, **kwargs: None)
+    monkeypatch.setenv('PIP_CONFIG_FILE', str(pip_conf))
+    monkeypatch.delenv('PIP_INDEX_URL', raising=False)
+    bootstrap.main(['--provider', 'modelscope', '--instance-type', 'cpu', '--work', str(tmp_path / 'work')])
+    assert 'PIP_INDEX_URL' not in setup[0][1]['env']

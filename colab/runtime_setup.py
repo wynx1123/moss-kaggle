@@ -50,7 +50,15 @@ def environment():
         raw_proxies = os.environ.get('KOMA_GITHUB_PROXY', '')
         prefixes = list(dict.fromkeys(p.strip().rstrip('/') for p in raw_proxies.split(',') if p.strip()))
         direct_url = 'https://github.com/comfyanonymous/ComfyUI.git'
-        candidates = [f'{prefix}/{direct_url}' for prefix in prefixes] + [direct_url]
+        custom_repo = (os.environ.get('KOMA_COMFY_REPO') or '').strip()
+        candidates = []
+        if custom_repo:
+            candidates.append(custom_repo)
+        candidates.extend(f'{prefix}/{direct_url}' for prefix in prefixes)
+        if prefixes:
+            candidates.append('https://gitcode.com/gh_mirrors/co/ComfyUI.git')
+        candidates.append(direct_url)
+        candidates = list(dict.fromkeys(candidates))
         last_error = None
         for index, repo_url in enumerate(candidates):
             try:

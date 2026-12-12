@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import configparser
 import importlib.metadata
 import json
 import os
@@ -120,6 +121,31 @@ def _managed_service_running(work: Path, name: str, health_url: str) -> bool:
     return healthy(health_url)
 
 
+def _has_configured_pip_index(env: dict[str, str]) -> bool:
+    if (env.get('PIP_INDEX_URL') or '').strip():
+        return True
+    candidates = [
+        Path('/etc/pip.conf'),
+        Path('/etc/xdg/pip/pip.conf'),
+        Path.home() / '.config/pip/pip.conf',
+        Path.home() / '.pip/pip.conf',
+    ]
+    explicit = (env.get('PIP_CONFIG_FILE') or '').strip()
+    if explicit and explicit != os.devnull:
+        candidates.insert(0, Path(explicit))
+    for path in candidates:
+        if not path.is_file():
+            continue
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read(path, encoding='utf-8')
+        except (OSError, configparser.Error):
+            continue
+        if parser.has_option('global', 'index-url') and parser.get('global', 'index-url').strip():
+            return True
+    return False
+
+
 def _setup_already_ready(work: Path) -> bool:
     state_file = work / 'setup-state.json'
     if not state_file.is_file():
@@ -178,12 +204,14 @@ def main(argv=None):
     if args.provider in ('amd', 'modelscope'):
         env.setdefault('KOMA_GITHUB_PROXY', 'https://ghfast.top,https://gh-proxy.org')
         env.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
-        env.setdefault('PIP_INDEX_URL', 'https://pypi.tuna.tsinghua.edu.cn/simple')
+        if not _has_configured_pip_index(env):
+            env.setdefault('PIP_INDEX_URL', 'https://pypi.tuna.tsinghua.edu.cn/simple')
         env.setdefault('GIT_HTTP_LOW_SPEED_LIMIT', '1024')
         env.setdefault('GIT_HTTP_LOW_SPEED_TIME', '15')
         os.environ.setdefault('KOMA_GITHUB_PROXY', env['KOMA_GITHUB_PROXY'])
         os.environ.setdefault('HF_ENDPOINT', env['HF_ENDPOINT'])
-        os.environ.setdefault('PIP_INDEX_URL', env['PIP_INDEX_URL'])
+        if 'PIP_INDEX_URL' in env:
+            os.environ.setdefault('PIP_INDEX_URL', env['PIP_INDEX_URL'])
         os.environ.setdefault('GIT_HTTP_LOW_SPEED_LIMIT', env['GIT_HTTP_LOW_SPEED_LIMIT'])
         os.environ.setdefault('GIT_HTTP_LOW_SPEED_TIME', env['GIT_HTTP_LOW_SPEED_TIME'])
     if not (reused == {'comfy', 'gateway'} and _setup_already_ready(work) and not args.builtin_models):
