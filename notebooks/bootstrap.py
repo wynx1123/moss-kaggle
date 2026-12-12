@@ -1,0 +1,193 @@
+"""Start a bearer-authenticated Koma gateway on ModelScope or AMD Radeon Cloud.
+
+Run from the uploaded project checkout inside the platform Notebook terminal.
+No platform cookies or account tokens are needed by this gateway.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import tempfile
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from notebook_channels import channel_for, NOTEBOOK_PROVIDERS
+
+
+def detect_backend(expected, torch):
+    """PyTorch exposes AMD devices through torch.cuda as well."""
+    if expected == 'cpu':
+        return {'backend': 'cpu', 'gpu_name': 'CPU', 'vram_gb': 0}
+    actual = 'rocm' if getattr(torch.version, 'hip', None) else 'cuda'
+    if not torch.cuda.is_available() or actual != expected:
+        raise RuntimeError(f'请选择平台的 {expected.upper()} PyTorch 镜像；当前环境未检测到对应 GPU')
+    device = torch.cuda.get_device_properties(0)
+    return {'backend': actual, 'gpu_name': device.name,
+            'vram_gb': round(device.total_memory / 1024 ** 3, 2)}
+
+
+def private_json(path, value):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
+            json.dump(value, output, ensure_ascii=False, indent=2)
+        Path(temporary).replace(path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def access_for(work):
+    path = work / 'access.json'
+    if path.exists():
+        value = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(value, dict) or not isinstance(value.get('api_key'), str) or len(value['api_key']) < 16:
+            raise RuntimeError('access.json 损坏，请恢复原网关密钥后重试')
+        path.chmod(0o600)
+        return value
+    value = {'api_key': secrets.token_urlsafe(32)}
+    private_json(path, value)
+    return value
+
+
+def request_json(url, key, body=None):
+    request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+        headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def install_workflow(url, key, path):
+    from workflow_support import is_ui_workflow, normalize_workflow
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    if is_ui_workflow(raw):
+        converted = request_json(url + '/workflow/convert', key, {'workflow': raw})
+        bundle = normalize_workflow(converted.get('bundle') or converted)
+    else:
+        bundle = normalize_workflow(raw)
+    request_json(url + '/workflow/install', key, {'workflow': bundle})
+    for _ in range(720):
+        state = request_json(url + '/workflow/install', key)
+        if state.get('state') == 'ready':
+            return
+        if state.get('state') in ('error', 'needs_input'):
+            raise RuntimeError('工作流依赖未就绪，请补充模型来源与授权：' + json.dumps(state, ensure_ascii=False)[:700])
+        time.sleep(5)
+    raise RuntimeError('工作流安装超时，请检查网关日志与下载连接')
+
+
+def encode_connection_token(receipt):
+    raw = json.dumps(receipt, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return 'koma-node://' + base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--provider', required=True, choices=sorted(NOTEBOOK_PROVIDERS))
+    parser.add_argument('--instance-type', default='gpu', choices=['cpu', 'gpu', 'amd'])
+    parser.add_argument('--work', type=Path, default=Path.cwd() / 'koma-notebook-runtime')
+    parser.add_argument('--builtin-models', action='store_true', help='下载已校验的 MOSS 数据集，需 ~/.kaggle/kaggle.json')
+    parser.add_argument('--workflow', type=Path, help='安装带模型来源的工作流 JSON')
+    parser.add_argument('--with-llm', action='store_true', help='编译适配 CPU / CUDA / ROCm 的 llama-server')
+    parser.add_argument('--tunnel', action='store_true', help='启动仅公开网关的 Cloudflare HTTPS 隧道')
+    parser.add_argument('--print-token', action='store_true', help='在终端输出一键连接码（含网关密钥，请勿公开分享）')
+    args = parser.parse_args(argv)
+    channel = channel_for(args.provider, args.instance_type)
+    if sys.platform != 'linux':
+        raise RuntimeError('请在平台的 Linux Notebook 终端运行启动器')
+    for port in (8188, 8000):
+        with socket.socket() as probe:
+            if probe.connect_ex(('127.0.0.1', port)) == 0:
+                raise RuntimeError(f'端口 {port} 已占用；请先停止该工作区原有服务')
+    import torch
+    hardware = detect_backend(channel['backend'], torch)
+    work = args.work.expanduser().resolve()
+    work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    work.chmod(0o700)
+    access = access_for(work)
+    (work / 'node.json').unlink(missing_ok=True)
+    # Keep platform-provided CUDA/ROCm wheels. Do not replace ROCm with PyPI CUDA wheels.
+    pins = []
+    for name in ('torch', 'torchvision', 'torchaudio'):
+        try:
+            pins.append(name + '==' + importlib.metadata.version(name))
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    constraints = work / 'torch-constraints.txt'
+    constraints.write_text('\n'.join(pins) + '\n', encoding='utf-8')
+    env = dict(os.environ, PYTHONPATH=str(ROOT), PYTHONUNBUFFERED='1',
+        KOMA_NOTEBOOK_WORK=str(work), KOMA_TORCH_CONSTRAINTS=str(constraints), PIP_CONSTRAINT=str(constraints),
+        KOMA_DEPLOY_PROFILE='image-lite' if args.builtin_models else 'video')
+    subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
+    hardware = detect_backend(channel['backend'], torch)
+    if args.with_llm:
+        from colab.start_llm import install
+        env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend']))
+    env.update(COMFY_URL='http://127.0.0.1:8188', KOMA_COMFY_ROOT=str(work / 'ComfyUI'),
+        KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
+        KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',
+        KOMA_KERNEL=args.provider + ':' + args.instance_type,
+        KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
+        KOMA_MODEL_CACHE=str(work / 'model-cache'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'),
+        KOMA_UPSCALE='0', KOMA_LORA='', KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1',
+        KOMA_SAMPLER='euler', KOMA_SCHEDULER='simple')
+    if args.builtin_models:
+        env.update(KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
+            KOMA_CLIP='qwen3.5_9b_int8_convrot.safetensors', KOMA_VAE='flux2-vae_small.safetensors',
+            KOMA_TURBO_LORA='MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors')
+    from colab.start_services import start, stop_process
+    children = []
+    try:
+        command = [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188', '--dont-print-server']
+        if channel['backend'] == 'cpu':
+            command.append('--cpu')
+        children.append(start('comfy', command, work / 'ComfyUI', env, 'http://127.0.0.1:8188/system_stats', work=work))
+        children.append(start('gateway', [sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1', '--port', '8000'],
+            ROOT, env, 'http://127.0.0.1:8000/health', work=work))
+        if args.workflow:
+            install_workflow('http://127.0.0.1:8000', access['api_key'], args.workflow)
+        url = 'http://127.0.0.1:8000'
+        if args.tunnel:
+            from colab.start_tunnel import start_tunnel
+            children.append(start_tunnel(work))
+            url = json.loads((work / 'tunnel.json').read_text())['url']
+        receipt = {'name': channel['label'], 'provider': args.provider, 'instance_type': args.instance_type,
+            'managed': False, 'url': url, 'api_key': access['api_key'], 'vram_gb': hardware['vram_gb'],
+            'capabilities': ['image', 'video'] + (['llm'] if args.with_llm else []), 'max_concurrency': 1,
+            'enabled': True}
+        private_json(work / 'node.json', receipt)
+        token = encode_connection_token(receipt)
+        token_file = work / 'node.token'
+        token_file.write_text(token + chr(10), encoding='utf-8')
+        try:
+            token_file.chmod(0o600)
+        except OSError:
+            pass
+        print(json.dumps({'status': 'ready', 'channel': channel['label'], **hardware, 'url': url,
+            'node_file': str(work / 'node.json'), 'token_file': str(token_file),
+            'access_file': str(work / 'access.json')}, ensure_ascii=False))
+        if args.print_token:
+            print()
+            print('=== KOMA 一键连接码（含网关密钥，请勿公开分享）===')
+            print(token)
+            print('==================================================')
+    except BaseException:
+        (work / 'node.json').unlink(missing_ok=True)
+        (work / 'node.token').unlink(missing_ok=True)
+        for process in reversed(children):
+            if process is not None:
+                stop_process(process)
+        raise
+
+
+if __name__ == '__main__':
+    main()

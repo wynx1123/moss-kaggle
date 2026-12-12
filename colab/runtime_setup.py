@@ -22,7 +22,7 @@ try:
 except ImportError:
     from colab.deployment_profile import deployment_profile, selected_manifest_entries
 
-WORK = Path('/content/koma-runtime')
+WORK = Path(os.environ.get('KOMA_NOTEBOOK_WORK', '/content/koma-runtime'))
 WORK.mkdir(parents=True, exist_ok=True)
 REPORT_LOCK = threading.Lock()
 
@@ -49,8 +49,12 @@ def environment():
     if not (comfy / 'main.py').exists():
         subprocess.run(['git', 'clone', '--depth', '1',
                         'https://github.com/comfyanonymous/ComfyUI.git', str(comfy)], check=True)
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', str(comfy / 'requirements.txt'),
-                    '-r', str(ROOT / 'requirements.txt')], check=True)
+    command = [sys.executable, '-m', 'pip', 'install', '-r', str(comfy / 'requirements.txt'),
+               '-r', str(ROOT / 'requirements.txt')]
+    constraints = os.environ.get('KOMA_TORCH_CONSTRAINTS')
+    if constraints:
+        command.extend(['-c', constraints])
+    subprocess.run(command, check=True)
     import torch
     report(environment='ready', torch=torch.__version__, cuda=torch.cuda.is_available())
 

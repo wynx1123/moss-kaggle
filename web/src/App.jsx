@@ -90,6 +90,7 @@ export default function App() {
   const [status, setStatus] = useState({ phase: 'checking', runtime_provider: edgeConfig.currentProvider || 'kaggle' });
   const [powerData, setPowerData] = useState(null);
   const [engineSetup, setEngineSetup] = useState(null);
+  const [notebookEntry, setNotebookEntry] = useState(null);
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [workflowState, setWorkflowState] = useState({ names: [], active: null, online: false, runtime_verified: false, sync_state: 'builtin' });
 
@@ -347,6 +348,7 @@ export default function App() {
   }, [isCloudflare]);
 
   const handleSwitchProvider = useCallback(async (targetProvider) => {
+    setNotebookEntry(null);
     if (targetProvider === currentProvider) {
       setTab('engine');
       return;
@@ -1237,6 +1239,12 @@ export default function App() {
         </div>
 
         {/* Live GPU Status Pill */}
+        <div className="ms-provider-switch" role="navigation" aria-label="Notebook 渠道接入">
+          {[['modelscope', '魔搭'], ['amd', 'AMD Radeon']].map(([provider, label]) => (
+            <button key={provider} type="button" className={`ms-provider-btn ${notebookEntry?.provider === provider && tab === 'engine' ? 'active' : ''}`}
+              onClick={() => { setNotebookEntry({ provider }); setTab('engine'); }}>{label}</button>
+          ))}
+        </div>
         <div className="ms-gpu-pill" onClick={() => setTab('engine')} style={{ cursor: 'pointer' }}>
           <div className="ms-gpu-pill-top">
             <span className="ms-row" style={{ gap: 6 }}>
@@ -1322,6 +1330,13 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      <div className="ms-mobile-header" style={{ justifyContent: 'flex-start', gap: 8, position: 'static', height: 'auto', padding: '8px 12px' }}>
+        {[['modelscope', '接入魔搭'], ['amd', '接入 AMD Radeon']].map(([provider, label]) => (
+          <button key={provider} type="button" className="ms-btn ms-btn-sm"
+            onClick={() => { setNotebookEntry({ provider }); setTab('engine'); }}>{label}</button>
+        ))}
+      </div>
 
       {/* Main View Area */}
       <main className="ms-main">
@@ -1424,6 +1439,8 @@ export default function App() {
 
         {tab === 'engine' && (
           <EnginePage
+            notebookEntry={notebookEntry}
+            onCloseNotebook={() => setNotebookEntry(null)}
             status={status}
             powerData={powerData}
             edgeConfig={edgeConfig}

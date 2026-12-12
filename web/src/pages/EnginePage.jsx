@@ -18,6 +18,8 @@ const PHASE_NAMES = {
 };
 
 export default function EnginePage({
+  notebookEntry,
+  onCloseNotebook,
   status,
   powerData,
   edgeConfig,
@@ -352,6 +354,12 @@ export default function EnginePage({
   const canStartKaggle = !isColab
     ? Boolean(managed && (!editableSetup || (engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready)))
     : Boolean(managed);
+
+  if (notebookEntry) return <div className="ms-stack">
+    <div className="ms-page-head"><h1>{notebookEntry.provider === 'amd' ? 'AMD Radeon Cloud' : '魔搭 ModelScope'} 算力渠道</h1>
+      <button type="button" className="ms-btn" onClick={onCloseNotebook}>返回引擎配置</button></div>
+    <StudioEngine key={notebookEntry.provider} onToast={onToast} initialTab="nodes" notebookProvider={notebookEntry.provider}/>
+  </div>;
 
   return (
     <div className="ms-stack">

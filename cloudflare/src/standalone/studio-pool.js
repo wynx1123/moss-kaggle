@@ -2,6 +2,7 @@ import { StudioError, object, listRecords, getRecord, saveRecord, deleteRecord, 
 import { uploadMediaInputs } from './media-jobs.js';
 import { persistGatewayResult } from './gateway.js';
 import { imageKey } from './storage.js';
+import { isDirectProvider } from './notebook-channels.js';
 
 async function notificationImage(context, thumbnail) {
   if(typeof thumbnail!=='string'||!context.env.KOMA_IMAGES)return null;
@@ -33,7 +34,7 @@ export function routeRequirements(value = {}) {
   return result;
 }
 export async function nodeTarget(context, node) {
-  if (node.provider !== 'external') {
+  if (!isDirectProvider(node.provider)) {
     const runtime = await (await runtimeForNode(context, node)).snapshot(node.provider);
     if (runtime.phase !== 'ready' || !runtime.url) throw new StudioError('节点尚未就绪', 503);
     return runtime;
@@ -170,7 +171,7 @@ export async function selectNode(context, raw = {}, { health = true } = {}) {
   return candidates[0];
 }
 export async function externalQueueRuntime(context, node, snapshot) {
-  if (node.provider !== 'external') return runtimeForNode(context, node);
+  if (!isDirectProvider(node.provider)) return runtimeForNode(context, node);
   const call = async (path, method = 'GET', body) => {
     const response = await nodeFetch(context, node, path, { method, body });
     if (!response.ok) {

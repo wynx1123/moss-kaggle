@@ -40,26 +40,55 @@ def healthy(url):
         return False
 
 
-def start(name, command, cwd, env, health_url):
+def stop_process(process):
+    """Stop only a process started by this caller, including its Linux children."""
+    if process.poll() is not None:
+        return
+    import signal
+    try:
+        if os.name == 'posix':
+            os.killpg(process.pid, signal.SIGTERM)
+        else:
+            process.terminate()
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        if os.name == 'posix':
+            os.killpg(process.pid, signal.SIGKILL)
+        else:
+            process.kill()
+        process.wait(timeout=10)
+    except ProcessLookupError:
+        pass
+
+
+def start(name, command, cwd, env, health_url, *, work=None):
     if healthy(health_url):
         print(name, 'already running', flush=True)
         return
-    log_path = WORK / (name + '.log')
+    work = work or WORK
+    log_path = work / (name + '.log')
     with log_path.open('ab') as log:
         process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
-    (WORK / (name + '.pid')).write_text(str(process.pid))
-    for attempt in range(90):
-        if healthy(health_url):
-            print(name, 'ready', flush=True)
-            return
-        if process.poll() is not None:
-            print(log_path.read_text(errors='replace')[-5000:], flush=True)
-            raise RuntimeError(name + ' exited before becoming ready')
-        if attempt % 5 == 0:
-            print('Waiting for', name, flush=True)
-        time.sleep(2)
-    raise RuntimeError(name + ' startup timed out; see ' + str(log_path))
+    pid_file = work / (name + '.pid')
+    try:
+        pid_file.write_text(str(process.pid))
+        for attempt in range(90):
+            if process.poll() is not None:
+                print(log_path.read_text(errors='replace')[-5000:], flush=True)
+                raise RuntimeError(name + ' exited before becoming ready')
+            if healthy(health_url):
+                print(name, 'ready', flush=True)
+                return process
+            if attempt % 5 == 0:
+                print('Waiting for', name, flush=True)
+            time.sleep(2)
+        raise RuntimeError(name + ' startup timed out; see ' + str(log_path))
+    except BaseException:
+        stop_process(process)
+        if pid_file.exists() and pid_file.read_text() == str(process.pid):
+            pid_file.unlink()
+        raise
 
 
 def main():

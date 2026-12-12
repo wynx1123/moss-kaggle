@@ -53,6 +53,54 @@ def test_p1_2_health_node_reads_actual_vram(studio_env,monkeypatch):
     mock_sync(monkeypatch,lambda req:httpx.Response(200,json={'status':'ok','comfy_ready':True,'capabilities':['image','video'],'vram_total_gb':22.5}))
     assert panel.STUDIO.health_node(item)['health']['vram_gb']==22.5
 
+
+@pytest.mark.parametrize('provider,instance', [('modelscope','cpu'), ('modelscope','gpu'), ('modelscope','amd'), ('amd','gpu')])
+def test_notebook_channel_routing_and_private_key_isolation(studio_env, monkeypatch, provider, instance):
+    panel, client = studio_env
+    result = client.post('/api/studio/nodes', json={'provider': provider, 'instance_type': instance,
+        'name': 'Notebook', 'url': 'https://notebook.example', 'api_key': 'notebook-private-key',
+        'capabilities': ['image', 'video'], 'enabled': True})
+    assert result.status_code == 200, result.text
+    item = result.json()['item']
+    assert item['instance_type'] == instance and item['configured'] is True
+    assert 'notebook-private-key' not in result.text
+    calls = []
+    def handler(request):
+        calls.append(request)
+        assert request.url.host == 'notebook.example'
+        assert request.headers['authorization'] == 'Bearer notebook-private-key'
+        return httpx.Response(200, json={'status': 'ok', 'comfy_ready': True,
+            'vram_total_gb': 31.5, 'capabilities': ['image', 'video']})
+    mock_sync(monkeypatch, handler)
+    monkeypatch.setitem(panel.STATE, 'url', 'https://primary.example')
+    assert panel.STUDIO.health_node(item)['health']['vram_gb'] == 31.5
+    url, headers, selected = panel.STUDIO.reserve_gateway({'min_vram': 30, 'mode': 'image'}, 'notebook-test')
+    assert url == 'https://notebook.example' and selected['id'] == item['id']
+    assert headers['Authorization'] == 'Bearer notebook-private-key'
+    panel.STUDIO.release_node('notebook-test')
+    assert client.get('/api/studio/cache/status?node_id=' + item['id']).status_code == 200
+    assert len(calls) >= 2
+    assert client.post('/api/studio/nodes/' + item['id'] + '/power', json={'action': 'on'}).status_code == 400
+    backup = panel.STUDIO.store.export()
+    assert 'notebook-private-key' not in json.dumps(backup)
+    saved = next(row['value'] for row in backup['records'] if row['kind'] == 'nodes')
+    assert saved['instance_type'] == instance and not saved['enabled'] and 'url' not in saved
+
+
+def test_notebook_channel_validation_and_missing_url_never_inherits_primary(studio_env, monkeypatch):
+    panel, client = studio_env
+    for patch in ({'provider':'amd', 'instance_type':'cpu'}, {'provider':'modelscope', 'instance_type':'wrong'},
+                  {'provider':'amd', 'managed':True}):
+        assert client.post('/api/studio/nodes', json={'name':'bad', **patch}).status_code == 400
+    item = panel.STUDIO.store.upsert('nodes', {'provider':'amd', 'name':'incomplete', 'api_key':'private-key'})
+    monkeypatch.setitem(panel.STATE, 'url', 'https://primary.example')
+    monkeypatch.setitem(panel.STATE, 'phase', 'ready')
+    mock_sync(monkeypatch, lambda request: pytest.fail('incomplete Notebook must not contact primary'))
+    assert not panel.STUDIO.health_node(item)['health']['online']
+    with pytest.raises(StudioError):
+        panel.STUDIO.node_gateway(item)
+    assert item['enabled'] is False and item['configured'] is False
+
 @pytest.mark.parametrize('kind', ['image','video'])
 def test_p1_1_llm_only_node_does_not_intercept_primary(studio_env, monkeypatch, kind):
     panel, _ = studio_env
@@ -637,7 +685,8 @@ def test_archive_conflicts_preserve_http_status_and_live_media(studio_env, monke
         assert not (panel.IMAGE_CACHE.path / PNG_NAME).exists()
 
 
-def test_queue_workflow_values_frozen_and_routed(studio_env, monkeypatch):
+@pytest.mark.parametrize('provider', ['external', 'modelscope', 'amd'])
+def test_queue_workflow_values_frozen_and_routed(studio_env, monkeypatch, provider):
     panel, client = studio_env
     panel.WORKFLOW_LIBRARY.upload({'name': 'form-test', 'workflow': {'1': {'class_type': 'CLIPTextEncode', 'inputs': {'text': 'original'}}}})
     values = {'1.text': 'changed'}
@@ -645,7 +694,7 @@ def test_queue_workflow_values_frozen_and_routed(studio_env, monkeypatch):
     assert result.status_code == 200, result.text
     job = result.json()['items'][0]
     assert job['snapshot']['workflow_values'] == values and job['snapshot']['workflow_bundle']['workflow']['1']['inputs']['text'] == 'original'
-    node(panel.STUDIO.store)
+    node(panel.STUDIO.store, provider=provider)
     calls = []
     def handler(request):
         calls.append(request)

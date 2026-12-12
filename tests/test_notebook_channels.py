@@ -1,0 +1,162 @@
+"""Offline contracts for platform Notebook bootstrap and GPU backend selection."""
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from notebook_channels import CHANNELS, channel_for
+from notebooks import bootstrap
+from colab import start_services, start_llm, start_tunnel
+from test_regressions import services  # noqa: F401
+
+
+def torch_stub(backend='rocm', available=True, vram=31.5):
+    return SimpleNamespace(version=SimpleNamespace(hip='7.2' if backend == 'rocm' else None),
+        cuda=SimpleNamespace(is_available=lambda: available,
+            get_device_properties=lambda _: SimpleNamespace(name='Test GPU', total_memory=vram * 1024**3)))
+
+
+def test_specs_distinguish_ram_from_vram_and_reject_invalid_channels():
+    assert len(CHANNELS) == 4
+    assert channel_for('amd')['ram_gb'] == 55
+    assert channel_for('amd')['vram_gb'] == 0
+    assert channel_for('modelscope', 'amd')['backend'] == 'rocm'
+    assert channel_for('modelscope', 'cpu')['vram_gb'] == 0
+    with pytest.raises(ValueError):
+        channel_for('amd', 'cpu')
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'cuda', 'rocm'])
+def test_backend_detection_uses_torch_hip_and_device_memory(backend):
+    hardware = bootstrap.detect_backend(backend, torch_stub(backend))
+    assert hardware['backend'] == backend
+    assert hardware['vram_gb'] == (0 if backend == 'cpu' else 31.5)
+
+
+@pytest.mark.parametrize('expected,actual,available', [('rocm','cuda',True), ('cuda','rocm',True), ('rocm','rocm',False)])
+def test_wrong_platform_image_fails_before_install(expected, actual, available):
+    with pytest.raises(RuntimeError, match='PyTorch'):
+        bootstrap.detect_backend(expected, torch_stub(actual, available))
+
+
+@pytest.mark.parametrize('device_type,name,expected', [('cpu','cpu',0), ('cuda','AMD Radeon',24), ('cuda','NVIDIA',24)])
+def test_gateway_health_does_not_report_cpu_ram_as_vram(services, monkeypatch, device_type, name, expected):
+    import asyncio
+    import httpx
+    gateway, _ = services
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json={'devices':[
+        {'type':device_type, 'name':name, 'vram_total':24 * 1024**3, 'vram_free':16 * 1024**3}]}))
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **_: original(transport=transport))
+    assert asyncio.run(gateway._comfy_gpu_info())['vram_total_gb'] == expected
+
+
+def test_private_access_is_stable_and_corruption_is_not_silently_replaced(tmp_path):
+    first = bootstrap.access_for(tmp_path)
+    assert len(first['api_key']) >= 32
+    assert bootstrap.access_for(tmp_path) == first
+    if os.name == 'posix':
+        assert (tmp_path / 'access.json').stat().st_mode & 0o777 == 0o600
+    (tmp_path / 'access.json').write_text('{}')
+    with pytest.raises(RuntimeError, match='access.json'):
+        bootstrap.access_for(tmp_path)
+    assert (tmp_path / 'access.json').read_text() == '{}'
+
+
+@pytest.mark.parametrize('provider,instance,backend', [('modelscope','cpu','cpu'), ('modelscope','gpu','cuda'),
+    ('modelscope','amd','rocm'), ('amd','gpu','rocm')])
+def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_path, monkeypatch, capsys, provider, instance, backend):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub(backend))
+    probe = SimpleNamespace(connect_ex=lambda _: 1)
+    class Probe:
+        def __enter__(self): return probe
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(bootstrap.socket, 'socket', lambda: Probe())
+    monkeypatch.setattr(bootstrap.importlib.metadata, 'version', lambda _: '2.10.0+rocm7.2')
+    setup, services = [], []
+    monkeypatch.setattr(bootstrap.subprocess, 'run', lambda command, **kwargs: setup.append((command, kwargs)))
+    monkeypatch.setattr(start_services, 'start', lambda *args, **kwargs: services.append((args, kwargs)))
+    bootstrap.main(['--provider', provider, '--instance-type', instance, '--work', str(tmp_path)])
+    receipt = json.loads((tmp_path / 'node.json').read_text())
+    assert receipt['provider'] == provider and receipt['instance_type'] == instance
+    assert receipt['vram_gb'] == (0 if backend == 'cpu' else 31.5)
+    assert receipt['managed'] is False
+    assert receipt['api_key'] == bootstrap.access_for(tmp_path)['api_key']
+    assert receipt['api_key'] not in capsys.readouterr().out
+    token_text = (tmp_path / 'node.token').read_text(encoding='utf-8').strip()
+    assert token_text.startswith('koma-node://')
+    assert token_text == bootstrap.encode_connection_token(receipt)
+    env = setup[0][1]['env']
+    assert env['PIP_CONSTRAINT'] == str(tmp_path / 'torch-constraints.txt')
+    assert 'torch==2.10.0+rocm7.2' in (tmp_path / 'torch-constraints.txt').read_text()
+    assert env['KOMA_DEPLOY_PROFILE'] == 'video'
+    command = services[0][0][1]
+    assert ('--cpu' in command) == (backend == 'cpu')
+    assert services[0][1]['work'] == tmp_path
+    assert services[1][0][3]['KOMA_ENABLE_JOBS'] == '1'
+    assert services[1][0][3]['KOMA_API_KEY'] == receipt['api_key']
+
+
+def test_startup_timeout_stops_owned_process_and_removes_pid(tmp_path, monkeypatch):
+    process = SimpleNamespace(pid=4242, poll=lambda: None)
+    stopped = []
+    monkeypatch.setattr(start_services.subprocess, 'Popen', lambda *a, **k: process)
+    monkeypatch.setattr(start_services, 'healthy', lambda _: False)
+    monkeypatch.setattr(start_services.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(start_services, 'stop_process', stopped.append)
+    with pytest.raises(RuntimeError, match='timed out'):
+        start_services.start('gpu', ['fake'], tmp_path, {}, 'http://localhost', work=tmp_path)
+    assert stopped == [process]
+    assert not (tmp_path / 'gpu.pid').exists()
+
+
+def test_tunnel_timeout_cleans_process_and_stale_receipt(tmp_path, monkeypatch):
+    (tmp_path / 'cloudflared').write_bytes(b'fake')
+    (tmp_path / 'tunnel.json').write_text('{"url":"https://stale.example"}')
+    stopped = []
+    process = SimpleNamespace(pid=4243, poll=lambda: None)
+    monkeypatch.setattr(start_tunnel.subprocess, 'Popen', lambda *a, **k: process)
+    monkeypatch.setattr(start_tunnel.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(start_services, 'stop_process', stopped.append)
+    with pytest.raises(RuntimeError, match='timed out'):
+        start_tunnel.start_tunnel(tmp_path)
+    assert stopped == [process]
+    assert not (tmp_path / 'tunnel.json').exists()
+    assert not (tmp_path / 'tunnel.pid').exists()
+
+
+@pytest.mark.parametrize('ui', [False, True])
+def test_workflow_install_converts_ui_using_running_gateway(tmp_path, monkeypatch, ui):
+    graph = {'1': {'class_type':'CLIPTextEncode', 'inputs':{'text':'hello'}}}
+    path = tmp_path / 'workflow.json'
+    path.write_text(json.dumps({'nodes':[], 'links':[]} if ui else graph))
+    calls = []
+    def request(url, key, body=None):
+        calls.append((url, key, body))
+        if url.endswith('/convert'):
+            return {'bundle': {'format':'koma-workflow/v1', 'workflow':graph, 'sources':{}}}
+        if body is None:
+            return {'state':'ready'}
+        assert body['workflow']['workflow'] == graph
+        return {'state':'queued'}
+    monkeypatch.setattr(bootstrap, 'request_json', request)
+    bootstrap.install_workflow('http://localhost:8000', 'private-key', path)
+    assert len(calls) == (3 if ui else 2)
+    assert all(key == 'private-key' for _, key, _ in calls)
+
+
+@pytest.mark.parametrize('backend', ['cpu', 'cuda', 'rocm'])
+def test_llama_build_selects_gpu_backend_and_separate_cache(tmp_path, monkeypatch, backend):
+    source = tmp_path / 'llama.cpp'
+    (source / '.git').mkdir(parents=True)
+    commands = []
+    monkeypatch.delenv('KOMA_DRIVE_ROOT', raising=False)
+    monkeypatch.setattr(start_llm.subprocess, 'run', lambda command, **_: commands.append(command))
+    start_llm.install(tmp_path, backend=backend)
+    cmake = next(command for command in commands if command[:2] == ['cmake', '-S'])
+    assert '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF') in cmake
+    assert '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF') in cmake
+    assert (source / '.koma-revision').read_text().endswith('-' + backend)

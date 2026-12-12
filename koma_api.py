@@ -504,6 +504,9 @@ async def _comfy_gpu_info(comfy_url: str | None = None) -> dict[str, Any]:
         if isinstance(devices, list) and devices and isinstance(devices[0], dict):
             dev = devices[0]
             name = str(dev.get("name") or "").strip()
+            if dev.get("type") == "cpu" or name.lower() == "cpu":
+                # ComfyUI reports system RAM as vram_total for CPU devices.
+                return {"gpu_name": "CPU", "vram_total_gb": 0, "vram_free_gb": 0}
             vram_total = dev.get("vram_total")
             vram_free = dev.get("vram_free")
             out: dict[str, Any] = {}

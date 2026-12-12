@@ -6,6 +6,7 @@ WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+COPY notebooks/channels.json /build/notebooks/channels.json
 RUN mkdir -p /build/panel && npm run build
 
 # Stage 2: Minimal Python 3.12 runtime (supports Kaggle + Google Colab + Pillow WebP)
@@ -43,6 +44,8 @@ RUN python -m venv /opt/venv \
 COPY gateway_jobs.py koma_api.py koma_cleanup_guard.py koma_power.py koma_progress.py koma_security.py ./
 COPY workflow_install.py workflow_support.py download_utils.py build_batch.py ./
 COPY media_runtime.py video_support.py model_cache.py llm_runtime.py workflow_forms.py ./
+COPY notebook_channels.py ./
+COPY notebooks/ ./notebooks/
 COPY batch/ ./batch/
 COPY colab/ ./colab/
 COPY panel/ ./panel/

@@ -292,6 +292,54 @@ test('Studio sessions, settings, records, encrypted secrets and portable backup 
   assert.equal((await req('/api/studio/cards/' + card.id)).status, 404);
   for (const url of ['http://gpu.example.com','https://127.0.0.1','https://169.254.169.254','https://user:pass@gpu.example.com','https://gpu.example.com/?token=secret']) assert.equal((await req('/api/studio/nodes', 'POST', { provider: 'external', url })).status, 400);
 });
+test('Notebook channels validate presets and dispatch authenticated jobs without runtime bindings', async t => {
+  const calls = [], keys = new Map();
+  const {data, req, mf} = await fixture(t, async request => {
+    const url = new URL(request.url);
+    calls.push(request.method + ' ' + url.host + url.pathname);
+    assert.equal(request.headers.get('authorization'), 'Bearer ' + keys.get(url.host));
+    if (url.pathname === '/health') return Response.json({status:'ok', comfy_ready:true, vram_total_gb:31.5, capabilities:['image','video']});
+    if (url.pathname === '/koma-jobs' && request.method === 'POST') {
+      const body = await request.json();
+      return Response.json({id:body.id, phase:'running'});
+    }
+    if (url.pathname.startsWith('/koma-jobs/')) return Response.json({id:url.pathname.split('/')[2], phase:'running'});
+    return Response.json({ok:true});
+  });
+  const combos = [['modelscope','cpu'],['modelscope','gpu'],['modelscope','amd'],['amd','gpu']];
+  const nodes = [];
+  for (const [provider, instance_type] of combos) {
+    const host = provider + '-' + instance_type + '.example.com';
+    const key = 'private-' + provider + '-' + instance_type;
+    keys.set(host, key);
+    const item = (await data('/api/studio/nodes', 'POST', {name:host, provider, instance_type,
+      url:'https://' + host, api_key:key, capabilities:['image','video'], max_concurrency:1})).item;
+    nodes.push(item);
+    assert.equal(item.instance_type, instance_type);
+    assert.equal(item.configured, true);
+    assert.equal(item.api_key, undefined);
+    const kv = await mf.getKVNamespace('KOMA_CONFIG');
+    assert.ok(!(await kv.get('studio-secret:v1:nodes:' + item.id)).includes(key));
+    const health = await data('/api/studio/nodes/' + item.id + '/health', 'POST', {});
+    assert.equal(health.item.health.vram_gb, 31.5);
+    assert.equal((await req('/api/studio/nodes/' + item.id + '/power', 'POST', {action:'on'})).status, 400);
+  }
+  for (const patch of [{provider:'amd',instance_type:'cpu'}, {provider:'modelscope',instance_type:'invalid'}, {provider:'amd',managed:true}]) {
+    assert.equal((await req('/api/studio/nodes', 'POST', {...patch, url:'https://valid.example.com'})).status, 400);
+  }
+  for (let index=0; index<nodes.length; index++) {
+    await data('/api/queue', 'POST', {snapshot:{prompt:'Notebook ' + index, route_requirements:{min_vram:30}}});
+  }
+  assert.equal(new Set(calls.filter(call => call.startsWith('POST ') && call.endsWith('/koma-jobs')).map(call => call.split(' ')[1].split('/')[0])).size, 4);
+  const backup = await data('/api/studio/backup');
+  for (const key of keys.values()) assert.ok(!JSON.stringify(backup).includes(key));
+  for (const record of backup.records.filter(record => record.kind === 'nodes')) {
+    assert.equal(record.value.enabled, false);
+    assert.equal(record.value.url, undefined);
+    assert.ok(record.value.instance_type);
+  }
+});
+
 test('Studio external node routes by capability, VRAM, cost and load and dispatches queue receipts', async t => {
   const calls = []; const jobs = new Map(); let completed = false;
   const { data, req, mf } = await fixture(t, async request => {

@@ -14,6 +14,7 @@ _klog/
 panel/workflow_data/
 workflow_data/
 output/
+koma-notebook-runtime/
 
 # Local credentials and Python environments
 kaggle.json

@@ -25,6 +25,7 @@ import zipfile
 
 import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
+from notebook_channels import NOTEBOOK_PROVIDERS, channel_for
 
 
 class StudioError(ValueError):
@@ -356,12 +357,20 @@ class StudioStore:
                                          'strength': _number(lora.get('strength', 1), 'strength', -4, 4)})
             elif kind == 'nodes':
                 provider = incoming.get('provider', 'external')
-                if provider not in ('kaggle', 'colab', 'external'):
+                if provider not in ('kaggle', 'colab', 'external', *NOTEBOOK_PROVIDERS):
                     raise StudioError(400, '节点 provider 无效')
                 out['provider'] = provider
                 out['managed'] = _boolean(incoming.get('managed', False), 'managed')
                 if out['managed'] and provider != 'colab':
                     raise StudioError(400, 'managed 生命周期目前支持 Colab 节点')
+                if provider in NOTEBOOK_PROVIDERS:
+                    try:
+                        channel = channel_for(provider, incoming.get('instance_type'))
+                    except ValueError as exc:
+                        raise StudioError(400, str(exc)) from None
+                    out['instance_type'] = channel['instance_type']
+                elif value.get('instance_type'):
+                    raise StudioError(400, 'instance_type 仅支持 Notebook 渠道')
                 if out['managed']:
                     out['account_id'] = _text(incoming.get('account_id', ''), 'account_id', 100, False)
                     out['accelerator'] = incoming.get('accelerator', 'T4')
@@ -395,8 +404,9 @@ class StudioStore:
                 out['capabilities'] = list(dict.fromkeys(caps))
                 if 'api_key' in value:
                     secret['api_key'] = _text(value['api_key'], 'api_key', 4096)
-                out['configured'] = out['key_configured'] = bool(secret.get('api_key')) or provider != 'external'
-                if provider == 'external' and not out.get('url'):
+                direct = provider in ('external', *NOTEBOOK_PROVIDERS)
+                out['configured'] = out['key_configured'] = bool(secret.get('api_key')) if direct else bool(secret.get('api_key')) or not out.get('url')
+                if direct and not out.get('url'):
                     out.update(enabled=False, configured=False, key_configured=False)
             elif kind == 'notifications':
                 channel_type = incoming.get('type', 'ntfy')
@@ -683,7 +693,7 @@ class StudioService:
             status = self.nodes.snapshot(node)
             url = status.get('url') if status.get('phase') == 'ready' else None
             health['vram_gb'] = status.get('vram_gb') or node.get('vram_gb', 0)
-        elif node['provider'] != 'external' and not node.get('url'):
+        elif node['provider'] in ('kaggle', 'colab') and not node.get('url'):
             ready = node['provider'] == self.panel.CFG.get('runtime_provider') and self.panel.STATE.get('phase') == 'ready'
             url = self.panel.STATE.get('url') if ready else None
             headers = self.panel.gateway_headers()
@@ -779,11 +789,13 @@ class StudioService:
             if status.get('phase') != 'ready' or not status.get('url'):
                 raise StudioError(503, '托管节点尚未就绪')
             return status['url'], {'Authorization': 'Bearer ' + secret['api_key']}, node
-        if node['provider'] != 'external' and not node.get('url'):
+        if node['provider'] in ('kaggle', 'colab') and not node.get('url'):
             if not self.panel.STATE.get('url'):
                 raise StudioError(503, '计算节点引擎尚未就绪')
             return self.panel.STATE['url'], self.panel.gateway_headers(), node
         secret = self.store.private('nodes', node['id'])
+        if not node.get('url'):
+            raise StudioError(409, '所选计算节点尚未配置网关地址')
         if not secret.get('api_key'):
             raise StudioError(409, '所选计算节点尚未配置网关密钥')
         return node['url'], {'Authorization': 'Bearer ' + secret['api_key']}, node

@@ -1537,3 +1537,221 @@ body.ms-v2-host > #btnAppearance { display: none !important; }
 
 .ms-workflows-grid{grid-template-columns:minmax(280px,.85fr) minmax(0,1.35fr)}
 @media(max-width:900px){.ms-workflows-grid{grid-template-columns:minmax(0,1fr)}}
+
+
+/* ==================== Notebook Channels 3-Step Wizard ==================== */
+.ms-nb-wizard {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ms-nb-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-nb-header h3 {
+  margin: 2px 0 4px;
+  font-size: 16px;
+  letter-spacing: -0.01em;
+}
+
+.ms-nb-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-nb-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ms-nb-step-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ms-nb-step-head strong {
+  display: block;
+  font-size: 13.5px;
+  line-height: 1.3;
+}
+
+.ms-nb-step-num {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  border-radius: 999px;
+  background: var(--ms-accent);
+  color: var(--ms-accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.ms-nb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.ms-nb-card {
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: var(--ms-radius);
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface-2);
+  color: var(--ms-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.ms-nb-card:hover:not(:disabled) {
+  background: var(--ms-surface-hover);
+  border-color: var(--ms-border-strong);
+}
+
+.ms-nb-card.active {
+  background: var(--ms-surface-solid);
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 1px var(--ms-accent);
+}
+
+.ms-nb-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ms-nb-card-top strong {
+  font-size: 13.5px;
+}
+
+.ms-nb-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  letter-spacing: 0.03em;
+}
+
+.ms-nb-badge.good {
+  background: var(--ms-good-soft);
+  color: var(--ms-good);
+}
+
+.ms-nb-badge.accent {
+  background: var(--ms-signal-soft);
+  color: var(--ms-signal);
+}
+
+.ms-nb-badge.neutral {
+  background: var(--ms-accent-soft);
+  color: var(--ms-ink-2);
+}
+
+.ms-nb-specs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ms-ink-2);
+}
+
+.ms-nb-specs span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--ms-bg);
+  border: 1px solid var(--ms-border);
+}
+
+.ms-nb-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-nb-pill-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ms-nb-pill-toggle:hover {
+  border-color: var(--ms-border-strong);
+}
+
+.ms-nb-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--ms-radius-sm);
+  border: 1px solid var(--ms-border-strong);
+  background: var(--ms-bg-subtle);
+  flex-wrap: wrap;
+}
+
+.ms-nb-cmd-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 280px;
+  color: var(--ms-ink);
+}
+
+.ms-nb-cmd-text code {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.ms-nb-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-amber-soft);
+  color: var(--ms-amber);
+  font-size: 12.5px;
+}
+
+.ms-nb-connect-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+
+.ms-nb-connect-row .ms-input {
+  flex: 1 1 260px;
+}

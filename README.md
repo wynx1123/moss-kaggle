@@ -2,6 +2,8 @@
 
 支持 **Kaggle 和 Colab** 双算力的个人影像暗房与 AI 创作工作台（原生支持 MOSS-Image 与自定义 ComfyUI 工作流）：输入提示词、自由更换画师串、导入工作流、管理 GPU，并把图片与参数保存在项目图库或同步至 Cloudflare R2 云端图库。两个平台可以只用一个，也可以同时使用；各自的 GPU、开关机状态和工作流选择互不影响。
 
+算力池另支持 **魔搭 ModelScope（CPU / NVIDIA / AMD）** 和 **AMD Radeon Cloud** Notebook 渠道，提供启动脚本、连接文件导入、实际显存检测与任务分发。平台开机和销毁由用户在平台操作；接入步骤与平台限制见 [Notebook 渠道指南](docs/NOTEBOOK_CHANNELS.md)。
+
 ## 视频、对话与算力工作台
 
 Phase 5–8 新增视频与 SeedVR2 精修、LLM 对话与分镜联动、CU 预算、角色卡/动态节点表单/作品血缘、多 Colab 节点池、模型缓存、通知和整站 ZIP 迁移。Windows/macOS 启动脚本在 scripts/；Android 构建在 mobile/；独立 LLM Notebook 在 colab/koma_llm.ipynb。实现、用法与尚未完成的真实平台验收见 [逐项核对记录](docs/IMPLEMENTATION_PROGRESS.md)。

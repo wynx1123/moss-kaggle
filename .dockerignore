@@ -24,6 +24,7 @@ kaggle.json
 credentials/
 docker-data/
 server-data/
+koma-notebook-runtime/
 output/
 panel/workflow_data/
 workflow_data/

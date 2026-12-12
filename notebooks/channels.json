@@ -1,0 +1,42 @@
+[
+  {
+    "provider": "modelscope",
+    "instance_type": "cpu",
+    "label": "魔搭 · CPU",
+    "backend": "cpu",
+    "cpu_cores": 8,
+    "ram_gb": 32,
+    "vram_gb": 0,
+    "description": "8 核 / 32 GB 内存；CPU 推理，适合小模型与调试。"
+  },
+  {
+    "provider": "modelscope",
+    "instance_type": "gpu",
+    "label": "魔搭 · NVIDIA GPU",
+    "backend": "cuda",
+    "cpu_cores": 8,
+    "ram_gb": 32,
+    "vram_gb": 24,
+    "description": "8 核 / 32 GB 内存 / 24 GB 显存；使用平台 CUDA 镜像。"
+  },
+  {
+    "provider": "modelscope",
+    "instance_type": "amd",
+    "label": "魔搭 · AMD GPU",
+    "backend": "rocm",
+    "cpu_cores": 23,
+    "ram_gb": 200,
+    "vram_gb": 192,
+    "description": "23 核 / 200 GB 内存 / 192 GB 显存；使用平台 ROCm 镜像。"
+  },
+  {
+    "provider": "amd",
+    "instance_type": "gpu",
+    "label": "AMD Radeon Cloud",
+    "backend": "rocm",
+    "cpu_cores": 16,
+    "ram_gb": 55,
+    "vram_gb": 0,
+    "description": "1 GPU / 16 核 / 55 GB 内存；显存连接后检测。平台可选 2 / 8 小时自动销毁。"
+  }
+]

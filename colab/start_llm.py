@@ -55,11 +55,14 @@ def _copy_runtime(source, destination, *, require_manifest=True):
     return _cache_is_complete(destination)
 
 
-def install(work, *, cpu=False):
+def install(work, *, cpu=False, backend=None):
+    backend = backend or ('cpu' if cpu else 'cuda')
+    if backend not in ('cpu', 'cuda', 'rocm'):
+        raise ValueError('Unsupported llama.cpp backend')
     source = work / 'llama.cpp'
     executable = source / 'build/bin/llama-server'
     stamp = source / '.koma-revision'
-    target_tag = LLAMA_REVISION + ('-cpu' if cpu else '-cuda')
+    target_tag = LLAMA_REVISION + '-' + backend
     if executable.is_file() and stamp.is_file() and stamp.read_text() == target_tag:
         return executable
     drive_root = os.environ.get('KOMA_DRIVE_ROOT', '').strip()
@@ -76,7 +79,9 @@ def install(work, *, cpu=False):
     subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], check=True)
     subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], check=True)
     subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
-                    '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF', '-DGGML_CUDA=' + ('OFF' if cpu else 'ON')], check=True)
+                    '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF',
+                    '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF'),
+                    '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF')], check=True)
     subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], check=True)
     stamp.write_text(target_tag)
     if drive_root:
