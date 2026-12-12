@@ -43,13 +43,22 @@ _REPO_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 _REV_RE = re.compile(r'^[A-Za-z0-9_./-]{1,120}$')
 
 
+def _default_hf_base() -> str:
+    raw = (os.environ.get('HF_ENDPOINT') or '').strip().rstrip('/')
+    if raw:
+        parsed = urlsplit(raw)
+        if parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password:
+            return raw
+    return 'https://huggingface.co'
+
+
 def resolve_download_spec(body: dict) -> dict:
     if not isinstance(body, dict):
         raise CacheError('下载请求格式无效')
     raw_source = str(body.get('source') or 'huggingface').strip().lower()
-    source = 'huggingface' if raw_source == 'hf' else raw_source
-    if source not in ('huggingface', 'hf-mirror', 'modelscope', 'url', 'gdrive'):
+    if raw_source not in ('huggingface', 'hf', 'hf-mirror', 'modelscope', 'url', 'gdrive'):
         raise CacheError('下载来源仅支持 huggingface / hf-mirror / modelscope / url / gdrive')
+    source = 'huggingface' if raw_source == 'hf' else raw_source
 
     raw_url = str(body.get('url') or '').strip()
     repo = str(body.get('repo') or '').strip()
@@ -75,7 +84,9 @@ def resolve_download_spec(body: dict) -> dict:
     if source in ('huggingface', 'hf-mirror', 'modelscope'):
         if not _REPO_RE.fullmatch(repo):
             raise CacheError('仓库名必须为 owner/repository 格式')
-        if source == 'huggingface':
+        if raw_source == 'hf':
+            url = f'{_default_hf_base()}/{repo}/resolve/{revision or "main"}/{quote(filename, safe="/")}'
+        elif source == 'huggingface':
             url = f'https://huggingface.co/{repo}/resolve/{revision or "main"}/{quote(filename, safe="/")}'
         elif source == 'hf-mirror':
             url = f'https://hf-mirror.com/{repo}/resolve/{revision or "main"}/{quote(filename, safe="/")}'
@@ -350,7 +361,7 @@ class ModelCache:
                         if not isinstance(repo, str) or not re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo):
                             raise CacheError('HF repo 必须为 owner/repository')
                         filename = relative_model(entry.get('filename', entry.get('name')))
-                        url = 'https://huggingface.co/' + repo + '/resolve/main/' + quote(filename, safe='/')
+                        url = _default_hf_base() + '/' + repo + '/resolve/main/' + quote(filename, safe='/')
                     else:
                         url = entry.get('url', '')
                     total = 0

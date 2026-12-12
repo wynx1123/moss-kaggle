@@ -55,17 +55,18 @@ def _copy_runtime(source, destination, *, require_manifest=True):
     return _cache_is_complete(destination)
 
 
-def install(work, *, cpu=False, backend=None):
+def install(work, *, cpu=False, backend=None, env=None):
     backend = backend or ('cpu' if cpu else 'cuda')
     if backend not in ('cpu', 'cuda', 'rocm'):
         raise ValueError('Unsupported llama.cpp backend')
+    run_env = dict(os.environ) if env is None else dict(env)
     source = work / 'llama.cpp'
     executable = source / 'build/bin/llama-server'
     stamp = source / '.koma-revision'
     target_tag = LLAMA_REVISION + '-' + backend
     if executable.is_file() and stamp.is_file() and stamp.read_text() == target_tag:
         return executable
-    drive_root = os.environ.get('KOMA_DRIVE_ROOT', '').strip()
+    drive_root = run_env.get('KOMA_DRIVE_ROOT', '').strip()
     if drive_root:
         cached_dir = Path(drive_root) / 'bin' / target_tag
         if _copy_runtime(cached_dir, executable.parent, require_manifest=True):
@@ -73,16 +74,19 @@ def install(work, *, cpu=False, backend=None):
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(target_tag)
             return executable
-    subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], check=True)
+    run_kwargs = {'check': True} if env is None else {'check': True, 'env': run_env}
+    subprocess.run([sys.executable, '-m', 'pip', 'install', 'cmake', 'ninja'], **run_kwargs)
     if not (source / '.git').is_dir():
-        subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', 'https://github.com/ggml-org/llama.cpp.git', str(source)], check=True)
-    subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], check=True)
-    subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], check=True)
+        github_prefix = run_env.get('KOMA_GITHUB_PROXY', '').rstrip('/')
+        repo_url = f'{github_prefix}/https://github.com/ggml-org/llama.cpp.git' if github_prefix else 'https://github.com/ggml-org/llama.cpp.git'
+        subprocess.run(['git', 'clone', '--filter=blob:none', '--no-checkout', repo_url, str(source)], **run_kwargs)
+    subprocess.run(['git', '-C', str(source), 'fetch', '--depth', '1', 'origin', LLAMA_REVISION], **run_kwargs)
+    subprocess.run(['git', '-C', str(source), 'checkout', '--detach', LLAMA_REVISION], **run_kwargs)
     subprocess.run(['cmake', '-S', str(source), '-B', str(source / 'build'), '-G', 'Ninja',
                     '-DCMAKE_BUILD_TYPE=Release', '-DGGML_NATIVE=OFF',
                     '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF'),
-                    '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF')], check=True)
-    subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], check=True)
+                    '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF')], **run_kwargs)
+    subprocess.run(['cmake', '--build', str(source / 'build'), '--config', 'Release', '--target', 'llama-server', '-j', '2'], **run_kwargs)
     stamp.write_text(target_tag)
     if drive_root:
         try:

@@ -63,6 +63,23 @@ def test_download_spec_supports_hf_mirror_modelscope_url_and_gdrive():
         })
 
 
+def test_hf_endpoint_env_only_applies_to_implicit_hf_source(monkeypatch):
+    monkeypatch.setenv('HF_ENDPOINT', 'https://hf-mirror.com')
+    implicit = model_cache.resolve_download_spec({
+        'source': 'hf', 'repo': 'org/model', 'filename': 'a.safetensors', 'target_dir': 'loras',
+    })
+    assert implicit['url'] == 'https://hf-mirror.com/org/model/resolve/main/a.safetensors'
+    explicit_official = model_cache.resolve_download_spec({
+        'source': 'huggingface', 'repo': 'org/model', 'filename': 'a.safetensors', 'target_dir': 'loras',
+    })
+    assert explicit_official['url'] == 'https://huggingface.co/org/model/resolve/main/a.safetensors'
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    overseas = model_cache.resolve_download_spec({
+        'source': 'hf', 'repo': 'org/model', 'filename': 'a.safetensors', 'target_dir': 'loras',
+    })
+    assert overseas['url'] == 'https://huggingface.co/org/model/resolve/main/a.safetensors'
+
+
 def test_async_model_download_tracks_progress_links_comfy_and_redacts_token(tmp_path, monkeypatch):
     payload = b'safetensors-dummy-model-bytes' * 64
     expected_sha = hashlib.sha256(payload).hexdigest()

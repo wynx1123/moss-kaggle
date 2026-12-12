@@ -128,13 +128,18 @@ def main(argv=None):
         KOMA_NOTEBOOK_WORK=str(work), KOMA_TORCH_CONSTRAINTS=str(constraints), PIP_CONSTRAINT=str(constraints),
         KOMA_SKIP_COMFY_TEMPLATES='1',
         KOMA_DEPLOY_PROFILE='image-lite' if args.builtin_models else 'video')
-    if args.provider in ('amd', 'modelscope') and not env.get('KOMA_GITHUB_PROXY'):
-        env['KOMA_GITHUB_PROXY'] = 'https://gh-proxy.org'
+    if args.provider in ('amd', 'modelscope'):
+        env.setdefault('KOMA_GITHUB_PROXY', 'https://gh-proxy.org')
+        env.setdefault('HF_ENDPOINT', 'https://hf-mirror.com')
+        env.setdefault('PIP_INDEX_URL', 'https://pypi.tuna.tsinghua.edu.cn/simple')
+        os.environ.setdefault('KOMA_GITHUB_PROXY', env['KOMA_GITHUB_PROXY'])
+        os.environ.setdefault('HF_ENDPOINT', env['HF_ENDPOINT'])
+        os.environ.setdefault('PIP_INDEX_URL', env['PIP_INDEX_URL'])
     subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
     if args.with_llm:
         from colab.start_llm import install
-        env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend']))
+        env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend'], env=env))
     env.update(COMFY_URL='http://127.0.0.1:8188', KOMA_COMFY_ROOT=str(work / 'ComfyUI'),
         KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
         KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',

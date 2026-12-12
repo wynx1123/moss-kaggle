@@ -79,6 +79,9 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     setup, services = [], []
     monkeypatch.setattr(bootstrap.subprocess, 'run', lambda command, **kwargs: setup.append((command, kwargs)))
     monkeypatch.setattr(start_services, 'start', lambda *args, **kwargs: services.append((args, kwargs)))
+    monkeypatch.delenv('KOMA_GITHUB_PROXY', raising=False)
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.delenv('PIP_INDEX_URL', raising=False)
     bootstrap.main(['--provider', provider, '--instance-type', instance, '--work', str(tmp_path)])
     receipt = json.loads((tmp_path / 'node.json').read_text())
     assert receipt['provider'] == provider and receipt['instance_type'] == instance
@@ -93,6 +96,9 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     assert env['PIP_CONSTRAINT'] == str(tmp_path / 'torch-constraints.txt')
     assert 'torch==2.10.0+rocm7.2' in (tmp_path / 'torch-constraints.txt').read_text()
     assert env['KOMA_DEPLOY_PROFILE'] == 'video'
+    assert env['KOMA_GITHUB_PROXY'] == 'https://gh-proxy.org'
+    assert env['HF_ENDPOINT'] == 'https://hf-mirror.com'
+    assert env['PIP_INDEX_URL'] == 'https://pypi.tuna.tsinghua.edu.cn/simple'
     command = services[0][0][1]
     assert ('--cpu' in command) == (backend == 'cpu')
     assert services[0][1]['work'] == tmp_path
@@ -269,3 +275,28 @@ def test_llama_build_selects_gpu_backend_and_separate_cache(tmp_path, monkeypatc
     assert '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF') in cmake
     assert '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF') in cmake
     assert (source / '.koma-revision').read_text().endswith('-' + backend)
+
+
+def test_llama_clone_uses_github_proxy_only_when_configured(tmp_path, monkeypatch):
+    commands = []
+    monkeypatch.delenv('KOMA_DRIVE_ROOT', raising=False)
+    monkeypatch.delenv('KOMA_GITHUB_PROXY', raising=False)
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if command[:2] == ['git', 'clone']:
+            (tmp_path / 'llama.cpp').mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(start_llm.subprocess, 'run', fake_run)
+    start_llm.install(tmp_path, backend='cuda')
+    clone_direct = next(c for c in commands if c[:2] == ['git', 'clone'])
+    assert 'https://github.com/ggml-org/llama.cpp.git' in clone_direct
+
+    commands.clear()
+    work2 = tmp_path / 'domestic'
+    def fake_run2(command, **kwargs):
+        commands.append(command)
+        if command[:2] == ['git', 'clone']:
+            (work2 / 'llama.cpp').mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(start_llm.subprocess, 'run', fake_run2)
+    start_llm.install(work2, backend='rocm', env={'KOMA_GITHUB_PROXY': 'https://gh-proxy.org'})
+    clone_proxy = next(c for c in commands if c[:2] == ['git', 'clone'])
+    assert 'https://gh-proxy.org/https://github.com/ggml-org/llama.cpp.git' in clone_proxy

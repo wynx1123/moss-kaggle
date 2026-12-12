@@ -2,9 +2,22 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Download, RefreshCw, Search, Square, X, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
 import { StudioApi } from '../api.js';
 
-const SOURCES = [
-  { id: 'huggingface', label: 'HuggingFace' },
-  { id: 'hf-mirror', label: 'HF-Mirror（国内镜像）' },
+const DOMESTIC_PROVIDERS = new Set(['amd', 'modelscope']);
+
+function defaultSourceForNode(node) {
+  return DOMESTIC_PROVIDERS.has(node?.provider) ? 'hf-mirror' : 'huggingface';
+}
+
+const SOURCES_DOMESTIC = [
+  { id: 'hf-mirror', label: 'HF-Mirror（国内推荐）' },
+  { id: 'modelscope', label: 'ModelScope（魔搭）' },
+  { id: 'huggingface', label: 'HuggingFace 官方' },
+  { id: 'url', label: '直链 URL' },
+];
+
+const SOURCES_OVERSEAS = [
+  { id: 'huggingface', label: 'HuggingFace（直连推荐）' },
+  { id: 'hf-mirror', label: 'HF-Mirror 镜像' },
   { id: 'modelscope', label: 'ModelScope（魔搭）' },
   { id: 'url', label: '直链 URL' },
 ];
@@ -47,7 +60,9 @@ function inferTargetDir(filename) {
 }
 
 export default function NodeDownloadModal({ open, node, onClose, onToast }) {
-  const [source, setSource] = useState('hf-mirror');
+  const isDomestic = DOMESTIC_PROVIDERS.has(node?.provider);
+  const sourcesList = isDomestic ? SOURCES_DOMESTIC : SOURCES_OVERSEAS;
+  const [source, setSource] = useState(() => defaultSourceForNode(node));
   const [repo, setRepo] = useState('');
   const [revision, setRevision] = useState('');
   const [filename, setFilename] = useState('');
@@ -79,6 +94,7 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
 
   useEffect(() => {
     if (!open || !node) return;
+    setSource(defaultSourceForNode(node));
     setError('');
     setRepoFiles([]);
     void loadTasks(false);
@@ -195,9 +211,11 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
 
           <form className="ms-stack" style={{ gap: 11 }} onSubmit={handleSubmit}>
             <div>
-              <label className="ms-label">下载来源</label>
+              <label className="ms-label">
+                下载来源（{isDomestic ? '国内云节点 · 优先国内镜像' : '海外云节点 · 默认直连官方源'}）
+              </label>
               <div className="ms-dl-source-tabs">
-                {SOURCES.map(item => (
+                {sourcesList.map(item => (
                   <button
                     key={item.id}
                     type="button"
