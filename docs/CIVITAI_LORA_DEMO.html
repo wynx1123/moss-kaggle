@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Koma Studio · 找 LoRA · 离线交互示意</title>
+<style>
+:root {
+  --ink: var(--foreground, CanvasText);
+  --paper: var(--background, Canvas);
+  --faint: var(--muted-foreground, color-mix(in srgb, var(--ink) 70%, var(--paper)));
+  --edge: var(--border, color-mix(in srgb, var(--ink) 20%, var(--paper)));
+  --soft: var(--secondary, color-mix(in srgb, var(--ink) 6%, var(--paper)));
+  --curve: var(--radius, 9px);
+  --tone: var(--success, #287958);
+  --accent-ink: var(--primary, var(--ink));
+  --accent-paper: var(--primary-foreground, var(--paper));
+}
+* { box-sizing: border-box }
+body { margin: 0; font: 14px/1.5 var(--font-sans, 'Microsoft YaHei', sans-serif); color: var(--ink) }
+main { max-width: 800px; margin: auto }
+button, input, select { font: inherit; color: inherit; border: 1px solid var(--edge); padding: 7px 10px; background: transparent; border-radius: var(--curve); min-width: 0 }
+button, select { cursor: pointer }
+button:hover, select:hover { background: var(--soft) }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 1px }
+option { background: var(--paper); color: var(--ink) }
+button.solid { background: var(--accent-ink); color: var(--accent-paper); border-color: transparent; font-weight: 600 }
+button.solid:hover { opacity: .83 }
+.line, .tools, nav, .actions, .slider { display: flex; align-items: center; gap: 8px }
+.line { justify-content: space-between; flex-wrap: wrap }
+.context { margin-bottom: 10px; font-size: 12px; color: var(--faint) }
+.context label { display: flex; align-items: center; gap: 7px }
+select { padding-block: 5px; font-weight: 600; color: var(--ink) }
+.tools { flex-wrap: wrap; gap: 10px }
+.search { flex: 1 1 210px; position: relative }
+.search input { width: 100%; padding-left: 34px }
+.search svg { position: absolute; top: 10px; left: 10px; color: var(--faint) }
+nav { gap: 0; font-size: 13px }
+nav button { border-color: transparent; padding: 8px 12px }
+nav button[aria-pressed=true] { background: var(--soft); font-weight: 650 }
+#results { margin: 10px 0; border-block: 1px solid var(--edge); max-height: 315px; overflow-y: auto; scrollbar-width: thin }
+article { display: grid; grid-template-columns: 82px 1fr auto; gap: 14px; align-items: center; padding: 13px 0 }
+article + article { border-top: 1px solid var(--edge) }
+.sample { width: 100%; height: auto; display: block; border-radius: calc(var(--curve) * .72); background: var(--soft) }
+.name { font-size: 15px; letter-spacing: -.02em }
+.detail { font: 11px/1.6 var(--font-mono, monospace); color: var(--faint); display: block; margin: 2px 0 }
+.why { font-size: 12px; color: var(--faint) }
+.ready { color: var(--tone); font-weight: 600 }
+.actions { justify-content: flex-end; font-size: 13px }
+.star { color: var(--faint); font-size: 22px; padding: 2px 5px; border-color: transparent; line-height: 1.3 }
+.star[aria-pressed=true] { color: var(--warning, #af6413) }
+.pick { min-width: 100px }
+.draft { background: var(--soft); border-radius: var(--curve); padding: 16px; font-size: 13px }
+.draft select { max-width: 53%; text-overflow: ellipsis; background: var(--paper) }
+.draft button { font-size: 12px; padding: 5px 10px }
+.slider { margin-top: 12px; flex-wrap: wrap }
+.slider input[type=range] { flex: 1; padding: 0; min-width: 95px; accent-color: var(--ink); cursor: pointer }
+output { font: 13px var(--font-mono, monospace); font-variant-numeric: tabular-nums }
+.draft label { display: inline-flex; align-items: center; gap: 5px }
+.empty { text-align: center; font-size: 13px; color: var(--faint); padding: 30px 0 }
+.note { color: var(--faint); margin: 10px 0 0; font-size: 12px; min-height: 18px }
+@media(max-width: 520px) {
+  .tools { gap: 5px }
+  .search { flex-basis: 100% }
+  nav { width: 100% }
+  nav button { flex: 1; padding: 6px 4px }
+  #results { max-height: 386px; margin-top: 5px }
+  article { grid-template-columns: 65px minmax(0, 1fr); gap: 4px 11px; padding: 10px 0 }
+  .sample { grid-row: span 2; align-self: start }
+  .actions { grid-column: 2; justify-content: space-between; flex-direction: row-reverse }
+  .pick { padding: 5px 10px }
+  .draft select { max-width: 48% }
+  .slider label { width: 100% }
+}
+</style>
+<main>
+  <div class="line context">
+    <label>当前底模<select id="base"><option value="base">MOSS Image · Base</option><option value="sft">MOSS Image · SFT</option><option value="xl">SDXL 1.0</option></select></label>
+    <span>离线示意 · 仅模拟下载和加入</span>
+  </div>
+  <div class="tools">
+    <div class="search">
+      <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M12.5 12.5 18 18"/></svg>
+      <input type="search" id="query" placeholder="搜胶片、细节、水彩或版本 ID" aria-label="搜索示例 LoRA">
+    </div>
+    <nav aria-label="LoRA 范围"><button data-tab="suggest">为我推荐</button><button data-tab="all">全部版本</button><button data-tab="saved">我的收藏</button></nav>
+  </div>
+  <section id="results" aria-label="Civitai 版本示例"></section>
+  <section class="draft" id="draft" aria-label="本次绘图"></section>
+  <p class="note" role="status" id="status">示例提示词「雨夜街道，35mm 胶片」。试试切换底模或选择「全部版本」。</p>
+</main>
+<script>
+const find = selector => document.querySelector(selector);
+const catalog = [
+  { id:3449403, title:'MOSS 35mm', version:'MOSS · v1.0', size:'138 MiB', matches:['base','sft'], tags:'胶片 复古 模拟 film analogue', reason:'命中 35mm 胶片，项目清单有同一文件', art:0 },
+  { id:3508328, title:'Cine35', version:'MOSS Base · v1.0', size:'284 MiB', matches:['base'], tags:'胶片 夜景 雨夜 街道 电影 film 35mm', reason:'作者推荐用于雨夜街景，可选触发词', word:'cine35mm photo', art:1 },
+  { id:3412961, title:'Moss detail tweaker', version:'Base · v1', size:'8.9 MiB', matches:['base'], tags:'增强 细节 滑块 锐度', reason:'适用 Base，可用负权重减少细节', slider:true, art:2 },
+  { id:3429070, title:'Moss detail tweaker', version:'SFT · v1', size:'8.9 MiB', matches:['sft'], tags:'增强 细节 滑块 锐度', reason:'同一款细节滑块的 SFT 版本', slider:true, art:2 },
+  { id:132247, title:'Watercolor Style', version:'SDXL 1.0 · v1', size:'11.3 MiB', matches:['xl'], tags:'绘画 水彩 手绘 画风', reason:'适合 SDXL 1.0 的水彩风格', art:3 }
+];
+const installed = new Set([3449403,3412961]);
+const saved = new Set();
+const drafts = { base:new Map(), sft:new Map(), xl:new Map() };
+const base = find('#base');
+const query = find('#query');
+const results = find('#results');
+const draft = find('#draft');
+const notify = message => find('#status').textContent = message;
+const itemById = id => catalog.find(item => item.id === Number(id));
+let tab = 'suggest';
+function swatch(art) {
+  const tone = ['var(--chart-3, #b66032)','var(--chart-2, #286c80)','var(--chart-4, #46583f)','var(--chart-1, #576ba8)'][art];
+  const shapes = [
+    '<circle cx="56" cy="26" r="13" fill="var(--paper)"/><path d="M0 38 23 29 58 55 82 43V90H0Z" opacity=".62"/><path d="M0 63 39 52 82 70V90H0Z"/>',
+    '<path d="M0 0H18V19H30V57H0ZM82 0H68V29H54V57H82Z"/><path d="M25 18v19M59 25v11M11 2v23M72 13v34M36 42v11" stroke="var(--paper)" stroke-width="3"/><path d="M0 90 35 56H46L82 90Z" opacity=".74"/><path d="M27 63 9 90H20L31 63M57 67 73 90H61Z" fill="var(--paper)" opacity=".6"/>',
+    Array.from({length:16},(_,index)=>`<path d="M-5 ${index*6+9}Q20 ${index*6-28} 40 ${index*6+4}T88 ${index*6+1}" fill="none" stroke="currentColor" stroke-width="1.8"/>`).join(''),
+    '<path d="M0 45Q12 60 29 28T82 33V90H0Z" opacity=".38"/><path d="M0 53Q24 33 48 52T82 43V90H0Z" opacity=".55"/><path d="M0 55Q17 52 29 65T82 51V90H0Z"/><circle cx="21" cy="21" r="8" fill="var(--paper)"/>'
+  ];
+  return `<svg class="sample" aria-label="风格图标，非模型生成样图" role="img" viewBox="0 0 82 78" fill="currentColor" style="color:${tone}"><rect width="82" height="78" fill="currentColor" opacity=".17"/>${shapes[art]}</svg>`;
+}
+function showResults() {
+  document.querySelectorAll('[data-tab]').forEach(button => button.setAttribute('aria-pressed',button.dataset.tab === tab));
+  const keyword = query.value.trim().toLowerCase();
+  const entries = catalog.filter(item => {
+    if (tab === 'saved' && !saved.has(item.id)) return false;
+    if (tab === 'suggest' && !item.matches.includes(base.value)) return false;
+    return [item.title,item.tags,item.version,item.word,item.id].join(' ').toLowerCase().includes(keyword);
+  });
+  results.innerHTML = entries.map(item => {
+    const matches = item.matches.includes(base.value);
+    const ready = installed.has(item.id);
+    const mounted = drafts[base.value].has(item.id);
+    const action = !matches ? '查看适配底模' : mounted ? '调整权重' : ready ? '直接加入' : '下载并加入';
+    const reason = matches ? `${ready ? '<span class="ready">节点已有</span> · ' : ''}${item.reason}` : '当前底模不在此版本的推荐范围';
+    return `<article data-id="${item.id}">${swatch(item.art)}<div><strong class="name">${item.title}</strong>
+      <span class="detail">${item.version} · ${item.size} · #${item.id}</span><div class="why">${reason}</div></div>
+      <div class="actions"><button class="star" aria-label="收藏 ${item.title} ${item.version}" aria-pressed="${saved.has(item.id)}">${saved.has(item.id) ? '★' : '☆'}</button>
+      <button class="pick ${matches && !mounted ? 'solid' : ''}">${action}</button></div></article>`;
+  }).join('') || `<div class="empty">${tab === 'saved' && !saved.size ? '点版本旁的星标，收藏喜欢的 LoRA。' : '当前范围内没有匹配的示例，可试试「全部版本」。'}</div>`;
+}
+function showDraft(selected) {
+  const slots = drafts[base.value];
+  if (!slots.size) {
+    draft.textContent = '本次绘图还没有加入 LoRA，加入后可在这里调整权重。';
+    return;
+  }
+  const item = itemById(selected ?? [...slots.keys()].at(-1));
+  const slot = slots.get(item.id);
+  const options = [...slots.keys()].map(id=>`<option value="${id}" ${id === item.id ? 'selected' : ''}>${itemById(id).title}</option>`).join('');
+  draft.innerHTML = `<div class="line"><strong>已加入 ${slots.size} 项</strong><select aria-label="选择已加入的 LoRA">${options}</select><button>移除</button></div>
+    <div class="slider"><span>模型权重</span><input aria-label="模型权重" type="range" min="${item.slider ? -.75 : 0}" max="${item.slider ? .75 : 1.5}" step="0.05" value="${slot.weight}"><output>${slot.weight.toFixed(2)}</output>
+    ${item.word ? `<label><input type="checkbox" ${slot.trigger ? 'checked' : ''}>带入 ${item.word}</label>` : ''}</div>`;
+  draft.querySelector('select').onchange = event => showDraft(event.target.value);
+  draft.querySelector('input[type=range]').oninput = event => {
+    slot.weight = Number(event.target.value);
+    draft.querySelector('output').textContent = slot.weight.toFixed(2);
+  };
+  const trigger = draft.querySelector('input[type=checkbox]');
+  if (trigger) trigger.onchange = () => {
+    slot.trigger = trigger.checked;
+    notify(`示例提示词「雨夜街道，35mm 胶片${slot.trigger ? '，' + item.word : ''}」`);
+  };
+  draft.querySelector('button').onclick = () => {
+    slots.delete(item.id);
+    showDraft();
+    showResults();
+    notify('已从绘图草稿移除，节点上的文件仍可复用。');
+  };
+}
+results.onclick = event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const item = itemById(button.closest('article').dataset.id);
+  if (button.classList.contains('star')) {
+    if (saved.has(item.id)) saved.delete(item.id); else saved.add(item.id);
+    notify(saved.has(item.id) ? `已收藏 ${item.title}，无需启动 GPU。` : `已取消收藏 ${item.title}。`);
+  } else if (!item.matches.includes(base.value)) {
+    const names = [...base.options].filter(option => item.matches.includes(option.value)).map(option => option.text);
+    notify(`推荐搭配 ${names.join(' 或 ')}。可在顶部切换示例底模，当前草稿会保留。`);
+  } else {
+    const slots = drafts[base.value];
+    notify(slots.has(item.id) ? '已定位原槽位，可直接调权。' : installed.has(item.id) ? '已复用节点上的文件，未重复下载。' : '模拟下载与 SHA-256 校验完成，已加入本次绘图。');
+    installed.add(item.id);
+    if (!slots.has(item.id)) slots.set(item.id,{weight:item.slider ? .35 : .8,trigger:false});
+    showDraft(item.id);
+  }
+  showResults();
+};
+document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => {
+  tab = button.dataset.tab;
+  results.scrollTop = 0;
+  showResults();
+  notify('仅在 5 个示例版本中筛选，收藏和草稿保留到本页关闭。');
+});
+base.onchange = () => {
+  tab = 'suggest';
+  query.value = '';
+  showResults();
+  showDraft();
+  notify('已按新底模刷新推荐。不同底模的示例草稿分别保留。');
+};
+query.oninput = () => { results.scrollTop = 0; showResults(); };
+showResults();
+showDraft();
+</script>
+</html>

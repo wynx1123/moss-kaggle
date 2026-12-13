@@ -228,6 +228,20 @@ def test_colab_supervisor_min_vram_downgrade_guard_and_auto_queue(tmp_path):
     assert '自动排队抢卡中' in st2['detail']
 
 
+def test_lora_storyboard_waits_for_verified_node_and_leaves_other_nodes_free(tmp_path):
+    store = QueueStore(tmp_path / 'queue.sqlite3')
+    store.enqueue([{'prompt': f'shot {i}', 'route_requirements': {'node_id': target}}
+                   for i, target in enumerate(['amd-1', 'amd-1', 'amd-2'])])
+    limits = dict(max_running=3, federation=True, node_slots={'amd-1': 1, 'amd-2': 2})
+    first = store.claim_next(**limits)
+    assert first['snapshot']['prompt'] == 'shot 0'
+    assert store.claim_next(**limits)['snapshot']['prompt'] == 'shot 2'
+    assert store.claim_next(**limits) is None
+    assert store.has_queued()
+    store.mark_done(first['id'], {'name': 'shot.png'})
+    assert store.claim_next(**limits)['snapshot']['prompt'] == 'shot 1'
+
+
 def test_persistent_server_queue_crud_concurrency_and_restart_recovery(services, monkeypatch, tmp_path):
     _, panel = services
     qdb = tmp_path / 'queue.sqlite3'

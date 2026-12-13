@@ -1,4 +1,5 @@
 import {parseBatchPrompts} from './promptParser.js';
+import { chatEvent, chatPayload } from './externalApi.js';
 export const MAX_CHAT_IMAGES = 4;
 const ALLOWED_CHAT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 export function messageText(content) {
@@ -69,23 +70,26 @@ export const CHAT_PRESETS = [
   { id:'tags', name:'Danbooru 标签翻译官', prompt:'将用户中文描述转换为精确的英文 Danbooru 标签，以逗号分隔。保留角色、服装、构图、光线细节，并单独提供负向词。' },
   { id:'camera', name:'H3 运镜脚本师', prompt:'你是视频运镜导演。编写可执行的英文视频提示词，依次交代主体、动作、镜头运动、景深、照明和时间连续性；避免突然切镜。' },
 ];
-export function parseSSEEvent(block) {
+export function parseSSEEvent(block, protocol) {
   const data=String(block).split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');
   if (!data) return null;
   if (data.trim()==='[DONE]') return {done:true};
   const value=JSON.parse(data);
-  if(value.error) throw new Error(typeof value.error==='string'?value.error:value.error.message || '对话失败');
-  return {text:value.choices?.[0]?.delta?.content ?? value.choices?.[0]?.message?.content ?? '',done:false,finished:Boolean(value.choices?.[0]?.finish_reason)};
+  if(!protocol && value.error) throw new Error(typeof value.error==='string'?value.error:value.error.message || '对话失败');
+  return chatEvent(protocol, value);
 }
-export async function streamChat(payload,{signal,onText,fetcher=fetch}={}) {
-  const response=await fetcher('api/studio/chat',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,stream:true}),signal});
+export async function streamChat(payload,{signal,onText,fetcher=fetch,external}={}) {
+  const path = external ? 'api/studio/external/chat' : 'api/studio/chat';
+  const request = external ? { revision: external.revision, payload: chatPayload(external.protocol, payload.messages) } : { ...payload, stream:true };
+  const response=await fetcher(path,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(request),signal});
   if(!response.ok) {const data=await response.json().catch(()=>({}));throw new Error(data.error?.message || data.error || data.detail || 'HTTP '+response.status);}
   if(!response.body) throw new Error('服务器没有返回流式响应');
-  if(!(response.headers.get('content-type') || '').includes('text/event-stream')) {const data=await response.json();const content=data.choices?.[0]?.message?.content || data.content;if(content==null)throw new Error('响应缺少对话内容');onText?.(content);return content;}
+  if(!(response.headers.get('content-type') || '').includes('text/event-stream')) {const data=await response.json();const content=external ? chatEvent(external.protocol,data).text : data.choices?.[0]?.message?.content || data.content;if(!content)throw new Error('响应缺少对话内容');onText?.(content);return content;}
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',result='',finished=false;
-  const consume=block=>{const event=parseSSEEvent(block);if(event?.text){result+=event.text;onText?.(event.text);}if(event?.finished)finished=true;return event?.done;};
-  try {while(true){const {done,value}=await reader.read();buffer+=decoder.decode(value,{stream:!done});let match;while((match=/\r?\n\r?\n/.exec(buffer))){const block=buffer.slice(0,match.index);buffer=buffer.slice(match.index+match[0].length);if(consume(block)){await reader.cancel();return result;}}if(done){if(buffer.trim())consume(buffer);break;}}}finally{reader.releaseLock();}
+  const consume=block=>{const event=parseSSEEvent(block,external?.protocol);if(event?.text){result+=event.text;onText?.(event.text);}if(event?.finished || event?.done)finished=true;return event?.done;};
+  try {reading: while(true){const {done,value}=await reader.read();buffer+=decoder.decode(value,{stream:!done});let match;while((match=/\r?\n\r?\n/.exec(buffer))){const block=buffer.slice(0,match.index);buffer=buffer.slice(match.index+match[0].length);if(consume(block))break reading;}if(done){if(buffer.trim())consume(buffer);break;}}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
   if(!finished)throw new Error('对话流提前结束，已收到的内容仍保留；可继续发送消息。');
+  if(external && !result)throw new Error('外部对话未返回文字');
   return result;
 }
 export function markdownBlocks(content) {

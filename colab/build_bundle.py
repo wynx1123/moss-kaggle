@@ -48,16 +48,17 @@ def source_path(root, relative):
     excluded = {".git", "__pycache__", ".pytest_cache", ".venv", "venv", "output", ".kaggle",
                 "node_modules", "dist", ".wrangler", "test-results", "_klog", ".wfout",
                 ".playwright-mcp", "workflow_data", "server-data", "colab-private", "kaggle-private",
-                "credentials", "docker-data", ".gradle", "build", "demo-dist", "koma-notebook-runtime"}
+                "credentials", "docker-data", ".gradle", "build", "demo-dist", "koma-notebook-runtime", "koma-local-llm"}
     if excluded.intersection(part.lower() for part in name.parts) or relative.lower().startswith("dataset/moss-models/"):
         return None
     filename = name.name.lower()
     if (filename in {"local.properties", "kaggle.json", ".secret", ".panel.env", ".colab-panel.env", ".env", ".dev.vars",
                      ".deploy.secrets.json", "wrangler.deploy.jsonc", "wrangler.local.jsonc",
-                     "runtime-source.tar.gz", "runtime-source-manifest.json"}
+                     "runtime-source.tar.gz", "runtime-source-manifest.json", "access.json", "panel-access.json",
+                     "node.token", "node.json", ".panel-secret"}
             or filename.startswith(".env.") and filename != ".env.example"
             or filename.startswith(".dev.vars.") and filename != ".dev.vars.example"
-            or name.suffix.lower() in {".pyc", ".pem", ".key", ".safetensors", ".ckpt", ".pt", ".pth"}):
+            or name.suffix.lower() in {".pyc", ".pem", ".key", ".safetensors", ".gguf", ".ckpt", ".pt", ".pth"}):
         return None
     path = root / relative
     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):

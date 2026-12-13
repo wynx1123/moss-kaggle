@@ -45,9 +45,10 @@ python scripts/authorize_colab.py --output output/colab-credentials.json
 
 **Kaggle：**在 [Kaggle 设置](https://www.kaggle.com/settings) 创建 Legacy API Key，导入含 `username`、`key` 的 `kaggle.json`。账号先完成 Kaggle 要求的验证并具备 GPU 额度。项目名使用自己的 `用户名/koma-cloudflare`，为本部署单独取名，避免覆盖另一部署或其他正在使用的 notebook。
 
-**模型来源有两种选择：**
+**选择模型来源**
 
-- 内置 MOSS 流程使用 Kaggle 模型数据集。默认是 `parklijie/moss-image-6lora-8step-dmd-models`，也可以使用自己的授权副本；需要可读取该数据集的 Kaggle 凭据，Colab 下载这套模型时同样需要。
+- 默认使用 Hugging Face 公开模型。保留模型数据集输入框为空，且不勾选“只下载当前工作流的依赖”。GPU 会下载并校验[四个生图权重](../colab/model-manifest-huggingface.json)，共约 17 GB。Colab 只需 Google 授权，Kaggle 仍需自己的平台凭据。
+- 使用私有九模型数据集时，填写自己的 `用户名/数据集名`。Kaggle 和 Colab 均需配置有权读取该数据集的 Kaggle 凭据。
 - 自定义工作流可勾选“只下载当前工作流的依赖”。先导入并保存工作流，填写模型 / 节点来源并点“保存下载来源”。需要授权的文件可填写令牌并点“保存下载访问权限”；再点“保存选择（开机后验证）”保存下次开机的选择，也会加密保存当前填写的令牌。关机时显示“待恢复”，不表示 GPU 已验证。随后开机，依赖下载与实际内容校验通过后才确认生效。Colab 在这种模式下可只使用 Google 凭据。
 
 工作流缺失文件会优先查找当前 GPU 已有文件，有来源时自动拉取。无法自动下载时，管理页会提示缺失项，让你补齐直链或 Hugging Face、Civitai、GitHub 权限。保存、校验与 GPU 确认生效分别显示，实际工作流内容以 SHA256 对齐。详细流程见 [工作流指南](../docs/WORKFLOWS.md)。

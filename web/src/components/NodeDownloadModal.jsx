@@ -50,6 +50,12 @@ function formatSpeed(bps) {
   return formatBytes(bps) + '/s';
 }
 
+function formatEta(seconds) {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return '';
+  const minutes = Math.ceil(Number(seconds) / 60);
+  return minutes >= 60 ? `约 ${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟` : `约 ${minutes} 分钟`;
+}
+
 function inferTargetDir(filename) {
   const lower = String(filename || '').toLowerCase();
   if (lower.endsWith('.gguf')) return 'diffusion_models';
@@ -70,6 +76,7 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
   const [targetDir, setTargetDir] = useState('checkpoints');
   const [sha256, setSha256] = useState('');
   const [token, setToken] = useState('');
+  const [connections, setConnections] = useState(128);
   const [repoFiles, setRepoFiles] = useState([]);
   const [resolving, setResolving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -147,6 +154,7 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
         node_id: nodeId,
         source,
         target_dir: targetDir,
+        connections,
         ...(filename.trim() ? { filename: filename.trim() } : {}),
         ...(sha256.trim() ? { sha256: sha256.trim() } : {}),
         ...(token.trim() ? { token: token.trim() } : {}),
@@ -375,6 +383,20 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
               </div>
             </details>
 
+            <div>
+              <label className="ms-label">下载并发连接</label>
+              <select className="ms-select" value={connections} onChange={e => setConnections(Number(e.target.value))}>
+                <option value={1}>1 路（兼容模式）</option>
+                <option value={4}>4 路</option>
+                <option value={8}>8 路（大文件加速）</option>
+                <option value={16}>16 路（高速出口）</option>
+                <option value={32}>32 路（AMD 实测加速）</option>
+                <option value={64}>64 路（高并发）</option>
+                <option value={128}>128 路（默认）</option>
+              </select>
+              <p className="ms-hint">大文件自动分段加速；支持续传的来源可在取消后用相同参数重新下发继续下载。</p>
+            </div>
+
             <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
               <span className="ms-hint">任务将在目标节点后台异步下载，关闭此弹窗不会中断下载。</span>
               <button type="submit" className="ms-btn ms-btn-primary" disabled={submitting}>
@@ -414,7 +436,7 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
                           {task.status === 'done' && <CheckCircle2 size={11} />}
                           {task.status === 'failed' && <AlertCircle size={11} />}
                           {active && <Loader2 size={11} className="ms-spin" />}
-                          {{ queued: '排队中', downloading: '下载中', done: '已完成', failed: '失败', cancelled: '已取消' }[task.status] || task.status}
+                          {active && task.phase === 'verifying' ? '校验中' : ({ queued: '排队中', downloading: '下载中', done: '已完成', failed: '失败', cancelled: '已取消' }[task.status] || task.status)}
                         </span>
                         {active && (
                           <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" onClick={() => void handleCancelTask(task.id)}>
@@ -440,6 +462,16 @@ export default function NodeDownloadModal({ open, node, onClose, onToast }) {
                       </span>
                       <span>{active ? formatSpeed(task.speed_bps) : task.sha256 ? `SHA256: ${task.sha256.slice(0, 12)}…` : ''}</span>
                     </div>
+
+                    {task.connections > 0 && (
+                      <div className="ms-hint" style={{ fontSize: '0.75rem' }}>
+                        {task.connections} 路连接
+                        {task.download_host ? ` · ${task.download_host}` : ''}
+                        {active && task.eta_seconds != null ? ` · 剩余${formatEta(task.eta_seconds)}` : ''}
+                        {task.resumed_bytes > 0 ? ` · 已续传 ${formatBytes(task.resumed_bytes)}` : ''}
+                        {task.retries > 0 ? ` · 重试 ${task.retries} 次` : ''}
+                      </div>
+                    )}
 
                     {task.error && <div className="ms-alert bad" style={{ padding: '6px 9px', fontSize: '0.78rem' }}>{task.error}</div>}
                   </div>

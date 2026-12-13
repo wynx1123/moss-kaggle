@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import copy
 import hashlib
 import io
+import ipaddress
 from contextlib import contextmanager
 import json
 import math
@@ -17,6 +18,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -107,6 +109,106 @@ def _endpoint(value):
     if not valid:
         raise StudioError(400, '地址应为不含用户名、密码或片段的 HTTP(S) URL')
     return value.rstrip('/')
+
+
+EXTERNAL_PROTOCOLS = {'chat': ('openai', 'claude', 'gemini'), 'image': ('openai', 'nai')}
+
+
+def external_config(kind, body, previous):
+    protocol = _text(body.get('protocol'), 'protocol', 20)
+    if protocol not in EXTERNAL_PROTOCOLS[kind]:
+        raise StudioError(400, '该用途不支持此协议')
+    base = _text(body.get('base_url'), 'Base URL', 1024, False).rstrip('/')
+    if not re.fullmatch(r'https://(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}(?::\d{1,5})?(?:/[\w.~-]+)*', base, re.ASCII) or re.search(r'/\.{1,2}(?:/|$)', base):
+        raise StudioError(400, '请填写无凭据、无查询参数的公网 HTTPS Base URL')
+    _endpoint(base)
+    model = _text(body.get('model'), 'model', 160, False)
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:/-]*', model) or (protocol == 'gemini' and re.search('[:/]', model)):
+        raise StudioError(400, '模型 ID 格式无效，Gemini 请只填模型名')
+    key = _text(body.get('api_key', ''), 'API Key', 4096)
+    if not key and previous.get('base_url') == base and previous.get('protocol') == protocol:
+        key = previous.get('api_key', '')
+    if not re.fullmatch(r'[!-~]+', key):
+        raise StudioError(400, '首次配置或更换协议、地址后请填写 API Key')
+    return {'protocol': protocol, 'base_url': base, 'model': model, 'api_key': key, 'revision': secrets.token_hex(12)}
+
+
+def external_request(kind, config, body):
+    if not config or body.get('revision') != config['revision']:
+        raise StudioError(409, '外部 API 设置已变更，请刷新后重新选择')
+    payload = body.get('payload')
+    if not isinstance(payload, dict):
+        raise StudioError(400, '缺少请求内容')
+    protocol, base, model, key = (config[field] for field in ('protocol', 'base_url', 'model', 'api_key'))
+    headers = {}
+    if protocol == 'gemini':
+        headers['x-goog-api-key'] = key
+        path = f'/models/{model}:streamGenerateContent?alt=sse'
+        payload = {field: payload[field] for field in ('contents', 'systemInstruction') if field in payload}
+    else:
+        if protocol == 'claude':
+            headers = {'x-api-key': key, 'anthropic-version': '2023-06-01'}
+            path = '/messages'
+            payload = {'messages': payload.get('messages'), 'system': payload.get('system', ''), 'stream': True, 'max_tokens': 4096}
+        else:
+            headers['Authorization'] = 'Bearer ' + key
+            if kind == 'chat':
+                path = '/chat/completions'
+                payload = {'messages': payload.get('messages'), 'stream': True}
+            elif protocol == 'nai':
+                path = '/ai/generate-image'
+                headers['Accept'] = 'application/zip'
+                params = payload.get('parameters')
+                if not isinstance(params, dict):
+                    raise StudioError(400, '缺少 NovelAI 参数')
+                payload = {'input': payload.get('input'), 'action': 'generate', 'parameters': {**params, 'n_samples': 1}}
+            else:
+                path = '/images/generations'
+                payload = {'prompt': payload.get('prompt'), 'size': payload.get('size'), 'n': 1}
+        payload['model'] = model
+    if not urllib.parse.urlsplit(base).path and protocol != 'nai':
+        base += '/v1beta' if protocol == 'gemini' else '/v1'
+    return base + path, headers, payload
+
+
+async def external_response(kind, config, body):
+    url, headers, payload = external_request(kind, config, body)
+    target = httpx.URL(url)
+    try:
+        addresses = await asyncio.get_running_loop().getaddrinfo(target.host, target.port or 443, type=socket.SOCK_STREAM)
+        if not addresses or any(not ipaddress.ip_address(entry[4][0]).is_global for entry in addresses):
+            raise StudioError(400, '外部服务需要公网地址')
+        address = next((entry for entry in addresses if entry[0] == socket.AF_INET), addresses[0])[4][0]
+        headers['Host'] = target.netloc.decode('ascii')
+        client = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15), follow_redirects=False, trust_env=False)
+        upstream = client.build_request('POST', target.copy_with(host=address), headers=headers, json=payload,
+                                        extensions={'sni_hostname': target.host})
+        try:
+            response = await client.send(upstream, stream=True)
+        except BaseException:
+            await client.aclose()
+            raise
+    except (OSError, httpx.HTTPError):
+        raise StudioError(502, '无法连接外部 API，请检查服务地址和面板出站网络') from None
+    mime = response.headers.get('content-type', '').split(';')[0].strip().lower()
+    allowed = ('application/json', 'text/event-stream') if kind == 'chat' else (
+        'application/json', 'application/zip', 'application/octet-stream', 'image/png', 'image/jpeg', 'image/webp')
+    if not response.is_success or mime not in allowed:
+        await response.aclose()
+        await client.aclose()
+        status = response.status_code
+        reason = '请检查密钥与权限' if status in (401, 403) else '请检查额度与频率' if status == 429 else '请检查协议、地址、模型和参数'
+        raise StudioError(502, f'外部 API 返回异常（HTTP {status}），{reason}')
+
+    async def chunks():
+        try:
+            async for chunk in response.aiter_bytes():
+                yield chunk
+        finally:
+            await response.aclose()
+            await client.aclose()
+
+    return StreamingResponse(chunks(), media_type=mime, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
 def validate_requirements(value):
@@ -220,7 +322,7 @@ def validate_settings(value, previous=None):
         raise StudioError(400, '工作室设置格式无效')
     out = copy.deepcopy(previous or DEFAULT_SETTINGS)
     allowed = {'llm': {'source', 'repo', 'filename', 'url', 'sha256', 'trust_on_first_use', 'size', 'context_length', 'gpu_layers', 'mode', 'model',
-                       'mmproj_filename', 'mmproj_url', 'mmproj_sha256', 'mmproj_trust_on_first_use', 'mmproj_size'},
+                       'mmproj_filename', 'mmproj_url', 'mmproj_sha256', 'mmproj_trust_on_first_use', 'mmproj_size', 'speculative_type', 'draft_tokens'},
                'cache': {'max_gb', 'low_watermark_gb', 'sources', 'drive_root', 'prefetch'},
                'budgets': {'enabled', 'daily_cu', 'session_cu', 'low_remaining_cu', 'low_remaining_kaggle_hours'}}
     for group, patch in value.items():
@@ -244,8 +346,12 @@ def validate_settings(value, previous=None):
         llm['mmproj_sha256'] = _validate_sha256_hex(llm.get('mmproj_sha256', ''), 'mmproj_sha256')
     if 'mmproj_trust_on_first_use' in llm:
         llm['mmproj_trust_on_first_use'] = _boolean(llm['mmproj_trust_on_first_use'], 'mmproj_trust_on_first_use')
-    llm['context_length'] = _number(llm['context_length'], 'context_length', 512, 262144, True)
+    llm['context_length'] = _number(llm['context_length'], 'context_length', 512, 1048576, True)
     llm['gpu_layers'] = _number(llm['gpu_layers'], 'gpu_layers', 0, 999, True)
+    if llm.get('speculative_type', 'none') not in ('none', 'draft-mtp'):
+        raise StudioError(400, '投机解码类型应为 none 或 draft-mtp')
+    if 'draft_tokens' in llm:
+        llm['draft_tokens'] = _number(llm['draft_tokens'], 'draft_tokens', 1, 8, True)
     for fn_key in ('filename', 'mmproj_filename'):
         if llm.get(fn_key):
             _validate_gguf_relpath(llm[fn_key])
@@ -463,7 +569,7 @@ class StudioStore:
                     out['min_vram_gb'] = _number(incoming.get('min_vram_gb', 0), 'min_vram_gb', 0, 160)
                     if incoming.get('model_dataset'):
                         out['model_dataset'] = _text(incoming['model_dataset'], 'model_dataset', 160)
-                        if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', out['model_dataset']):
+                        if out['model_dataset'] != 'huggingface' and not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', out['model_dataset']):
                             raise StudioError(400, '模型数据集应为 owner/name')
                 if incoming.get('url'):
                     out['url'] = _endpoint(incoming.get('url'))
@@ -770,8 +876,11 @@ class StudioService:
     def health_node(self, node):
         secret = self.store.private('nodes', node['id'])
         checked_at = int(time.time() * 1000)
+        notebook = node['provider'] in NOTEBOOK_PROVIDERS
         health = {'online': False, 'checked_at': checked_at, 'vram_gb': node.get('vram_gb', 0),
                   'load': node.get('load', 0), 'capabilities': []}
+        if notebook:
+            health['auth_status'] = 'unverified'
         url, headers = node.get('url'), {'Authorization': 'Bearer ' + secret.get('api_key', '')}
         if node.get('managed'):
             status = self.nodes.snapshot(node)
@@ -781,14 +890,27 @@ class StudioService:
             ready = node['provider'] == self.panel.CFG.get('runtime_provider') and self.panel.STATE.get('phase') == 'ready'
             url = self.panel.STATE.get('url') if ready else None
             headers = self.panel.gateway_headers()
-        if url:
+        if url and (not notebook or secret.get('api_key')):
             probe_started = time.monotonic()
             try:
                 with httpx.Client(timeout=10, follow_redirects=False) as client:
                     response = client.get(url.rstrip('/') + '/health', headers=headers)
-                if response.status_code >= 300:
-                    raise ValueError()
-                info = response.json()
+                    if notebook and response.status_code in (401, 403):
+                        health['auth_status'] = 'rejected'
+                    response.raise_for_status()
+                    info = response.json()
+                    if not isinstance(info, dict):
+                        raise ValueError()
+                    if notebook:
+                        # Koma exposes /health publicly, even for a stale connection code.
+                        models = client.get(url.rstrip('/') + '/v1/models', headers=headers)
+                        if models.status_code in (401, 403):
+                            health['auth_status'] = 'rejected'
+                        models.raise_for_status()
+                        payload = models.json()
+                        if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+                            raise ValueError()
+                        health['auth_status'] = 'verified'
                 online = info.get('status') == 'ok' if 'status' in info else info.get('ok') is True
                 capabilities = info.get('capabilities', node.get('capabilities', []))
                 if not isinstance(capabilities, list) or any(not isinstance(value, str) for value in capabilities):
@@ -796,7 +918,7 @@ class StudioService:
                 capabilities = [value for value in node.get('capabilities', []) if value in capabilities
                                 and (value != 'llm' or info.get('llm_ready') is not False)
                                 and (value not in ('image', 'video') or info.get('comfy_ready') is not False)]
-                health = {'online': online, 'checked_at': checked_at, 'capabilities': capabilities,
+                health = {**health, 'online': online and (not notebook or bool(capabilities)), 'capabilities': capabilities,
                           'latency_ms': round((time.monotonic() - probe_started) * 1000, 1),
                           'vram_gb': _number(info.get('vram_total_gb', info.get('vram_gb', info.get('gpu_vram_gb', node.get('vram_gb', 0)))), 'vram_gb', 0, 2048),
                           'load': _number(info.get('load', node.get('load', 0)), 'load', 0, 10000),
@@ -821,6 +943,8 @@ class StudioService:
 
     def probe_primary(self, refresh=True):
         provider = self.panel.CFG.get('runtime_provider') or 'kaggle'
+        provider_name = {'amd': 'AMD Radeon Cloud', 'modelscope': '魔搭', 'local': '本地',
+                         'colab': 'Colab', 'kaggle': 'Kaggle'}.get(provider, provider)
         state = dict(self.panel.STATE or {})
         phase = state.get('phase') or 'off'
         checked_at = int(time.time() * 1000)
@@ -830,7 +954,8 @@ class StudioService:
             'checked_at': checked_at,
             'vram_gb': state.get('gpu_vram_gb') or 0,
             'load': 0,
-            'capabilities': ['image', 'video'] if phase == 'ready' else [],
+            'capabilities': state.get('capabilities', ['image', 'video']) if phase == 'ready' else [],
+            'loaded_llm': state.get('loaded_llm') if phase == 'ready' else None,
             'gpu_name': str(state.get('gpu_accelerator') or '')[:120],
         }
         if refresh and url:
@@ -865,12 +990,12 @@ class StudioService:
         return {
             'id': 'primary',
             'is_primary': True,
-            'name': '主引擎 · Colab' if provider == 'colab' else '主引擎 · Kaggle',
+            'name': '主引擎 · ' + provider_name,
             'provider': provider,
             'phase': phase,
             'detail': str(state.get('detail') or ''),
             'enabled': True,
-            'managed': True,
+            'managed': self.panel._runtime_managed(),
             'capabilities': health.get('capabilities', []),
             'vram_gb': health.get('vram_gb', 0),
             'health': health,
@@ -1728,7 +1853,7 @@ class StudioService:
         return {'id': ident, 'items': sorted(output, key=lambda item: (item.get('t', 0), item.get('id', ''))),
                 'edges': [{'parent_id': item['parent_id'], 'id': item['id'], 'operation': item.get('operation', '')} for item in output if item.get('parent_id')]}
 
-    def workflow_form(self, wf, update=None, persist=True):
+    def workflow_form(self, wf, update=None, persist=True, target_node=None):
         bundle = self.panel.WORKFLOW_LIBRARY.export(wf)
         saved = self.store.get('workflow-form', wf, {})
         values = copy.deepcopy(saved.get('values', {}))
@@ -1770,7 +1895,7 @@ class StudioService:
         if any(ident not in known for ident in [*locked, *hidden]):
             raise StudioError(400, '锁定或隐藏参数不存在')
         parameters = {'wf': wf, 'values': values, 'locked': locked, 'hidden': hidden}
-        if self.panel.STATE.get('url'):
+        if self.panel.STATE.get('url') or target_node:
             # The GPU owns INPUT_TYPES and validates actual min/max/options.
             # The panel's private library need not exist on this GPU. Freeze
             # its graph, including saved locked values, for the schema call.
@@ -1778,8 +1903,9 @@ class StudioService:
             for ident, value in values.items():
                 _, node_id, input_name = known[ident]
                 applied['workflow'][node_id]['inputs'][input_name] = value
-            result = self.call('POST', '/workflow/form', {**parameters, 'workflow_bundle': applied,
-                'values': {key: value for key, value in values.items() if key not in locked}})
+            request = {**parameters, 'workflow_bundle': applied,
+                       'values': {key: value for key, value in values.items() if key not in locked}}
+            result = self.call('POST', '/workflow/form', request, **({'node_id': target_node} if target_node else {}))
             form = result.get('form', result)
             form.update(wf=wf, locked=locked, hidden=hidden, verified=True, overrides=values)
             for group in form.get('groups', []):
@@ -1815,7 +1941,16 @@ class StudioService:
             if not isinstance(entry, dict):
                 continue
             snap = entry.get('snapshot', entry)
-            if not isinstance(snap, dict) or not isinstance(snap.get('wf'), str):
+            if not isinstance(snap, dict):
+                continue
+            if snap.get('lora_context') is not None:
+                if __package__:
+                    from .civitai import prepare_lora_snapshot
+                else:
+                    from civitai import prepare_lora_snapshot
+                prepare_lora_snapshot(self, snap)
+                continue
+            if not isinstance(snap.get('wf'), str):
                 continue
             saved = self.store.get('workflow-form', snap['wf'], {})
             if not saved and not snap.get('workflow_values'):
@@ -1839,8 +1974,36 @@ class StudioService:
             return StreamingResponse(self.panel._iter_file_chunks(target, 0, target.stat().st_size, remove=True),
                 media_type='application/zip', headers={'Content-Disposition': 'attachment; filename="koma-studio-backup.zip"',
                     'Content-Length': str(target.stat().st_size), 'Cache-Control': 'no-store'})
-        max_body = 24 * 1024 * 1024 if domain in ('chat', 'conversations', 'backup') else 1024 * 1024
+        max_body = 24 * 1024 * 1024 if domain in ('chat', 'conversations', 'backup') or (path == 'external/chat' and method == 'POST') else 1024 * 1024
         body = await read_json(request, max_body) if method in ('POST', 'PUT', 'PATCH') else {}
+        if domain == 'external':
+            def summary(config):
+                return {field: config[field] for field in ('protocol', 'base_url', 'model', 'revision')} if config else None
+
+            if len(parts) == 1 and method == 'GET':
+                return {kind: summary(self.store.private('external', kind)) for kind in EXTERNAL_PROTOCOLS}
+            if len(parts) != 2 or parts[1] not in EXTERNAL_PROTOCOLS:
+                raise StudioError(404, '外部 API 用途无效')
+            kind = parts[1]
+            if method == 'POST':
+                return await external_response(kind, self.store.private('external', kind), body)
+            if method not in ('PUT', 'DELETE'):
+                raise StudioError(405, '请求方法不支持')
+            with self.store.lock:
+                private = self.store._secrets()
+                record = 'external:' + kind
+                if method == 'PUT':
+                    private[record] = external_config(kind, body, private.get(record, {}))
+                else:
+                    private.pop(record, None)
+                self.store._save_secrets(private)
+                return {'item': summary(private.get(record))}
+        if domain == 'loras':
+            if __package__:
+                from .civitai import dispatch_loras
+            else:
+                from civitai import dispatch_loras
+            return await asyncio.to_thread(dispatch_loras, self, method, parts[1:], dict(request.query_params), body)
         if domain == 'settings' and len(parts) == 1:
             if method == 'GET':
                 return {'settings': self.store.settings()}

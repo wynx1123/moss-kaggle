@@ -13,6 +13,7 @@ import {
   verifyPanelPassword,
 } from './colab-oauth.js';
 import { loadDeploymentCredentials, saveDeploymentCredentials } from './storage.js';
+import { PUBLIC_MODELS } from './runtime-providers.js';
 
 class SetupError extends Error {}
 
@@ -72,7 +73,7 @@ export function validateDeployment(values) {
       if (!value || typeof value.username !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(value.username) || typeof value.key !== 'string' || !value.key.trim()) throw new Error('请导入含 username 和 key 的 kaggle.json');
       result[key] = JSON.stringify({ username: value.username, key: value.key });
     } else {
-      if (key === 'KOMA_MODEL_DATASET' && raw === '') { result[key] = ''; continue; }
+      if (key === 'KOMA_MODEL_DATASET' && (raw === '' || raw === PUBLIC_MODELS)) { result[key] = raw; continue; }
       if (typeof raw !== 'string' || !/^[a-zA-Z0-9_-]{1,80}\/[a-zA-Z0-9_-]{1,100}$/.test(raw)) throw new Error(key === 'KOMA_MODEL_DATASET' ? '模型数据集格式应为 用户名/数据集名' : 'Kaggle 项目格式应为 用户名/项目名');
       result[key] = raw;
     }
@@ -100,7 +101,7 @@ export async function deploymentInfo(env) {
       },
       kaggle: { configured: !!values.KOMA_KAGGLE_CREDENTIALS, kernel: values.KOMA_KAGGLE_KERNEL || '' },
     },
-    model_dataset: values.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
+    model_dataset: values.KOMA_MODEL_DATASET ?? PUBLIC_MODELS,
     storage: { images: !!env.KOMA_IMAGES, records: !!env.KOMA_DB, settings: !!env.KOMA_CONFIG },
     runtime_source: !!env.KOMA_RUNTIME_SOURCE_SHA256,
     api_key_enabled: !!env.KOMA_API_KEY,

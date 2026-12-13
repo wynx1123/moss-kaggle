@@ -20,12 +20,14 @@ INSTALL_SRC = (HERE / "workflow_install.py").read_text(encoding="utf-8")
 CLEANUP_SRC = (HERE / "koma_cleanup_guard.py").read_text(encoding="utf-8")
 PROGRESS_SRC = (HERE / "koma_progress.py").read_text(encoding="utf-8")
 POWER_SRC = (HERE / "koma_power.py").read_text(encoding="utf-8")
+DOWNLOAD_SRC = (HERE / "download_utils.py").read_text(encoding="utf-8")
+PUBLIC_MANIFEST = json.loads((HERE / "colab/model-manifest-huggingface.json").read_text(encoding="utf-8"))
 OUT = HERE / "batch" / "koma_batch.ipynb"
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
-NTFY = "koma-img-7f3a91"
-DATASET_SLUG = "parklijie/moss-image-6lora-8step-dmd-models"   # API/metadata 用，带用户名
-DATASET_MOUNT = "moss-image-6lora-8step-dmd-models"           # /kaggle/input 下的挂载目录名，不带用户名
+NTFY = ""
+DATASET_SLUG = "huggingface"
+DATASET_MOUNT = ""
 
 
 def md(t: str) -> dict:
@@ -40,22 +42,21 @@ def code(t: str) -> dict:
 
 CONFIG = f'''
 # ===== 配置 =====
-# 持久化数据集（关机不丢）：/kaggle/input/{DATASET_MOUNT}/
-# 大模型由数据集提供；仍需环境启动和首次模型读取，不能保证秒开。
-# 注意：/kaggle/input 下是数据集名（不带用户名），不是 "用户名/数据集名"。
+# 默认下载公开模型，也可由面板指定通过 /kaggle/input 挂载的自有数据集。
 DATASET_SLUG = "{DATASET_SLUG}"
 DATASET_MOUNT = "{DATASET_MOUNT}"
-USE_DATASET = True
+USE_DATASET = DATASET_SLUG != 'huggingface'
+PUBLIC_MANIFEST = {PUBLIC_MANIFEST!r}
 
 CLIP_FILE = "qwen3.5_9b_int8_convrot.safetensors"   # 9.08GB，用户工作流指定
-UNET_FILE = "Moss-大师pornmasterMoss_v1_int8_convrot.safetensors"
+UNET_FILE = "Moss-大师pornmasterMoss_v1_int8_convrot.safetensors" if USE_DATASET else "moss_image_sft_int8_convrot.safetensors"
 VAE_FILE = "flux2-vae_small.safetensors"           # 用户工作流指定
-LORA_FILE = "MOSS-Image-Anime-LoRA-ComfyUI.safetensors"
+LORA_FILE = "MOSS-Image-Anime-LoRA-ComfyUI.safetensors" if USE_DATASET else ""
 LORA_STRENGTH = 1.0
 LORA_CLIP_STRENGTH = 0.0        # >0 时改用 LoraLoader，同时作用于 text encoder
 DMD_FILE = "MOSS-Image-SFT-8-steps-dmd.safetensors"
 UPSCALE_MODEL = "RealESRGAN_x2plus.pth"
-UPSCALE_DEFAULT = True          # 默认走 2x 放大（用户工作流里的放大链路）
+UPSCALE_DEFAULT = USE_DATASET
 
 # 用户工作流 MOSS_6LoRA_8步DMD_推荐组合.json 用到的 6 个 LoRA
 # （放在 loras/moss/ 下，这样工作流里的 "moss\\xxx.safetensors" 无需改动）
@@ -84,9 +85,11 @@ STARTUP_METRICS = {{}}
 def record_startup(**values):
     STARTUP_METRICS.update(values)
     pathlib.Path('/kaggle/working/startup_metrics.json').write_text(json.dumps(STARTUP_METRICS))
-KERNEL_ID = "parklijie/moss-anime-api2"
+KERNEL_ID = "your-username/koma-studio"
 INSTANCE_ID = uuid.uuid4().hex
-CONTROL_URL = os.environ.get("KOMA_CONTROL_URL", "https://wynx1123.cc.cd/koma")
+CONTROL_URL = os.environ.get("KOMA_CONTROL_URL", "")
+if not CONTROL_URL:
+    raise RuntimeError("请先在工作台保存 Kaggle 回连地址并重新生成 Notebook")
 # 面板推送时替换为一次性凭证；源码不保存长期网关密钥。
 BOOTSTRAP_TICKET = "__KOMA_BOOTSTRAP_TICKET__"
 API_KEY = os.environ.get("KOMA_GATEWAY_KEY", "").strip()
@@ -124,8 +127,11 @@ if not pathlib.Path(f"{COMFY_DIR}/main.py").exists():
 r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", f"{COMFY_DIR}/requirements.txt"],
                    capture_output=True, text=True)
 print("pip rc", r.returncode, r.stderr[-500:])
+r.check_returncode()
 import torch
 print("torch", torch.__version__, "cuda", torch.cuda.is_available(), "n", torch.cuda.device_count())
+if not torch.cuda.is_available():
+    raise RuntimeError('Kaggle 未分配可用的 CUDA GPU')
 record_startup(environment_seconds=round(time.perf_counter() - setup_started, 3))
 '''
 
@@ -137,16 +143,18 @@ MODELS = pathlib.Path(COMFY_DIR) / "models"
 for sub in ("diffusion_models", "text_encoders", "vae", "loras", "loras/moss", "upscale_models"):
     (MODELS / sub).mkdir(parents=True, exist_ok=True)
 
-# ---------- 1. 从持久化数据集挂载（开关机不丢，秒级就位） ----------
-from koma_power import locate_model_dataset
-SRC = locate_model_dataset('/kaggle/input', DATASET_MOUNT)
-DS = SRC.parent
-USED_DATASET = SRC.is_dir()
-print("dataset:", SRC, "exists" if USED_DATASET else "MISSING -> will download")
-if USE_DATASET and not USED_DATASET:
-    raise RuntimeError('所需模型数据集未挂载；停止本次开机，避免下载大模型浪费 GPU 额度')
-
-if USED_DATASET:
+if not USE_DATASET:
+    from download_utils import download, _complete
+    SRC = 'huggingface'
+    for entry in PUBLIC_MANIFEST:
+        destination = MODELS / entry['path']
+        if not _complete(destination, entry['bytes'], entry['sha256']):
+            print('Downloading', entry['path'], flush=True)
+            download(entry['url'], destination, entry['bytes'], entry['sha256'])
+        print('Verified', entry['path'], flush=True)
+else:
+    from koma_power import locate_model_dataset
+    SRC = locate_model_dataset('/kaggle/input', DATASET_MOUNT)
     # 只读挂载，用符号链接指进 ComfyUI/models，不占额外磁盘
     # 注意：不要退化成 shutil.copy —— 16GB 会撑爆 /kaggle/working 的 20GB 上限
     LINKED, COPIED, FAILED = 0, 0, []
@@ -223,11 +231,12 @@ if USE_DATASET:
             raise RuntimeError(f'数据集缺少必要大模型 {name}，停止本次开机')
 # ---------- 2. 数据集里没有的（如放大模型）才联网下载 ----------
 UP_DST = MODELS / "upscale_models" / UPSCALE_MODEL
-if not UP_DST.exists() or UP_DST.stat().st_size < 1024:
+if UPSCALE_DEFAULT and (not UP_DST.exists() or UP_DST.stat().st_size < 1024):
     import urllib.request
     url = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"
     urllib.request.urlretrieve(url, UP_DST)
-print("upscaler", UP_DST.name, round(UP_DST.stat().st_size / 1e6, 1), "MB")
+if UPSCALE_DEFAULT:
+    print("upscaler", UP_DST.name, round(UP_DST.stat().st_size / 1e6, 1), "MB")
 
 # ---------- 3. 兜底：数据集缺文件时才联网补 ----------
 # 正常情况 datasets 已提供全部文件，这里不会触发；
@@ -239,7 +248,7 @@ NEED = [
     ("Comfy-Org/MOSS-Image", f"vae/{VAE_FILE}", "vae", VAE_FILE),
     ("axiomofmind/Moss-image-anime-lora", LORA_FILE, "loras", LORA_FILE),
 ]
-todo = [(r, rm, s, n) for (r, rm, s, n) in NEED
+todo = [(r, rm, s, n) for (r, rm, s, n) in (NEED if USE_DATASET else [])
         if not (MODELS / s / n).exists() or (MODELS / s / n).stat().st_size < 1024]
 if todo:
     print(f"dataset 缺 {len(todo)} 个文件，尝试联网补齐（失败不影响启动）")
@@ -519,13 +528,13 @@ print("KEEPALIVE exit - cell done, kernel will stop")
 '''
 
 cells = [
-    md("# MOSS-Image 动漫生图 · OpenAI/NovelAI 双协议 API\n\n批处理版：由 `kaggle kernels push` 启动，"
-       "URL 会发布到 ntfy topic `" + NTFY + "`。"),
+    md("# MOSS-Image 生图 · OpenAI/NovelAI 双协议 API\n\n请在工作台保存账号与回连地址后再启动。"),
     code("%%writefile /kaggle/working/koma_power.py\n" + POWER_SRC),
     code(CONFIG),
     md("## 1 环境"),
     code(SETUP),
     md("## 2 权重"),
+    code("%%writefile /kaggle/working/download_utils.py\n" + DOWNLOAD_SRC),
     code(DOWNLOAD),
     md("## 3 8 步 DMD 加速"),
     code(DMD),
@@ -564,8 +573,8 @@ nb = {
 OUT.write_text(json.dumps(nb, ensure_ascii=False, indent=1), encoding="utf-8")
 
 meta = {
-    "id": "parklijie/moss-anime-api2",
-    "title": "moss-anime-api2",
+    "id": "your-username/koma-studio",
+    "title": "koma-studio",
     "code_file": "koma_batch.ipynb",
     "language": "python",
     "kernel_type": "notebook",
@@ -574,7 +583,7 @@ meta = {
     "enable_tpu": False,
     "enable_internet": True,
     "keywords": [],
-    "dataset_sources": [DATASET_SLUG],
+    "dataset_sources": [],
     "kernel_sources": [],
     "competition_sources": [],
     "model_sources": [],

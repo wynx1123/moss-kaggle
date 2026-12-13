@@ -23,9 +23,12 @@ cli = shutil.which('colab')
 cli = os.environ.get('KOMA_COLAB_CLI') or cli
 if not cli:
     raise SystemExit('Install google-colab-cli and authenticate first')
-PROFILE = os.environ.get('KOMA_DEPLOY_PROFILE', 'hybrid').strip().lower()
+dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET') or 'huggingface'
+model_source = 'huggingface' if dataset == 'huggingface' else 'kaggle'
+PROFILE = (os.environ.get('KOMA_DEPLOY_PROFILE') or ('image-lite' if model_source == 'huggingface' else 'hybrid')).strip().lower()
 llm_only = PROFILE == 'llm-only'
-if not llm_only and (not args.kaggle_config or not args.kaggle_config.is_file()):
+needs_kaggle = model_source == 'kaggle' and (PROFILE not in {'llm-only', 'video'} or bool(os.environ.get('KOMA_DEPLOY_MODELS')))
+if needs_kaggle and (not args.kaggle_config or not args.kaggle_config.is_file()):
     raise SystemExit('Kaggle credential file does not exist')
 env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
 OUTPUT = Path(os.environ.get('KOMA_COLAB_OUTPUT_DIR', str(ROOT / 'output/colab')))
@@ -38,7 +41,10 @@ def command(*arguments, code=None, capture=False):
     if arguments[0] == 'exec':
         if '-f' in arguments:
             index = arguments.index('-f')
-            code = Path(arguments[index + 1]).read_text(encoding='utf-8')
+            # Run the uploaded file so __file__ and project-relative imports
+            # work inside the notebook kernel, including start_tunnel.py.
+            script = Path(arguments[index + 1]).relative_to(ROOT).as_posix()
+            code = 'import runpy\n_ = runpy.run_path(' + repr('/content/koma-studio/' + script) + ', run_name="__main__")'
             del arguments[index:index + 2]
         marker = 'KOMA_EXEC_OK_' + uuid.uuid4().hex
         # The CLI can return zero for remote Python errors. Require a marker
@@ -59,7 +65,7 @@ def command(*arguments, code=None, capture=False):
 
 subprocess.run([sys.executable, str(ROOT / 'colab/build_bundle.py')], cwd=ROOT, check=True)
 command('upload', '-s', args.session, str(Path(os.environ.get('KOMA_COLAB_BUNDLE_PATH') or str(OUTPUT / 'koma-project.tar.gz'))), '/content/koma-project.tar.gz')
-if not llm_only:
+if needs_kaggle:
     command('upload', '-s', args.session, str(args.kaggle_config.resolve()), '/content/kaggle.json')
 llm_config = os.environ.get('KOMA_COLAB_LLM_CONFIG', '')
 if llm_only:
@@ -69,16 +75,16 @@ if llm_only:
 if args.access_file:
     command('upload', '-s', args.session, str(args.access_file.resolve()), '/content/koma-access.json')
 bootstrap = (ROOT / 'colab/bootstrap.py').read_text(encoding='utf-8')
-dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
 remote_env = {
     'KOMA_COLAB_MODEL_DATASET': dataset,
+    'KOMA_MODEL_SOURCE': model_source,
     'KOMA_DEPLOY_PROFILE': PROFILE,
     'KOMA_DEPLOY_MODELS': os.environ.get('KOMA_DEPLOY_MODELS', ''),
     'KOMA_DEPLOY_ASSETS': os.environ.get('KOMA_DEPLOY_ASSETS', ''),
 }
 command('exec', '-s', args.session, code='import os\nos.environ.update(' + repr(remote_env) + ')\n' + bootstrap)
 for _ in range(180):
-    output = command('exec', '-s', args.session, code="import pathlib; print(pathlib.Path('/content/koma-runtime/setup-state.json').read_text())", capture=True)
+    output = command('exec', '-s', args.session, code="import pathlib; p = pathlib.Path('/content/koma-runtime/setup-state.json'); print(p.read_text() if p.exists() else '{}')", capture=True)
     state = next((json.loads(line) for line in output.splitlines() if line.startswith('{')), {})
     print('Setup:', state.get('status'), state.get('models'), state.get('verified_models', 0), '/', state.get('model_count', 0), 'verified', flush=True)
     if state.get('status') == 'error':
@@ -90,7 +96,7 @@ else:
     raise SystemExit('Setup timed out; inspect /content/koma-runtime/setup.log')
 if args.refresh_gateway:
     command('exec', '-s', args.session, '--timeout', '1900', '-f', str(ROOT / 'colab/reload_gateway.py'))
-service_env = {'KOMA_COLAB_NOTEBOOK_URL': args.notebook_url,
+service_env = {**remote_env, 'KOMA_COLAB_NOTEBOOK_URL': args.notebook_url,
                'KOMA_DUAL_PORT': os.environ.get('KOMA_DUAL_PORT', '0'),
                'KOMA_DEPLOY_PROFILE': PROFILE}
 code = 'import os, runpy\nos.environ.update(' + repr(service_env) + ')\n_ = runpy.run_path("/content/koma-studio/colab/start_services.py",run_name="__main__")'

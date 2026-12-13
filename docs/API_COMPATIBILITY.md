@@ -1,6 +1,28 @@
 # API 兼容范围与链路验证
 
-项目提供两种独立部署：Python 服务器控制台与 Cloudflare Workers 控制台，都支持 OpenAI Images 和 NovelAI 生图协议，并可分别控制 Kaggle 与 Colab。部署入口见 [服务器指南](DEPLOYMENT.md) 和 [Cloudflare 指南](../cloudflare/README.md)。所有生成由当前 MOSS 模型或用户启用的 ComfyUI 工作流执行；`model` 字段不会下载或切换到 OpenAI/NovelAI 的模型。
+Python 服务器控制台与 Cloudflare Workers 控制台都支持调用第三方服务，也可以把平台节点开放给第三方客户端。部署入口见 [服务器指南](DEPLOYMENT.md) 和 [Cloudflare 指南](../cloudflare/README.md)。
+
+## 在 Studio 调用外部 API
+
+打开「高级管理 → 外部 API 设置」，或在创作页点「外部 API」。对话与生图各保存一组协议、Base URL、模型 ID 和服务商 API Key。保存后到「对话」或「图像」选择来源。每次刷新默认使用平台节点。发送到外部对话服务的内容包含当前对话历史、系统提示词与附件，服务商可能按次计费。
+
+| 用途 | 协议 | 官方 Base URL | 自动追加路径 |
+|---|---|---|---|
+| 对话 | OpenAI Chat Completions | `https://api.openai.com/v1` | `/chat/completions` |
+| 对话 | Claude Messages | `https://api.anthropic.com/v1` | `/messages` |
+| 对话 | Gemini | `https://generativelanguage.googleapis.com/v1beta` | `/models/{模型}:streamGenerateContent?alt=sse` |
+| 生图 | OpenAI Images | `https://api.openai.com/v1` | `/images/generations` |
+| 生图 | NovelAI | `https://image.novelai.net` | `/ai/generate-image` |
+
+兼容服务可填写公网 HTTPS 基础地址。仅填域名时会自动补上表中的版本，带路径时请自行填写版本。不要带查询参数或完整操作路径。Gemini 模型 ID 省略 `models/`。密钥保存在 Python 私密配置文件或 Worker 加密 KV 中，读取设置和备份不会返回密钥。切换协议或地址需重填密钥。已登录面板的用户共享配置和服务商额度。
+
+外部文生图每批最多 8 张，默认 2 路并发，可在 1–4 路间调整，多批共用上限。每张单独请求，支持逐张取消，停止等待后服务商仍可能计费。可在站内切换页面。队列保存在当前标签页，刷新或关闭会中断未完成任务。节点工作流、图生图、LoRA 和分镜持久队列继续使用平台节点。
+
+外部生图支持 ZIP、Base64、图片二进制和可下载的 HTTPS 链接。结果自动进入项目图库。打开「云端图库」并启用自动同步后，生成图片还会推送到配置的 JSimages/R2 图床。图床可能产生公开外链。推送失败可从图库手动重试。若服务商仅返回限制跨域下载的临时链接，需及时打开链接自行保存。普通文件导入不会自动上传图床。
+
+## 第三方客户端调用平台
+
+以下客户端生图接口使用当前 MOSS 模型或用户启用的 ComfyUI 工作流。`model` 字段不会下载或切换到 OpenAI/NovelAI 的模型。平台对外的对话接口使用 OpenAI `/v1/chat/completions`。Claude 和 Gemini 的原生协议用于 Studio 主动调用外部服务。
 
 ## 地址与鉴权
 

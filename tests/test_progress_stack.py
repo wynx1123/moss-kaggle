@@ -13,7 +13,9 @@ from test_live_stack import free_port
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-def test_real_websocket_progress_reaches_panel_before_result(tmp_path):
+def test_real_websocket_progress_reaches_panel_before_result(tmp_path, monkeypatch):
+    monkeypatch.setenv('NO_PROXY', '127.0.0.1,localhost')
+    monkeypatch.setenv('no_proxy', '127.0.0.1,localhost')
     ports = [free_port() for _ in range(3)]
     comfy, gateway, panel = [f'http://127.0.0.1:{p}' for p in ports]
     common = {k: v for k, v in os.environ.items() if not k.startswith('KOMA_')}
@@ -40,10 +42,10 @@ def test_real_websocket_progress_reaches_panel_before_result(tmp_path):
             while time.monotonic() < deadline:
                 assert all(p.poll() is None for p in processes), [p.read_text(errors='replace') for p in tmp_path.glob('*.log')]
                 try:
-                    if requests.get([comfy, gateway, panel][i] + health, timeout=1).status_code == 200: break
+                    if requests.get([comfy, gateway, panel][i] + health, timeout=5).status_code == 200: break
                 except requests.RequestException: pass
                 time.sleep(.05)
-            else: raise AssertionError('test service failed to start')
+            else: raise AssertionError(f'{module} did not respond at {health}: {(tmp_path / f"service{i}.log").read_text(errors="replace")}')
         with requests.Session() as session:
             session.post(panel + '/login', data={'password': 'stream-password'}, timeout=3)
             deadline = time.monotonic() + 10

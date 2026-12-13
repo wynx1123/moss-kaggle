@@ -5,6 +5,8 @@ import { gatewayFetch, normalizeWorkflow, workflowHash } from './workflows.js';
 import { validateAsset } from './media-jobs.js';
 import { metadata, galleryItem, readBytes, imageKey, artistEntries, validateProjectName } from './storage.js';
 import { NOTEBOOK_PROVIDERS, isDirectProvider, notebookChannel } from './notebook-channels.js';
+import { handleCivitai } from './civitai.js';
+import { externalApi } from './external-api.js';
 
 const COLLECTIONS = new Set(['conversations','cards','nodes','notifications']);
 const text = (value, max = 20000) => { if (typeof value !== 'string' || value.length > max || value.includes('\0')) throw new StudioError('文字内容无效或过长'); return value; };
@@ -72,13 +74,15 @@ function messages(value) {
 function cleanSettings(value, previous) {
   if (!object(value) || Object.keys(value).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) throw new StudioError('设置分组无效');
   const next = structuredClone(previous);
-  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','trust_on_first_use','size','model','mmproj_filename','mmproj_url','mmproj_sha256','mmproj_trust_on_first_use','mmproj_size'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
+  const allowed = { llm: ['source','repo','filename','url','context_length','gpu_layers','mode','sha256','trust_on_first_use','size','model','mmproj_filename','mmproj_url','mmproj_sha256','mmproj_trust_on_first_use','mmproj_size','speculative_type','draft_tokens'], cache: ['max_gb','low_watermark_gb','drive_root','prefetch','sources'], budgets: ['enabled','daily_cu','session_cu','low_remaining_cu','low_remaining_kaggle_hours'] };
   for (const [section, update] of Object.entries(value)) {
     if (!object(update) || Object.keys(update).some(key => !allowed[section].includes(key))) throw new StudioError('设置字段无效');
     next[section] = { ...next[section], ...update };
   }
-  for (const [key, min, max] of [['context_length',512,262144],['gpu_layers',0,999]]) if (!Number.isInteger(next.llm[key]) || next.llm[key] < min || next.llm[key] > max) throw new StudioError('LLM 上下文或 GPU 层数无效');
+  for (const [key, min, max] of [['context_length',512,1048576],['gpu_layers',0,999]]) if (!Number.isInteger(next.llm[key]) || next.llm[key] < min || next.llm[key] > max) throw new StudioError('LLM 上下文或 GPU 层数无效');
   if (!['exclusive','coexist'].includes(next.llm.mode)) throw new StudioError('LLM 运行模式无效');
+  if (!['none','draft-mtp'].includes(next.llm.speculative_type ?? 'none')) throw new StudioError('投机解码类型应为 none 或 draft-mtp');
+  if (next.llm.draft_tokens !== undefined && (!Number.isInteger(next.llm.draft_tokens) || next.llm.draft_tokens < 1 || next.llm.draft_tokens > 8)) throw new StudioError('草拟 token 数须为 1–8 的整数');
   for (const key of ['source','repo','filename','mmproj_filename','model']) if (next.llm[key] !== undefined) text(next.llm[key], 300);
   if (next.llm.source !== undefined && !['hf','r2','drive','local'].includes(next.llm.source)) throw new StudioError('LLM source 应为 hf、r2、drive 或 local');
   for (const key of ['url','mmproj_url']) if (next.llm[key]) safeEndpoint(next.llm[key]);
@@ -134,7 +138,7 @@ function cleanCollection(kind, value, previous = {}) {
     if (NOTEBOOK_PROVIDERS.includes(next.provider)) next.instance_type = notebookChannel(next.provider, next.instance_type).instance_type;
     else { if (value.instance_type) throw new StudioError('instance_type 仅支持 Notebook 渠道'); delete next.instance_type; }
     next.managed ??= false; if (typeof next.managed !== 'boolean' || next.managed && next.provider !== 'colab') throw new StudioError('托管节点仅支持 Colab');
-    if (next.managed) { if (typeof next.account_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(next.account_id)) throw new StudioError('请选择托管节点的 Colab 账号'); next.accelerator ||= 'T4'; if (!['T4','V100','L4','G4','A100','H100'].includes(next.accelerator)) throw new StudioError('GPU 型号无效'); for (const key of ['high_ram','auto_queue','dual_port']) { next[key] ??= false; if (typeof next[key] !== 'boolean') throw new StudioError('托管节点开关无效'); } next.min_vram_gb ??= 0; if (typeof next.min_vram_gb !== 'number' || !Number.isFinite(next.min_vram_gb) || next.min_vram_gb < 0 || next.min_vram_gb > 2048) throw new StudioError('托管节点显存下限无效'); if (next.model_dataset !== undefined) { text(next.model_dataset, 160); if (next.model_dataset && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(next.model_dataset)) throw new StudioError('模型数据集应为 owner/name'); if (!next.model_dataset) delete next.model_dataset; } }
+    if (next.managed) { if (typeof next.account_id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(next.account_id)) throw new StudioError('请选择托管节点的 Colab 账号'); next.accelerator ||= 'T4'; if (!['T4','V100','L4','G4','A100','H100'].includes(next.accelerator)) throw new StudioError('GPU 型号无效'); for (const key of ['high_ram','auto_queue','dual_port']) { next[key] ??= false; if (typeof next[key] !== 'boolean') throw new StudioError('托管节点开关无效'); } next.min_vram_gb ??= 0; if (typeof next.min_vram_gb !== 'number' || !Number.isFinite(next.min_vram_gb) || next.min_vram_gb < 0 || next.min_vram_gb > 2048) throw new StudioError('托管节点显存下限无效'); if (next.model_dataset !== undefined) { text(next.model_dataset, 160); if (next.model_dataset && next.model_dataset !== 'huggingface' && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/.test(next.model_dataset)) throw new StudioError('模型数据集应为 owner/name'); if (!next.model_dataset) delete next.model_dataset; } }
     else if (next.model_dataset !== undefined) throw new StudioError('model_dataset 仅支持托管 Colab 节点');
     if (isDirectProvider(next.provider)) { if (next.url) next.url = safeEndpoint(next.url); else if (next.enabled !== false) throw new StudioError('请配置 Notebook 网关或外部节点地址'); } else delete next.url;
     if(['provider','instance_type','managed','url','account_id','api_key'].some(key=>next[key]!==previous[key]))delete next.health;
@@ -296,8 +300,10 @@ export async function handleStudioApi(context, path) {
   const subpath = path.slice('/api/studio'.length), url = new URL(request.url); const method = request.method;
   try {
     if (subpath === '/backup/archive' && method === 'POST') return json(await (await import('./studio-archive.js')).importArchive(context, (value, options) => backupImport(context, value, options)));
-    const jsonLimit = (subpath === '/chat' || subpath === '/conversations' || subpath.startsWith('/conversations/') || subpath === '/backup') ? MAX_CHAT_BODY_BYTES : 2 * 1024 * 1024;
+    const jsonLimit = (subpath === '/chat' || subpath === '/external/chat' || subpath === '/conversations' || subpath.startsWith('/conversations/') || subpath === '/backup') ? MAX_CHAT_BODY_BYTES : 2 * 1024 * 1024;
     const body = ['POST','PUT'].includes(method) ? await boundedJson(request, jsonLimit) : {};
+    if (subpath === '/external' || subpath.startsWith('/external/')) return await externalApi(context, subpath, body);
+    if (subpath.startsWith('/loras/')) return json(await handleCivitai(context, subpath, url.searchParams, body));
     if (subpath === '/settings') {
       if (method === 'GET') return json({ settings: await settingsFor(env) });
       if (method === 'PUT') { const previous=await settingsFor(env);const settings = cleanSettings(body.settings || body, previous); await saveRecord(env, 'settings', 'main', settings); if(JSON.stringify(settings.budgets)!==JSON.stringify(previous.budgets))await reconcileBudgetGuard(env,settings.budgets); return json({ ok: true, settings }); }

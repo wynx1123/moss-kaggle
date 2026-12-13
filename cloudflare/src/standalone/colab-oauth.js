@@ -112,11 +112,11 @@ export async function resolveOAuthClient(env, override = null) {
     return { client: parseOAuthClientConfig(override), source: 'custom' };
   }
   const stored = await loadDeploymentCredentials(env);
-  const saved = stored.KOMA_COLAB_OAUTH_CLIENT || env.KOMA_COLAB_OAUTH_CLIENT;
+  const saved = env.KOMA_COLAB_OAUTH_CLIENT || stored.KOMA_COLAB_OAUTH_CLIENT;
   if (saved) {
     return {
       client: parseOAuthClientConfig(saved),
-      source: stored.KOMA_COLAB_OAUTH_CLIENT ? 'kv' : 'env',
+      source: env.KOMA_COLAB_OAUTH_CLIENT ? 'env' : 'kv',
     };
   }
   throw new ColabOAuthError(
@@ -223,7 +223,6 @@ export async function exchangeColabOAuthFlowWithProfile(env, flowId, rawCode, { 
   if (!record || typeof record.expires_at !== 'number' || record.expires_at <= Date.now()) {
     throw new ColabOAuthError(400, '授权会话已过期（超过 10 分钟），请重新生成授权链接');
   }
-
   const { client, code_verifier, redirect_uri } = record;
   let response;
   try {
@@ -239,8 +238,18 @@ export async function exchangeColabOAuthFlowWithProfile(env, flowId, rawCode, { 
         code_verifier,
       }),
     });
-  } catch {
-    throw new ColabOAuthError(502, '无法连接 Google OAuth 令牌接口，请稍后重试');
+  } catch (error) {
+    // A transport failure means Google may never have received the request. Keep
+    // the short-lived flow so a transient network error does not force the user
+    // to restart authorization and obtain another code.
+    const remainingTtl = Math.ceil((record.expires_at - Date.now()) / 1000);
+    if (remainingTtl > 0) {
+      await env.KOMA_CONFIG.put(key, rawRecord, { expirationTtl: remainingTtl });
+    }
+    const detail = error instanceof Error && error.message
+      ? `（${error.message.slice(0, 180)}）`
+      : '';
+    throw new ColabOAuthError(502, `连接 Google OAuth 令牌接口失败；授权会话仍有效，可直接重试${detail}`);
   }
 
   let body = {};

@@ -437,7 +437,8 @@ class QueueStore:
             self._prune_history_unlocked(conn)
         return created
 
-    def claim_next(self, *, max_running: int = 1, federation: bool = False) -> dict[str, Any] | None:
+    def claim_next(self, *, max_running: int = 1, federation: bool = False,
+                   node_slots: dict[str, int] | None = None) -> dict[str, Any] | None:
         # The primary runtime has two ports at most. A federated pool may use
         # every declared node slot; the dispatcher supplies that aggregate.
         limit = max(1, int(max_running)) if federation else max(1, min(int(max_running), 2))
@@ -446,9 +447,25 @@ class QueueStore:
             running = conn.execute("SELECT COUNT(*) AS cnt FROM generation_queue WHERE status = 'running'").fetchone()['cnt']
             if int(running) >= limit:
                 return None
-            row = conn.execute(
-                "SELECT * FROM generation_queue WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC LIMIT 1"
-            ).fetchone()
+            # A managed LoRA is pinned to the node where its file was verified.
+            # Keep a second shot pending until a slot on that specific node is free.
+            available = dict(node_slots or {}) if federation else {}
+            if available and running:
+                for active in conn.execute("SELECT snapshot_json, progress_json FROM generation_queue WHERE status = 'running'"):
+                    snap = _safe_json_loads(active['snapshot_json'], {})
+                    target = (snap.get('route_requirements') or {}).get('node_id')
+                    target = target or _safe_json_loads(active['progress_json'], {}).get('node_id')
+                    if target in available:
+                        available[target] -= 1
+            row = None
+            for candidate in conn.execute("SELECT * FROM generation_queue WHERE status = 'queued' ORDER BY created_at ASC, rowid ASC"):
+                if available and running:
+                    snap = _safe_json_loads(candidate['snapshot_json'], {})
+                    target = (snap.get('route_requirements') or {}).get('node_id')
+                    if target and available.get(target, 1) <= 0:
+                        continue
+                row = candidate
+                break
             if row is None:
                 return None
             progress = json.dumps({'phase': '正在提交至 GPU…', 'percent': 5}, ensure_ascii=False)

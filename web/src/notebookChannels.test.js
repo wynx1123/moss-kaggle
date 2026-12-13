@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {notebookChannels, channelDraft, importedNode, decodeConnectionInput, buildBootstrapCommand} from './notebookChannels.js';
+import {
+  notebookChannels, llmTemplates, imageTemplates, platformTemplates, platformRecipeOptions, channelDraft, importedNode,
+  decodeConnectionInput, buildBootstrapCommand, buildLocalRunnerCommand, buildColabCommand, templateToEngineLlm,
+} from './notebookChannels.js';
 
 test('four platform presets keep AMD RAM separate from unknown VRAM', () => {
   assert.equal(notebookChannels.length, 4);
@@ -52,14 +55,131 @@ test('buildBootstrapCommand composes optional flags cleanly', () => {
   const amd = notebookChannels.find(item => item.provider === 'amd');
   const cmd = buildBootstrapCommand(amd, {tunnel: true, withLlm: true, builtinModels: false, printToken: true});
   assert.equal(cmd, 'python notebooks/bootstrap.py --provider amd --instance-type gpu --tunnel --with-llm --print-token');
+  const imageCmd = buildBootstrapCommand(amd, {builtinModels: true, printToken: true});
+  assert.equal(imageCmd, 'python notebooks/bootstrap.py --provider amd --instance-type gpu --builtin-models --model-source huggingface --download-connections 128 --print-token');
+  assert.match(buildBootstrapCommand(amd, {builtinModels: true, downloadConnections: 16}), /--download-connections 16 /);
+  for (const downloadConnections of [0, -1, 1.5, '128foo', 129]) {
+    assert.throws(() => buildBootstrapCommand(amd, {builtinModels: true, downloadConnections}), /并发/);
+  }
+  const legacyImageCmd = buildBootstrapCommand(amd, {builtinModels: true, modelSource: 'kaggle', printToken: true});
+  assert.match(legacyImageCmd, /--model-source kaggle/);
+  const preset = buildBootstrapCommand(amd, {qwenPreset: true, withLlm: true, builtinModels: true});
+  assert.match(preset, /--llm-preset qwen4-uncensored --download-connections 128/);
+  assert.doesNotMatch(preset, /--with-llm|--builtin-models/);
   const syncCmd = buildBootstrapCommand(amd, {autoSync: true, tunnel: true, printToken: true});
-  assert.match(syncCmd, /for p in https:\/\/ghfast\.top\/ https:\/\/gh-proxy\.org\/ ""/);
-  assert.match(syncCmd, /--connect-timeout 5 --max-time 8 "\$\{u\}\/info\/refs\?service=git-upload-pack"/);
-  assert.match(syncCmd, /GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=15 git clone --depth 1 --filter=blob:none --no-checkout -b codex\/phase5-video-preflight "\$\{u\}" moss-kaggle/);
-  assert.match(syncCmd, /sparse-checkout init --no-cone && git -C moss-kaggle sparse-checkout set/);
-  assert.match(syncCmd, /'\/panel\/video_constraints\.py'/);
-  assert.match(syncCmd, /python notebooks\/bootstrap\.py --provider amd --instance-type gpu --tunnel --print-token$/);
+  assert.doesNotMatch(syncCmd, /ghfast\.top|gh-proxy\.org/);
+  const proxyCmd = buildBootstrapCommand(amd, {autoSync: true, useProxy: true});
+  assert.match(proxyCmd, /for src in 'https:\/\/github\.com.*ghfast\.top.*gh-proxy\.org/);
+  assert.match(syncCmd, /git clone --depth 1 --filter=blob:none --no-checkout -b 'codex\/phase5-video-preflight'/);
+  assert.match(syncCmd, /sparse-checkout set --no-cone/);
+  assert.match(syncCmd, /sparse-checkout add --stdin/);
+  assert.doesNotMatch(syncCmd, /sparse-checkout add --no-cone/);
+  assert.doesNotMatch(syncCmd, /rm -rf|pull --ff-only \|\| true/);
+  assert.match(syncCmd, /scripts\/verify_deployment\.py/);
+  assert.match(syncCmd, /python notebooks\/bootstrap\.py --provider amd --instance-type gpu --tunnel --print-token\)$/);
   const directCmd = buildBootstrapCommand(amd, {autoSync: true, useProxy: false});
   assert.doesNotMatch(directCmd, /ghfast\.top|gh-proxy\.org/);
-  assert.match(directCmd, /git clone --depth 1 --filter=blob:none --no-checkout -b codex\/phase5-video-preflight https:\/\/github\.com\/wynx1123\/moss-kaggle\.git moss-kaggle/);
+  assert.match(directCmd, /for src in 'https:\/\/github\.com\/wynx1123\/moss-kaggle\.git'/);
+  assert.match(buildBootstrapCommand(amd,{ builtinModels: true, smokeImage: true }), /--smoke-image/);
+  assert.doesNotMatch(buildBootstrapCommand(amd,{ builtinModels: true, llmOnly: true }), /--builtin-models/);
+  assert.match(buildBootstrapCommand(amd,{ llmPreset: 'my-model', customTemplate: true }), /--template-file .\/my-model.template.json/);
+});
+
+test('fork deployments use the chosen repository and its default branch unless explicitly pinned', () => {
+  const channel = notebookChannels.find(item => item.provider === 'modelscope');
+  const options = {autoSync: true, repoUrl: 'https://github.com/example/fork.git'};
+  const fork = buildBootstrapCommand(channel, options);
+  assert.match(fork, /for src in 'https:\/\/github\.com\/example\/fork\.git';/);
+  assert.doesNotMatch(fork, /--no-checkout -b|phase5-video-preflight|modelscope\.cn\/wynx1123\/moss-kaggle/);
+  assert.match(buildBootstrapCommand(channel, {...options, branch: 'release/stable'}), /--no-checkout -b 'release\/stable'/);
+});
+
+test('Colab uses the selected model with CUDA and retains the exported template path', () => {
+  const template = {id: 'my-model', _custom: true};
+  const cmd = buildColabCommand(template, {autoSync: true, withPanel: true, customTemplate: true, llmPreset: template.id});
+  assert.ok(cmd.endsWith('python -m pip install -r requirements.txt && python -m notebooks.llm_presets run "$tpl" --with-panel --backend cuda --build-llama)'));
+  assert.throws(() => buildLocalRunnerCommand({...template, id: 'my model'}));
+});
+
+test('template catalogs, ModelScope mirror commands, and Engine LLM mapping stay consistent', () => {
+  assert.equal(llmTemplates.length >= 7, true);
+  assert.equal(platformTemplates.length >= 7, true);
+  const msCpu = notebookChannels.find(item => item.provider === 'modelscope' && item.instance_type === 'cpu');
+  const msCmd = buildBootstrapCommand(msCpu, {
+    autoSync: true,
+    useModelscopeMirror: true,
+    withPanel: true,
+    llmPreset: 'qwen4-uncen-cpu',
+    tunnel: false,
+  });
+  assert.match(msCmd, /https:\/\/www\.modelscope\.cn\/wynx1123\/moss-kaggle\.git/);
+  assert.match(msCmd, /--with-panel --llm-preset qwen4-uncen-cpu/);
+  assert.doesNotMatch(msCmd, /--tunnel/);
+
+  const hfTpl = llmTemplates.find(t => t.id === 'qwen3.5-4b-vision');
+  const hfMapped = templateToEngineLlm(hfTpl);
+  assert.equal(hfMapped.source, 'hf');
+  assert.equal(hfMapped.repo, 'unsloth/Qwen3.5-4B-GGUF');
+  assert.equal(hfMapped.mmproj_filename, 'mmproj-F16.gguf');
+  assert.equal(hfMapped.speculative_type, 'none');
+  const mtpMapped = templateToEngineLlm({...hfTpl,context_length:524288,speculative_type:'draft-mtp',draft_tokens:3});
+  assert.equal(mtpMapped.context_length,524288);
+  assert.equal(mtpMapped.speculative_type,'draft-mtp');
+  assert.equal(mtpMapped.draft_tokens,3);
+
+  const msTpl = llmTemplates.find(t => t.id === 'qwen4-uncen-cpu');
+  const msMapped = templateToEngineLlm(msTpl);
+  assert.equal(msMapped.source, 'r2');
+  assert.match(msMapped.url, /^https:\/\/modelscope\.cn\/models\/zonqio\/Qwen4-35B-A3B-Uncen-GGUF\/resolve\/master\//);
+  assert.match(msMapped.mmproj_url, /mmproj-Qwen4-35B-A3B-f16\.gguf$/);
+
+  const localCmd = buildLocalRunnerCommand(hfTpl, { withPanel: true, noSmoke: false });
+  assert.equal(localCmd, 'python -m notebooks.llm_presets run qwen3.5-4b-vision --with-panel');
+});
+
+test('verified AMD recipe produces an unattended 512K MTP deployment with panel sources', () => {
+  const channel = notebookChannels.find(c => c.provider === 'amd');
+  const platform = platformTemplates.find(p => p.id === 'amd:gpu');
+  const recipe = platform.recipes.find(r => r.id === 'amd-qwen4-512k-mtp');
+  const tpl = llmTemplates.find(t => t.id === recipe.default_preset);
+  const options = {...platform.default_options, ...recipe.default_options};
+  const cmd = buildBootstrapCommand(channel, options);
+  assert.equal(tpl.context_length,524288);
+  assert.equal(tpl.speculative_type,'draft-mtp');
+  assert.equal(tpl.draft_tokens,3);
+  assert.equal(tpl.files.length,2);
+  assert.match(cmd,/--with-panel --llm-preset qwen4-amd-verified --llm-source hf-mirror --download-connections 128/);
+  assert.match(cmd,/'\/panel\/'/);
+  assert.match(cmd,/sparse-checkout add --stdin/);
+  assert.doesNotMatch(cmd,/'!\/panel\/'|--no-smoke|--tunnel|--builtin-models/);
+  const mapped = templateToEngineLlm(tpl);
+  assert.equal(mapped.speculative_type,'draft-mtp');
+  assert.equal(mapped.context_length,524288);
+});
+
+test('MOSS image recipes retain all four verified weights and start ComfyUI without an inherited LLM', () => {
+  const template = imageTemplates.find(item => item.id === 'moss-image-int8');
+  assert.equal(template.files.length, 4);
+  assert.equal(template.total_bytes, 16996851102);
+  assert.equal(template.files.some(file => file.filename.startsWith('diffusion_models/')), true);
+  assert.equal(template.files.some(file => file.filename.startsWith('text_encoders/')), true);
+  assert.equal(template.files.some(file => file.filename.startsWith('vae/')), true);
+  assert.equal(template.files.some(file => file.filename.startsWith('loras/')), true);
+  assert.ok(template.files.every(file => /^[0-9a-f]{64}$/.test(file.sha256)));
+  assert.equal(template.source, 'huggingface');
+  assert.equal(template.files[0].filename, 'diffusion_models/moss_image_sft_int8_convrot.safetensors');
+  for (const id of ['amd:gpu', 'modelscope:gpu', 'modelscope:amd']) {
+    const platform = platformTemplates.find(item => item.id === id);
+    const recipe = platform.recipes.find(item => item.image_preset === template.id);
+    const options = platformRecipeOptions(platform, recipe);
+    const channel = notebookChannels.find(item => `${item.provider}:${item.instance_type}` === id);
+    const command = buildBootstrapCommand(channel, options);
+    assert.equal(recipe.verified, false);
+    assert.equal(options.llmOnly, false);
+    assert.equal(options.llmPreset, '');
+    assert.match(command, id === 'amd:gpu'
+      ? /--with-panel --builtin-models --model-source huggingface --download-connections 128 --print-token\)$/
+      : /--with-panel --builtin-models --model-source huggingface --print-token\)$/);
+    assert.doesNotMatch(command, /--llm-preset|--llm-only|--with-llm|--tunnel/);
+  }
 });

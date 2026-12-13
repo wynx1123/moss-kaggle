@@ -561,6 +561,63 @@ test('POST /api/gallery/batch supports move, tag, favorite, zip (PNG + JSON side
   assert.equal(rePut.status, 409);
 });
 
+test('external API settings and dispatch are session only and bind keys to the configured URL', async t => {
+  const calls = [];
+  const { req } = await createWorker(t, async request => {
+    calls.push({ url: request.url, headers: request.headers, data: await request.json() });
+    return Response.json({ ok: true });
+  });
+  const root = '/koma/api/studio/external';
+  assert.equal((await req(root, { auth: 'bearer' })).status, 401);
+  for (const [kind, protocol, path, header] of [
+    ['chat', 'openai', '/v1/chat/completions', 'authorization'],
+    ['chat', 'claude', '/v1/messages', 'x-api-key'],
+    ['chat', 'gemini', '/v1beta/models/example:streamGenerateContent?alt=sse', 'x-goog-api-key'],
+    ['image', 'openai', '/v1/images/generations', 'authorization'],
+    ['image', 'nai', '/ai/generate-image', 'authorization'],
+  ]) {
+    const route = root + '/' + kind;
+    const config = { base_url: 'https://service.example', protocol, model: 'example' };
+    const saved = await req(route, { method: 'PUT', body: { ...config, api_key: 'test-private' } });
+    assert.equal(saved.status, 200);
+    const { item } = await saved.json();
+    assert.equal(item.api_key, undefined);
+    assert.deepEqual((await (await req(root)).json())[kind], item);
+    assert.equal((await req(route, { method: 'PUT', body: { ...config, base_url: 'https://other.example' } })).status, 400);
+    const body = { revision: item.revision, payload: { messages: [], contents: [], parameters: {}, model: 'ignored' } };
+    assert.equal((await req(route, { method: 'POST', body })).status, 200);
+    assert.equal(calls.at(-1).url, config.base_url + path);
+    assert.equal(calls.at(-1).headers.get(header), (header === 'authorization' ? 'Bearer ' : '') + 'test-private');
+    assert.equal((await req(route, { method: 'DELETE' })).status, 200);
+    assert.equal((await req(route, { method: 'POST', body })).status, 409);
+  }
+  assert.equal(calls.length, 5);
+});
+
+test('four concurrent external images persist to R2 and auto-sync without reupload', async t => {
+  const uploads = [];
+  const { req } = await createWorker(t, async request => {
+    const file = (await request.formData()).get('file');
+    uploads.push(new Uint8Array(await file.arrayBuffer()));
+    return Response.json({ data: 'https://gallery.example/file/' + file.name });
+  });
+  const body = { enabled: true, auto_sync: true, endpoint: 'https://gallery.example' };
+  assert.equal((await req('/koma/api/cloud-gallery/config', { method: 'PUT', body })).status, 200);
+  const items = await Promise.all(Array.from({ length: 4 }, async () => {
+    const form = new FormData();
+    form.append('file', new Blob([PNG_BYTES], { type: 'image/png' }), 'external.png');
+    const response = await req('/koma/api/gallery/import', { method: 'POST', headers: { 'X-Koma-Generated': 'external' }, body: form });
+    return (await response.json()).item;
+  }));
+  assert.equal(new Set(items.map(item => item.cloud_url)).size, 4);
+  for (const item of items) {
+    assert.deepEqual(new Uint8Array(await (await req(item.url)).arrayBuffer()), PNG_BYTES);
+    assert.equal((await req('/koma/api/gallery', { method: 'POST', body: { name: item.name } })).status, 200);
+  }
+  assert.equal(uploads.length, 4);
+  for (const bytes of uploads) assert.deepEqual(bytes, PNG_BYTES);
+});
+
 test('cloud gallery connector encrypts password in KV, pushes with dual-channel auth, and deletes remote URLs', async t => {
   const outboundCalls = [];
   let uploadCounter = 0;

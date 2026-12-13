@@ -13,9 +13,9 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 try:
-    from .deployment_profile import deployment_profile, optional_service_assets
+    from .deployment_profile import IMAGE_LITE_HUGGINGFACE_PATHS, IMAGE_LITE_PATHS, deployment_profile, optional_service_assets
 except ImportError:
-    from colab.deployment_profile import deployment_profile, optional_service_assets
+    from colab.deployment_profile import IMAGE_LITE_HUGGINGFACE_PATHS, IMAGE_LITE_PATHS, deployment_profile, optional_service_assets
 WORK = Path('/content/koma-runtime')
 COMFY = WORK / 'ComfyUI'
 KERNEL = 'colab:koma-colab'
@@ -144,12 +144,14 @@ def main():
                          '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'],
               COMFY, env2, 'http://127.0.0.1:8189/system_stats')
         comfy_urls.append('http://127.0.0.1:8189')
+    model_source = (os.environ.get('KOMA_MODEL_SOURCE') or state.get('source') or 'kaggle').strip().lower()
+    paths = IMAGE_LITE_HUGGINGFACE_PATHS if model_source == 'huggingface' else IMAGE_LITE_PATHS
     env.update(COMFY_URL=comfy_urls[0],
                COMFY_URLS=','.join(comfy_urls),
                KOMA_COMFY_ROOT=str(COMFY), KOMA_COMFY_PID_FILE=str(WORK / 'comfy.pid'),
                KOMA_COMFY_LOG=str(WORK / 'comfy.log'),
                KOMA_CLEANUP_RAM_GUARD='1',
-               KOMA_UNET='Moss-大师pornmasterMoss_v1_int8_convrot.safetensors',
+               KOMA_UNET=os.environ.get('KOMA_UNET', Path(paths[0]).name),
                KOMA_CLIP=os.environ.get('KOMA_COLAB_CLIP', 'qwen3.5_9b_int8_convrot.safetensors'),
                KOMA_VAE='flux2-vae_small.safetensors',
                KOMA_LORA='MOSS-Image-Anime-LoRA-ComfyUI.safetensors' if 'anime-lora' in assets else '',

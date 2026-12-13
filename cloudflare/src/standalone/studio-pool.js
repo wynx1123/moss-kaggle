@@ -2,7 +2,7 @@ import { StudioError, object, listRecords, getRecord, saveRecord, deleteRecord, 
 import { uploadMediaInputs } from './media-jobs.js';
 import { persistGatewayResult } from './gateway.js';
 import { imageKey } from './storage.js';
-import { isDirectProvider } from './notebook-channels.js';
+import { isDirectProvider, NOTEBOOK_PROVIDERS } from './notebook-channels.js';
 
 async function notificationImage(context, thumbnail) {
   if(typeof thumbnail!=='string'||!context.env.KOMA_IMAGES)return null;
@@ -229,14 +229,34 @@ export async function probeAllNodes(context, { refresh = true } = {}) {
 export async function healthNode(context, node) {
   let health;
   const probeStarted = Date.now();
+  const notebook = NOTEBOOK_PROVIDERS.includes(node.provider);
+  let authStatus = 'unverified';
   try {
     const response = await nodeFetch(context, node, '/health');
-    const raw = response.ok ? await response.json() : {};
+    if (!response.ok) {
+      if ([401, 403].includes(response.status)) authStatus = 'rejected';
+      await response.body?.cancel();
+      throw new Error();
+    }
+    const raw = await response.json();
+    if (notebook) {
+      // Koma's public health endpoint cannot verify a Notebook connection code.
+      const models = await nodeFetch(context, node, '/v1/models');
+      if (!models.ok) {
+        if ([401, 403].includes(models.status)) authStatus = 'rejected';
+        await models.body?.cancel();
+        throw new Error();
+      }
+      if (!Array.isArray((await models.json())?.data)) throw new Error();
+      authStatus = 'verified';
+      if (!object(raw) || (raw.status !== undefined ? raw.status !== 'ok' : raw.ok !== true)) throw new Error();
+    }
     const declared=Array.isArray(raw.capabilities)?raw.capabilities:node.capabilities||[];
     const capabilities=(node.capabilities||[]).filter(capability=>declared.includes(capability) && (capability==='llm'?raw.llm_ready!==false:raw.comfy_ready!==false));
     health = { online: response.ok && raw.ok !== false && raw.status!=='degraded' && capabilities.length>0, capabilities, checked_at: Date.now(), latency_ms: Math.round((Date.now() - probeStarted) * 10) / 10, vram_gb: Number(raw.vram_total_gb ?? raw.vram_gb ?? raw.gpu_vram_gb ?? node.vram_gb ?? 0), load: Number(raw.load ?? node.load ?? 0), ...extractProbeMetrics(raw), gpu_name: typeof raw.gpu_name === 'string' ? raw.gpu_name.slice(0, 120) : '', cached_models: Array.isArray(raw.cached_models) ? raw.cached_models.slice(0, 100).map(String) : [], loaded_llm: typeof raw.loaded_llm === 'string' ? raw.loaded_llm : null };
     if (!Number.isFinite(health.vram_gb) || !Number.isFinite(health.load)) throw new Error();
-  } catch { health = { online: false, checked_at: Date.now(), latency_ms: Math.round((Date.now() - probeStarted) * 10) / 10, vram_gb: node.vram_gb || 0, load: node.load || 0 }; }
+  } catch { health = { online: false, capabilities: [], checked_at: Date.now(), latency_ms: Math.round((Date.now() - probeStarted) * 10) / 10, vram_gb: node.vram_gb || 0, load: node.load || 0 }; }
+  if (notebook) health.auth_status = authStatus;
   // Preserve concurrent management edits and never resurrect a deleted record.
   await context.env.KOMA_DB.prepare("UPDATE studio_records SET value=json_set(value,'$.health',json(?)),updated_at=? WHERE kind='nodes' AND id=? AND updated_at=?").bind(JSON.stringify(health),Date.now(),node.id,node.updated_at).run();
   const item=await getRecord(context.env,'nodes',node.id);if(!item)throw new StudioError('节点已删除',404);return { item, health:item.health||{online:false} };

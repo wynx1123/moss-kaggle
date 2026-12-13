@@ -64,7 +64,7 @@ def main(argv=None):
              KOMA_IMAGE_CACHE=str(plan['data']/'images'),KOMA_GALLERY_DB=str(plan['data']/'gallery.sqlite3'),
              KOMA_QUEUE_DB=str(plan['data']/'queue.sqlite3'),ARTIST_LIBRARY_DB=str(plan['data']/'artists.sqlite3'),
              KOMA_WORKFLOW_LIBRARY=str(plan['data']/'library.json'),KOMA_POWER_STATE_FILE=str(plan['data']/'power.json'),
-             KOMA_BATCH_DIR=str(ROOT/'batch'),KAGGLE_CONFIG_DIR=str(plan['data']/'credentials'))
+             KOMA_BATCH_DIR=str(plan['data']/'batch'),KAGGLE_CONFIG_DIR=str(plan['data']/'credentials'))
     env['PATH']=str(plan['python'].parent)+os.pathsep+env.get('PATH','')
     config=plan['data']/'server.json'
     command=([str(plan['python']),str(ROOT/'scripts/run_server.py'),'--config',str(config)] if config.is_file() else

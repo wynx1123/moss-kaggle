@@ -151,6 +151,8 @@ class WorkflowLibrary:
             bundle, converted = self._prepare_bundle(body.get("workflow"), body.get("sources"), url)
             if type(body.get("overwrite", False)) is not bool:
                 raise LibraryError("overwrite 必须是布尔值")
+            if type(body.get("auto_install", True)) is not bool:
+                raise LibraryError("auto_install 必须是布尔值")
             if len(data["workflows"]) >= 100 and name not in data["workflows"]:
                 raise LibraryError("工作流库最多保存 100 个工作流，请导出并清理旧流程", 409)
             if name in data["workflows"] and not body.get("overwrite", False):
@@ -160,7 +162,8 @@ class WorkflowLibrary:
             data["workflows"][name] = bundle
             self._save(data)
             report = self._check(bundle, url)
-            installing = not report["ok"] and self._automatic_install(bundle, report, url, (url, None, data["revision"]))
+            installing = (body.get("auto_install", True) and not report["ok"]
+                          and self._automatic_install(bundle, report, url, (url, None, data["revision"])))
             return {"ok": True, "name": name, "active": data["active"], "nodes": len(bundle["workflow"]),
                 "placeholders": report["placeholders"], "report": report, "persistent": True,
                 "installing": installing, "converted_from_ui": converted}

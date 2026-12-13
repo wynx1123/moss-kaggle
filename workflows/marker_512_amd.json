@@ -1,0 +1,12 @@
+{
+  "1": {"inputs": {"unet_name": "moss_image_sft_int8_convrot.safetensors", "weight_dtype": "default"}, "class_type": "UNETLoader"},
+  "2": {"inputs": {"clip_name": "qwen3.5_9b_int8_convrot.safetensors", "type": "moss_image", "device": "default"}, "class_type": "CLIPLoader"},
+  "3": {"inputs": {"vae_name": "flux2-vae_small.safetensors"}, "class_type": "VAELoader"},
+  "6": {"inputs": {"text": "%prompt%", "clip": ["2", 0]}, "class_type": "CLIPTextEncode"},
+  "7": {"inputs": {"text": "%negative%", "clip": ["2", 0]}, "class_type": "CLIPTextEncode"},
+  "8": {"inputs": {"width": 512, "height": 512, "batch_size": 1}, "class_type": "EmptyFlux2LatentImage"},
+  "9": {"inputs": {"seed": "%seed%", "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["12", 0], "positive": ["6", 0], "negative": ["7", 0], "latent_image": ["8", 0]}, "class_type": "KSampler"},
+  "10": {"inputs": {"samples": ["9", 0], "vae": ["3", 0]}, "class_type": "VAEDecode"},
+  "11": {"inputs": {"filename_prefix": "MARKER_AMD_512", "images": ["10", 0]}, "class_type": "SaveImage"},
+  "12": {"class_type": "LoraLoaderModelOnly", "inputs": {"lora_name": "MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors", "strength_model": 1.0, "model": ["1", 0]}}
+}

@@ -10,7 +10,7 @@ services:
     container_name: koma-studio
     restart: unless-stopped
     ports:
-      - "${KOMA_BIND_IP:-0.0.0.0}:${KOMA_PORT:-8765}:8765"
+      - "${KOMA_BIND_IP:-127.0.0.1}:${KOMA_PORT:-8765}:8765"
     environment:
       # 必填：控制台登录密码（请勿留空或使用弱密码）
       KOMA_PANEL_PASSWORD: ${KOMA_PANEL_PASSWORD:?请在 .env 中设置 KOMA_PANEL_PASSWORD}

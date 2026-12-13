@@ -10,11 +10,12 @@ import secrets
 import subprocess
 import sys
 import tarfile
-import time
 import urllib.request
 import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 LLAMA_REVISION = '0a59041a37667478c8dd35f5b37ed264455372ef'
 LLAMA_PYPI_PACKAGE = 'llama-cpp-python==0.3.38'
 LLAMA_PYPI_TAG = 'pypi-0.3.38-qwen4'
@@ -48,7 +49,7 @@ def _extract_pypi_llama_source(work: Path, source: Path, run_kwargs: dict) -> No
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [sys.executable, '-m', 'pip', 'download', '--no-deps', '--no-binary', ':all:',
+        [sys.executable, '-m', 'pip', 'download', '--no-deps', '--no-binary', 'llama-cpp-python',
          '-d', str(staging), LLAMA_PYPI_PACKAGE],
         **run_kwargs,
     )
@@ -195,8 +196,9 @@ def main(argv=None):
     if not access.exists():
         access.write_text(json.dumps({'password': secrets.token_urlsafe(20), 'api_key': secrets.token_urlsafe(32), 'session_secret': secrets.token_urlsafe(32)}))
         access.chmod(0o600)
-    keys = json.loads(access.read_text())
-    env = dict(os.environ, PYTHONPATH=str(ROOT), KOMA_LLAMA_SERVER=str(executable), KOMA_LLM_ONLY='1',
+    from colab.start_services import KERNEL, start, stop_process
+    keys = json.loads(access.read_text(encoding='utf-8'))
+    env = dict(os.environ, PYTHONPATH=str(ROOT), KOMA_LLAMA_SERVER=str(executable), KOMA_LLM_ONLY='1', KOMA_KERNEL=KERNEL,
                KOMA_ENABLE_JOBS='1', KOMA_MODEL_CACHE=str(args.work / 'model-cache'), KOMA_OUT_DIR=str(args.work / 'api_out'),
                KOMA_WF_DIR=str(args.work / 'workflows'), KOMA_API_KEY=keys['api_key'])
     # PIDs are owned here and retained in private state; never adopt a process at an occupied port.
@@ -205,19 +207,12 @@ def main(argv=None):
         with socket.socket() as check:
             if check.connect_ex(('127.0.0.1', port)) == 0:
                 raise RuntimeError('Port already occupied; stop the previous workspace before launching')
-    log = (args.work / 'gateway.log').open('ab')
-    gateway = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1', '--port', '8000'], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+    gateway = start('gateway', [sys.executable, '-m', 'uvicorn', 'koma_api:app', '--host', '127.0.0.1', '--port', '8000'],
+                    ROOT, env, 'http://127.0.0.1:8000/health', work=args.work)
+    if gateway is None:
+        raise RuntimeError('Gateway port occupied during startup')
+    panel = None
     try:
-        for _ in range(120):
-            try:
-                urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).close()
-                break
-            except OSError:
-                if gateway.poll() is not None:
-                    raise RuntimeError('Gateway startup failed; inspect private gateway.log')
-                time.sleep(.5)
-        else:
-            raise RuntimeError('Gateway startup timed out')
         def post(path, data):
             request = urllib.request.Request('http://127.0.0.1:8000' + path, data=json.dumps(data).encode(), headers={'Authorization': 'Bearer ' + keys['api_key'], 'Content-Type': 'application/json'})
             with urllib.request.urlopen(request, timeout=1800) as response:
@@ -226,15 +221,16 @@ def main(argv=None):
         post('/llm/start', {})
         env.update(KOMA_GATEWAY_KEY=keys['api_key'], KOMA_PANEL_PASSWORD=keys['password'], KOMA_SECRET=keys['session_secret'],
                    KOMA_FORCE_URL='http://127.0.0.1:8000', KOMA_DATA_DIR=str(args.work / 'panel'), KOMA_RUNTIME_PROVIDER='colab')
-        panel = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'panel.panel:app', '--host', '0.0.0.0', '--port', '8081'], cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+        panel = start('panel', [sys.executable, '-m', 'uvicorn', 'panel.panel:app', '--host', '0.0.0.0', '--port', '8081'],
+                      ROOT, env, 'http://127.0.0.1:8081/healthz', work=args.work)
+        if panel is None:
+            raise RuntimeError('Panel port occupied during startup')
         (args.work / 'pids.json').write_text(json.dumps({'gateway': gateway.pid, 'panel': panel.pid}))
     except BaseException:
-        gateway.terminate()
-        try: gateway.wait(timeout=20)
-        except subprocess.TimeoutExpired: gateway.kill(); gateway.wait()
+        if panel is not None:
+            stop_process(panel)
+        stop_process(gateway)
         raise
-    finally:
-        log.close()
     print('LLM workspace ready on 8081; credentials are in ' + str(access))
 
 

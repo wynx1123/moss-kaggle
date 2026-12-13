@@ -212,8 +212,25 @@ test('Cloudflare Colab OAuth flow encrypts PKCE verifier in KV, enforces single-
     // Also test direct start/exchange helper roundtrip using KV-saved client
     const directStart = await startColabOAuthFlow(env);
     assert.equal(directStart.client_source, 'kv');
+    await assert.rejects(
+      exchangeColabOAuthFlow(env, directStart.flow_id, '4/0A_cf_good', {
+        fetcher: async () => { throw new TypeError('network unavailable'); },
+      }),
+      /授权会话仍有效，可直接重试（network unavailable）/,
+    );
+    // A transient failure reaching Google's token endpoint must not consume the flow.
     const directCreds = await exchangeColabOAuthFlow(env, directStart.flow_id, '4/0A_cf_good', { fetcher: mockFetcher });
     assert.equal(directCreds.refresh_token, '1//0g_cf_refresh');
+
+    env.KOMA_COLAB_OAUTH_CLIENT = JSON.stringify({
+      installed: {
+        client_id: 'worker-secret.apps.googleusercontent.com',
+        client_secret: 'cf-client-secret-val',
+      },
+    });
+    const secretStart = await startColabOAuthFlow(env);
+    assert.equal(secretStart.client_source, 'env');
+    assert.equal(new URL(secretStart.auth_url).searchParams.get('client_id'), 'worker-secret.apps.googleusercontent.com');
   } finally {
     await cleanup();
   }

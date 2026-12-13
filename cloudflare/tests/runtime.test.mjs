@@ -70,7 +70,8 @@ test('Colab UUID format matches official CLI, refresh token never enters gateway
   assert.equal(JSON.stringify(result).includes('fake-refresh'), false);
   const state = await f.controller.read();
   const config = await f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket });
-  assert.ok(config.kaggle_credentials.key);
+  assert.equal(config.setup_mode, 'huggingface');
+  assert.equal(config.kaggle_credentials, undefined);
   assert.equal(JSON.stringify(config).includes('fake-refresh'), false);
   await assert.rejects(f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket }), /expired or used/);
 });
@@ -118,6 +119,46 @@ test('concurrent bootstrap claims only one ticket and failed dependency validati
   assert.equal(claimed.find(value => value.status === 'rejected').reason.status, 403);
 });
 
+test('Colab defaults to public models without Kaggle and rejects an unconfigured private dataset before allocation', async () => {
+  const f = fixture('colab', { loadCredentials: async () => ({ KOMA_KAGGLE_CREDENTIALS: null }) });
+  await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');
+  const state = await f.controller.read();
+  const config = await f.controller.bootstrap({ provider: 'colab', request_id: state.request_id, ticket: state.bootstrap_ticket });
+  assert.equal(config.setup_mode, 'huggingface');
+  assert.equal(config.model_dataset, 'huggingface');
+  assert.equal(config.kaggle_credentials, undefined);
+  const privateBoot = fixture('colab', { loadCredentials: async () => ({ KOMA_KAGGLE_CREDENTIALS: null, KOMA_MODEL_DATASET: 'owner/models' }) });
+  await assert.rejects(privateBoot.controller.power('colab', 'on', 'https://panel.example', '/koma-colab'), /Kaggle/);
+  assert.equal((await privateBoot.controller.read()).desired, 'off');
+  assert.deepEqual(privateBoot.calls, []);
+});
+
+test('Kaggle derives the notebook name from the configured account and downloads public models directly', async () => {
+  let request;
+  const client = new KaggleClient({ ...configuration, KOMA_KAGGLE_KERNEL: '' }, async (_url, init) => {
+    request = JSON.parse(init.body);
+    return Response.json({ ref: 'owner/koma-cloudflare', versionNumber: 1 });
+  });
+  await client.submit({ cells: [] }, 300);
+  assert.equal(request.slug, 'owner/koma-cloudflare');
+  assert.deepEqual(request.datasetDataSources, []);
+});
+
+test('managed node profile preflight prevents starting the wrong runtime', async () => {
+  for (const [profile, error] of [['llm-only', /不支持纯 LLM/], ['video', /请先导入并选择工作流/]]) {
+    const f = fixture('colab', { loadCredentials: async () => ({ KOMA_MODEL_DATASET: 'owner/private' }) });
+    f.controller.env = { ...configuration, KOMA_CONFIG: { get: async () => null }, KOMA_DB: { prepare: sql => ({ bind: (kind, id) => ({ first: async () => {
+      assert.match(sql, /studio_records/);
+      return kind === 'nodes' && id === 'node-a' ? { value: JSON.stringify({ managed: true, provider: 'colab', account_id: 'default', deploy_profile: profile }), updated_at: 0 } : null;
+    } }) }) } };
+    await f.controller.bindManagedNode('node-a');
+    await assert.rejects(f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab'), error);
+    assert.equal((await f.controller.read()).desired, 'off');
+    assert.equal(f.storage.alarm, null);
+    assert.deepEqual(f.calls, []);
+  }
+});
+
 test('workflow-only Colab boot does not require Kaggle credentials or disclose OAuth to GPU', async () => {
   const f = fixture('colab', { loadCredentials: async () => ({ KOMA_MODEL_DATASET: '', KOMA_KAGGLE_CREDENTIALS: null }) });
   const selected = { name: 'custom', workflow_hash: 'b'.repeat(64), bundle: { workflow: { '1': { class_type: 'LoadImage', inputs: { image: 'test.png' } } }, sources: {} } };
@@ -141,7 +182,7 @@ test('workflow-only Kaggle submission attaches no default private dataset', asyn
 
 test('dataset bootstrap also freezes and installs the active workflow dependencies', async () => {
   const selected = { name: 'six-lora', workflow_hash: 'e'.repeat(64), bundle: { workflow: { '1': { class_type: 'easy cleanGpuUsed', inputs: {} } }, sources: {} } };
-  const f = fixture('colab', { loadWorkflow: async () => selected });
+  const f = fixture('colab', { loadWorkflow: async () => selected, loadCredentials: async () => ({ KOMA_MODEL_DATASET: 'owner/models' }) });
   f.controller.workflowByName = async () => selected;
   f.controller.dependencyLoader = async () => ({ github: 'fake-install-token' });
   await f.controller.power('colab', 'on', 'https://panel.example', '/koma-colab');

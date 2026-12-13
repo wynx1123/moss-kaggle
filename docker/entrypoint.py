@@ -71,7 +71,7 @@ def resolve_providers(raw: str | None, *, has_kaggle: bool, has_google: bool, ha
         selected: list[str] = []
         if has_kaggle and has_public_url:
             selected.append('kaggle')
-        if has_kaggle and has_google:
+        if has_google:
             selected.append('colab')
         return tuple(selected)
     if text == 'both':
@@ -183,7 +183,7 @@ def prepare_managed_config(
             setup_server.write_json(config_path, patched)
             return config_path, patched
         raise setup_server.SetupError(
-            '未检测到可用的 GPU 凭据或 KOMA_PUBLIC_URL；请挂载 /credentials/kaggle.json 或切换 KOMA_DOCKER_MODE=panel'
+            '请挂载 colab-credentials.json，或挂载 kaggle.json 并设置 KOMA_PUBLIC_URL。也可切换到 KOMA_DOCKER_MODE=panel'
         )
 
     password = environ.get('KOMA_PANEL_PASSWORD')

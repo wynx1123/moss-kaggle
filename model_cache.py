@@ -112,9 +112,9 @@ def resolve_download_spec(body: dict) -> dict:
     if len(token) > 4096 or any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
         raise CacheError('访问令牌格式无效')
 
-    connections = body.get('connections', 4)
-    if type(connections) is not int or not 1 <= connections <= 8:
-        raise CacheError('下载连接数必须为 1–8 的整数')
+    connections = body.get('connections', 128)
+    if type(connections) is not int or not 1 <= connections <= 128:
+        raise CacheError('下载连接数必须为 1–128 的整数')
     use_proxy = body.get('use_proxy', True)
     if type(use_proxy) is not bool:
         raise CacheError('代理选项必须为布尔值')
@@ -176,16 +176,22 @@ class _ModelTransfer:
 
     parallel_min_bytes = 64 * 1024**2
     block_bytes = 1024**2
+    request_bytes = 64 * 1024**2
+    range_request_seconds = 60
     retry_delays = (1, 2, 4)
 
-    def __init__(self, cache, spec, record):
+    def __init__(self, cache, spec, record, *, entry_limit=None):
         self.cache, self.spec, self.record = cache, spec, record
         identity = {key: spec[key] for key in ('url', 'filename', 'sha256')}
+        self.limit = min(500 * 1024**3, cache.config['max_bytes'])
+        if entry_limit is not None:
+            # A synchronous fetch must never consume or discard a queued download's checkpoint.
+            identity['entry_limit'] = entry_limit
+            self.limit = min(self.limit, entry_limit)
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         self.work = cache.root / '_downloads' / key
         self.partial = self.work / 'data.part'
         self.checkpoint = self.work / '_state.json'
-        self.limit = min(500 * 1024**3, cache.config['max_bytes'])
         self.url = spec['url']
         self.size = None
         self.validator = ''
@@ -218,6 +224,9 @@ class _ModelTransfer:
                         raise CacheError('远程找不到该模型文件（HTTP 404）')
                     raise httpx.HTTPStatusError(f'模型服务器返回 HTTP {response.status_code}',
                                                request=response.request, response=response)
+                length = response.headers.get('content-length')
+                if length is not None and (not length.isdigit() or int(length) > self.limit):
+                    raise CacheError('模型响应大小超过下载上限或长度无效')
                 self.url = url
                 self.record['download_host'] = urlsplit(url).hostname
                 yield response
@@ -322,17 +331,18 @@ class _ModelTransfer:
     async def range(self, client, index):
         start, end = self.ranges[index]
 
-        async def attempt():
+        async def transfer():
             offset = start + self.offsets[index]
             if offset > end:
                 return
-            headers = {'Range': f'bytes={offset}-{end}'}
+            request_end = min(end, offset + self.request_bytes - 1)
+            headers = {'Range': f'bytes={offset}-{request_end}'}
             if self.validator:
                 headers['If-Range'] = self.validator
             async with self.response(client, headers) as response:
                 if response.status_code == 200:
                     raise _RangeUnavailable('服务器未保留 Range 支持，回退单连接')
-                if response.status_code != 206 or self.content_range(response) != (offset, end, self.size):
+                if response.status_code != 206 or self.content_range(response) != (offset, request_end, self.size):
                     raise CacheError('下载分段范围或文件大小变化，已停止以免损坏模型')
                 etag = response.headers.get('etag', '')
                 validator = etag if etag and not etag.startswith('W/') else response.headers.get('last-modified', '')
@@ -341,14 +351,27 @@ class _ModelTransfer:
                 with self.partial.open('r+b', buffering=0) as output:
                     output.seek(offset)
                     async for chunk in response.aiter_bytes(self.block_bytes):
-                        if start + self.offsets[index] + len(chunk) > end + 1:
+                        if start + self.offsets[index] + len(chunk) > request_end + 1:
                             raise CacheError('模型服务器返回的数据超过请求分段')
                         output.write(chunk)
                         self.offsets[index] += len(chunk)
                         self.report()
-                if start + self.offsets[index] != end + 1:
+                if start + self.offsets[index] != request_end + 1:
                     raise httpx.ReadError('模型分段传输提前中断')
-        await self.retry(attempt)
+
+        async def attempt():
+            before = self.offsets[index]
+            try:
+                # A stream can trickle forever without hitting the read timeout.
+                # Close it periodically and request only the remaining bytes.
+                async with asyncio.timeout(self.range_request_seconds):
+                    await transfer()
+            except TimeoutError:
+                if self.offsets[index] == before:
+                    raise httpx.ReadTimeout('模型分段连接长时间没有取得进展') from None
+                self.record['retries'] += 1
+        while start + self.offsets[index] <= end:
+            await self.retry(attempt)
 
     async def single(self, client):
         # Servers without validators/ranges restart safely instead of appending a 200 body.
@@ -383,7 +406,7 @@ class _ModelTransfer:
     async def run(self):
         async with httpx.AsyncClient(timeout=httpx.Timeout(connect=15, read=30, write=30, pool=30),
                 follow_redirects=False, trust_env=self.spec['use_proxy'],
-                limits=httpx.Limits(max_connections=8)) as client:
+                limits=httpx.Limits(max_connections=self.spec['connections'], max_keepalive_connections=0)) as client:
             ranged = await self.retry(lambda: self.probe(client))
             # Unknown-length streams are bounded by the cache capacity.
             self.prepare() if self.size is not None else self.work.mkdir(parents=True, exist_ok=True)
@@ -424,6 +447,7 @@ class ModelCache:
         self.prefetch_state = {'phase': 'idle', 'completed': 0}
         self.downloads: dict[str, dict] = {}
         self._download_tasks: dict[str, asyncio.Task] = {}
+        self._fetch_destination = None
         self.fingerprints = {}
         fingerprints_path = self.root / '_fingerprints.json'
         if fingerprints_path.is_file():
@@ -580,12 +604,27 @@ class ModelCache:
             deleted.append(item['name'])
         return {'deleted': deleted, **self.status()}
 
-    async def fetch(self, entry):
+    def _check_download_conflict(self, destination):
+        if self._fetch_destination == destination or any(
+                not task.done() and (self.root / self.downloads[key]['basename']).resolve() == destination
+                for key, task in self._download_tasks.items()):
+            raise CacheError('同名模型正在下载，请等待完成或取消原任务')
+
+    @asynccontextmanager
+    async def _fetch_target(self, entry):
         async with self.lock:
             if isinstance(entry, dict) and set(entry) <= {'name'}:
                 entry = next((item for item in self.config['entries'] if item.get('name', item.get('filename')) == entry.get('name')), entry)
             destination, limit = self.validate(entry)
-            entry = dict(entry)
+            self._check_download_conflict(destination)
+            self._fetch_destination = destination
+            try:
+                yield dict(entry), destination, limit
+            finally:
+                self._fetch_destination = None
+
+    async def fetch(self, entry):
+        async with self._fetch_target(entry) as (entry, destination, limit):
             fingerprint_key = self._fingerprint_key(entry)
             expected_digest = entry.get('sha256', '').lower() or self.fingerprints.get(fingerprint_key, '')
             if destination.exists() and expected_digest and await asyncio.to_thread(digest, destination) == expected_digest:
@@ -607,6 +646,7 @@ class ModelCache:
                 raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
             destination.parent.mkdir(parents=True, exist_ok=True)
             partial = destination.with_suffix(destination.suffix+'.part')
+            transfer = None
             try:
                 source = entry.get('source', 'hf')
                 if source == 'drive':
@@ -627,28 +667,11 @@ class ModelCache:
                         url = _default_hf_base() + '/' + repo + '/resolve/main/' + quote(filename, safe='/')
                     else:
                         url = entry.get('url', '')
-                    total = 0
-                    async with httpx.AsyncClient(timeout=120, follow_redirects=False) as client:
-                        for _ in range(6):
-                            await asyncio.to_thread(public_https, url)
-                            async with client.stream('GET', url) as response:
-                                if response.status_code in (301,302,303,307,308):
-                                    from urllib.parse import urljoin
-                                    url = urljoin(url, response.headers.get('location', ''))
-                                    continue
-                                response.raise_for_status()
-                                length = response.headers.get('content-length')
-                                if length is not None and (not length.isdigit() or int(length) > limit):
-                                    raise CacheError('模型响应大小超过下载上限')
-                                with partial.open('wb') as output:
-                                    async for chunk in response.aiter_bytes(1024*1024):
-                                        total += len(chunk)
-                                        if total > limit:
-                                            raise CacheError('模型下载超过声明大小上限')
-                                        output.write(chunk)
-                                break
-                        else:
-                            raise CacheError('模型下载重定向过多')
+                    spec = resolve_download_spec({'source': 'url', 'url': url,
+                                                  'filename': entry.get('name', entry.get('filename')),
+                                                  'sha256': expected_digest})
+                    transfer = _ModelTransfer(self, spec, {'retries': 0}, entry_limit=limit)
+                    partial, _ = await transfer.run()
                 actual_digest = await asyncio.to_thread(digest, partial)
                 if expected_digest and actual_digest != expected_digest:
                     raise CacheError('模型 SHA256 校验失败')
@@ -658,7 +681,10 @@ class ModelCache:
                 self.link_model(entry, destination)
                 return {'ok': True, 'cached': False, 'path': str(destination), 'name': destination.relative_to(self.root).as_posix(), 'sha256': actual_digest}
             finally:
-                partial.unlink(missing_ok=True)
+                if transfer is not None:
+                    transfer.discard()
+                else:
+                    partial.unlink(missing_ok=True)
 
     def _pin_digest(self, entry, value):
         fingerprints = {**self.fingerprints, self._fingerprint_key(entry): value}
@@ -763,9 +789,7 @@ class ModelCache:
 
     def start_download(self, body: dict):
         spec = resolve_download_spec(body)
-        if any(item['basename'] == spec['basename'] and not self._download_tasks[key].done()
-               for key, item in self.downloads.items() if key in self._download_tasks):
-            raise CacheError('同名模型正在下载，请先取消原任务')
+        self._check_download_conflict((self.root / spec['basename']).resolve())
         task_id = 'dl_' + secrets.token_hex(8)
         now_ms = int(time.time() * 1000)
         record = {
@@ -856,7 +880,7 @@ class ModelCache:
                 downloaded_bytes=total,
                 total_bytes=total,
                 percent=100.0,
-                speed_bps=int(total / elapsed),
+                speed_bps=int(max(0, total - record.get('resumed_bytes', 0)) / elapsed),
                 sha256=actual_digest,
                 path=str(destination),
                 error='',

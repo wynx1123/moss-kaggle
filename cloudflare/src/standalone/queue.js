@@ -1,4 +1,5 @@
 import { authenticate, json, sameOrigin } from './auth.js';
+import { freezeLoraSnapshot } from './civitai.js';
 import { MediaJobError, validateMediaSnapshot, validateMediaSources } from './media-jobs.js';
 import { getRecord, listRecords, budgetBlocked } from './studio-store.js';
 import { selectNode, externalQueueRuntime, emitStudioEvent, routeRequirements } from './studio-pool.js';
@@ -118,6 +119,7 @@ function snapshotToGatewayBody(snap) {
     body.grow_mask_by = Number(snap.grow_mask_by ?? 6);
   }
   if (Array.isArray(snap.loras) && snap.loras.length) body.loras = snap.loras;
+  if (snap.lora_context) body.lora_context = snap.lora_context;
   for(const key of ['wf','workflow_bundle','workflow_values','parent_id','operation'])if(snap[key]!==undefined)body[key]=snap[key];
   if (snap.seed !== undefined && snap.seed !== null && snap.seed !== '') {
     const n = Number(snap.seed);
@@ -369,7 +371,12 @@ export async function handleQueueApi(context, path) {
         delete snapshot.assigned_node_id;
         return snapshot;
       });
-      for (const snapshot of snapshots) if (snapshot.wf) {
+      for (const snapshot of snapshots) {
+        if (snapshot.lora_context != null) {
+          await freezeLoraSnapshot(env, snapshot);
+          continue;
+        }
+        if (!snapshot.wf) continue;
         const pref = await env.KOMA_DB.prepare('SELECT value FROM studio_records WHERE kind=? AND id=?').bind('workflow-form', snapshot.wf).first();
         const saved = pref ? safeJson(pref.value, {}) : {};
         const submitted = snapshot.workflow_values || {};

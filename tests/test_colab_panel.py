@@ -51,6 +51,23 @@ def test_start_intent_does_not_accept_older_release_confirmation(services, monke
     assert not panel.PUSH_CANCEL.is_set()
 
 
+@pytest.mark.parametrize('state,expected', [
+    ({}, 'off'), ({'phase': 'checking'}, 'off'), ({'endpoint': 'owned-vm'}, 'checking'),
+    ({'pending_allocation': 'pending'}, 'checking'), ({'cleanup_required': True}, 'checking'),
+    ({'phase': 'error'}, 'error'),
+])
+def test_new_colab_authorization_allows_first_start_without_claiming_release(services, monkeypatch, state, expected):
+    _, panel = services
+    control = setup_managed(panel, monkeypatch, 'checking', 'unknown')
+    control.snapshot.return_value = state
+    panel.poll_colab()
+    assert panel.api_status()['phase'] == expected
+    assert not panel.PUSH_CANCEL.is_set()
+    assert panel.POWER.snapshot()['confirmed_at'] == 0
+    assert panel.POWER.snapshot()['desired'] == 'unknown'
+    control.request.assert_not_called()
+
+
 def test_stop_arriving_during_gateway_health_is_honored(services, monkeypatch):
     _, panel = services
     setup_managed(panel, monkeypatch, 'ready', 'on')

@@ -83,9 +83,15 @@ def _wait_for_url(process, log_file: Path, receipt: Path, pid_file: Path, patter
 
 
 ANSI_ESCAPE_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
-RC_URL_RE = re.compile(r'https://[a-z0-9][a-z0-9.-]*\.radeon\.firstdg\.ai', re.IGNORECASE)
-RC_STATUS_ACTIVE_RE = re.compile(r'Status\s*:\s*(?:active|running|online)', re.IGNORECASE)
-RC_LOCAL_PORT_RE = re.compile(r'(?:Local\s+port\s*:\s*|127\.0\.0\.1:|localhost:)(\d+)', re.IGNORECASE)
+RC_URL_RE = re.compile(r'https://[a-z0-9][a-z0-9.-]*\.radeon\.firstdg\.ai(?![\w.:-])', re.IGNORECASE)
+RC_STATUS_ACTIVE_RE = re.compile(r'\bStatus\s*:\s*(?:active|running|online)\b', re.IGNORECASE)
+RC_STATUS_INACTIVE_RE = re.compile(
+    r'^\s*(?:rc-tunnel:\s*)?(?:(?:tunnel\s+)?status\s*:\s*(?:inactive|stopped|not running)|'
+    r'(?:tunnel (?:is )?)?not running|no (?:active |running )?tunnel(?: is running| running| found)?)'
+    r'[.!]?\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
+RC_LOCAL_PORT_RE = re.compile(r'(?:Local\s+port\s*:\s*|127\.0\.0\.1:|localhost:)(\d+)\b', re.IGNORECASE)
 RC_PID_RE = re.compile(r'(?:FRPC\s+PID|PID(?:\s+of\s+frpc)?)\s*(?:is|=|:)?\s*(\d+)', re.IGNORECASE)
 
 
@@ -95,14 +101,15 @@ def _strip_ansi(text: str) -> str:
 
 def _parse_rc_tunnel_output(output: str):
     clean = _strip_ansi(output)
-    url_match = RC_URL_RE.search(clean)
+    urls = set(RC_URL_RE.findall(clean))
     pid_match = RC_PID_RE.search(clean)
-    port_match = RC_LOCAL_PORT_RE.search(clean)
-    active = bool(RC_STATUS_ACTIVE_RE.search(clean))
+    ports = {int(port) for port in RC_LOCAL_PORT_RE.findall(clean)}
     return {
-        'active': active,
-        'local_port': int(port_match.group(1)) if port_match else None,
-        'url': url_match.group(0) if url_match else None,
+        'active': bool(RC_STATUS_ACTIVE_RE.search(clean)),
+        'inactive': bool(RC_STATUS_INACTIVE_RE.search(clean)),
+        'ambiguous': len(ports) > 1 or len(urls) > 1,
+        'local_port': next(iter(ports)) if len(ports) == 1 else None,
+        'url': next(iter(urls)) if len(urls) == 1 else None,
         'pid': int(pid_match.group(1)) if pid_match else None,
     }
 
@@ -136,13 +143,11 @@ def _ensure_rc_tunnel(work: Path) -> str | None:
         if installer.is_file():
             print('Installing AMD Radeon Cloud rc-tunnel...', flush=True)
             cmd = [str(installer)] if os.access(installer, os.X_OK) else ['/bin/sh', str(installer)]
-            code, output, _ = _run_rc_command(cmd, work / 'rc-tunnel-install.log', timeout=60.0)
+            code, _, _ = _run_rc_command(cmd, work / 'rc-tunnel-install.log', timeout=60.0)
             found = _find_rc_tunnel()
             if found:
                 return found
-            snippet = _strip_ansi(output)[-400:]
-            detail = f' ({snippet})' if snippet else ''
-            raise RuntimeError(f'rc-tunnel installer exited with code {code} without installing rc-tunnel{detail}')
+            raise RuntimeError(f'rc-tunnel installer failed (code {code}); see private rc-tunnel-install.log')
     return None
 
 
@@ -211,89 +216,55 @@ def _save_rc_receipt(receipt: Path, pid_file: Path, parsed: dict) -> None:
         pid_file.unlink(missing_ok=True)
 
 
-def _poll_rc_status_url(work: Path, rc_binary: str, attempts: int = 5):
-    status_log = work / 'rc-tunnel-status.log'
-    last_output = ''
-    for idx in range(attempts):
-        _, last_output, _ = _run_rc_command([rc_binary, 'status'], status_log, timeout=20.0)
-        parsed = _parse_rc_tunnel_output(last_output)
-        if parsed['url'] and (parsed['local_port'] in (None, 8000)):
-            return parsed, last_output
-        if idx + 1 < attempts:
-            time.sleep(0.5)
-    return _parse_rc_tunnel_output(last_output), last_output
+def _rc_status(work: Path, rc_binary: str):
+    code, output, _ = _run_rc_command([rc_binary, 'status'], work / 'rc-tunnel-status.log', timeout=20.0)
+    parsed = _parse_rc_tunnel_output(output)
+    if not parsed['ambiguous']:
+        if (code == 0 and parsed['active'] and not parsed['inactive']
+                and parsed['local_port'] == 8000 and parsed['url']):
+            return parsed
+        # Some rc-tunnel versions use exit status 1 when no tunnel is running.
+        if (code in (0, 1) and parsed['inactive'] and not parsed['active']
+                and not parsed['url'] and parsed['local_port'] is None and not parsed['pid']):
+            return None
+    port = parsed['local_port']
+    if port is not None and port != 8000:
+        raise RuntimeError(f'rc-tunnel 正在转发其他端口 {port}，已保留原隧道。请使用独立实例或平台提供的 8000 端口转发。')
+    raise RuntimeError('无法确认 rc-tunnel 状态或 8000 端口映射，已保留原隧道。请检查 rc-tunnel status。')
 
 
 def _start_rc_tunnel(work: Path, rc_binary: str):
     receipt, pid_file, log_file = work / 'tunnel.json', work / 'tunnel.pid', work / 'tunnel.log'
-    status_log, stop_log = work / 'rc-tunnel-status.log', work / 'rc-tunnel-stop.log'
     print('Starting tunnel (rc-tunnel)...', flush=True)
-    _, status_output, _ = _run_rc_command([rc_binary, 'status'], status_log, timeout=20.0)
-    parsed_status = _parse_rc_tunnel_output(status_output)
-    if parsed_status['active'] and parsed_status['local_port'] == 8000 and parsed_status['url']:
-        log_file.write_text(status_output + '\n', encoding='utf-8')
-        _save_rc_receipt(receipt, pid_file, parsed_status)
-        print(f"tunnel ready (reused): {parsed_status['url']}", flush=True)
+    current = _rc_status(work, rc_binary)
+    if current:
+        _save_rc_receipt(receipt, pid_file, current)
+        print(f"tunnel ready (reused): {current['url']}", flush=True)
         return None
-    if parsed_status['active'] and parsed_status['local_port'] not in (None, 8000):
-        _run_rc_command([rc_binary, 'stop'], stop_log, timeout=20.0)
 
+    # Expose once only after an explicit idle status. Another notebook may win
+    # the race, so never reset the instance-wide tunnel on a failed attempt.
     receipt.unlink(missing_ok=True)
-    expose_code, expose_output, live_proc = _run_rc_command(
+    pid_file.unlink(missing_ok=True)
+    code, output, live_proc = _run_rc_command(
         [rc_binary, 'expose', '--port', '8000'], log_file, timeout=45.0, wait_for_url=True
     )
-    parsed_expose = _parse_rc_tunnel_output(expose_output)
-
-    if expose_code != 0 and 'already running' in expose_output.lower():
-        _, recheck_output, _ = _run_rc_command([rc_binary, 'status'], status_log, timeout=20.0)
-        parsed_recheck = _parse_rc_tunnel_output(recheck_output)
-        if parsed_recheck['active'] and parsed_recheck['local_port'] in (None, 8000) and parsed_recheck['url']:
-            log_file.write_text(recheck_output + '\n', encoding='utf-8')
-            _save_rc_receipt(receipt, pid_file, parsed_recheck)
-            print(f"tunnel ready (reused): {parsed_recheck['url']}", flush=True)
-            return None
-        _run_rc_command([rc_binary, 'stop'], stop_log, timeout=20.0)
-        time.sleep(0.5)
-        expose_code, expose_output, live_proc = _run_rc_command(
-            [rc_binary, 'expose', '--port', '8000'], log_file, timeout=45.0, wait_for_url=True
-        )
-        parsed_expose = _parse_rc_tunnel_output(expose_output)
-
-    if (expose_code == 0 or expose_code is None) and not parsed_expose['url']:
-        parsed_fallback, fallback_output = _poll_rc_status_url(work, rc_binary)
-        if parsed_fallback['url']:
-            parsed_expose = parsed_fallback
-            expose_code = 0
-            if fallback_output:
-                log_file.write_text((expose_output + '\n' + fallback_output).strip() + '\n', encoding='utf-8')
-
-    if expose_code != 0 and not parsed_expose['url'] and 'already running' not in expose_output.lower():
-        # One clean reset & retry in case a stale rc-tunnel/frpc state caused a transient error.
-        _run_rc_command([rc_binary, 'stop'], stop_log, timeout=20.0)
-        time.sleep(0.5)
-        expose_code, expose_output, live_proc = _run_rc_command(
-            [rc_binary, 'expose', '--port', '8000'], log_file, timeout=45.0, wait_for_url=True
-        )
-        parsed_expose = _parse_rc_tunnel_output(expose_output)
-        if expose_code == 0 and not parsed_expose['url']:
-            parsed_fallback, fallback_output = _poll_rc_status_url(work, rc_binary)
-            if parsed_fallback['url']:
-                parsed_expose = parsed_fallback
-                if fallback_output:
-                    log_file.write_text((expose_output + '\n' + fallback_output).strip() + '\n', encoding='utf-8')
-
-    if expose_code != 0 or not parsed_expose['url']:
-        if live_proc is not None:
-            from colab.start_services import stop_process
-            stop_process(live_proc)
-        pid_file.unlink(missing_ok=True)
-        receipt.unlink(missing_ok=True)
-        snippet = _strip_ansi(expose_output)[-400:]
-        detail = f' ({snippet})' if snippet else ''
-        raise RuntimeError(f'rc-tunnel failed (code {expose_code}); see private tunnel.log{detail}')
-
-    _save_rc_receipt(receipt, pid_file, parsed_expose)
-    print(f"tunnel ready: {parsed_expose['url']}", flush=True)
+    parsed = _parse_rc_tunnel_output(output)
+    if parsed['ambiguous'] or parsed['local_port'] not in (None, 8000):
+        raise RuntimeError('rc-tunnel 返回的端口或地址与 8000 端口转发不符，已保留原隧道。')
+    if code != 0 or not parsed['url'] or parsed['inactive'] or 'already running' in output.lower():
+        # A detached child may become ready after expose exits. Only reuse a
+        # port-confirmed active tunnel, including after an already-running race.
+        for attempt in range(5 if code in (None, 0) else 1):
+            if attempt:
+                time.sleep(0.5)
+            parsed = _rc_status(work, rc_binary)
+            if parsed:
+                break
+        else:
+            raise RuntimeError(f'rc-tunnel failed (code {code}); see private tunnel.log')
+    _save_rc_receipt(receipt, pid_file, parsed)
+    print(f"tunnel ready: {parsed['url']}", flush=True)
     return live_proc
 
 

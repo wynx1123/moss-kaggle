@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles, ListOrdered, Layers, Image as ImageIcon, Cpu, Palette, LogOut,
-  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity,
+  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity, FileCode2,
 } from 'lucide-react';
 import {
   StudioApi,
@@ -14,7 +14,8 @@ import {
 } from './api.js';
 import { MOSS_PROFILES, parseAndExpandSeeds } from './mossPresets.js';
 import { buildLoraOverridesPayload, buildStoryboardLoraPayload, mergeWorkflowLoraSlots } from './loraSlots.js';
-import { appendTagDedup, applyArtistPrompt, applyStyleTemplate } from './promptTools.js';
+import { preflightLoras } from './civitaiLora.js';
+import { appendTagDedup, applyArtistPrompt, applyStyleTemplate, resolveArtistReuse } from './promptTools.js';
 import {
   createRecentResultsController,
   extractRecentFilename,
@@ -25,6 +26,9 @@ import {
 import DrawPage from './pages/DrawPage.jsx';
 import VideoPage from './pages/VideoPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
+import ExternalImages from './pages/ExternalImages.jsx';
+import ExternalSettings from './components/ExternalSettings.jsx';
+import { services } from './externalApi.js';
 import CharacterCards from './components/CharacterCards.jsx';
 import { creativePrompt, normalizeWorkflowForm } from './studioUtils.js';
 import { isVideoMedia } from './mediaUtils.js';
@@ -33,6 +37,8 @@ import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
 import EnginePage from './pages/EnginePage.jsx';
 import ProbePage from './pages/ProbePage.jsx';
+import TemplatesPage from './pages/TemplatesPage.jsx';
+import { llmTemplates, platformTemplates, providerLabels } from './notebookChannels.js';
 import MossLayoutModal from './components/MossLayoutModal.jsx';
 import BatchParserModal from './components/BatchParserModal.jsx';
 import PromptLibraryDrawer from './components/PromptLibraryDrawer.jsx';
@@ -47,13 +53,6 @@ const DRAFT_KEY = 'koma.studio.draft.v2';
 const ARTIST_SEL_KEY = 'koma.artist.selected.v2';
 const MEDIA_NODE_KEY = 'koma.route.media_node.v1';
 const LLM_NODE_KEY = 'koma.route.llm_node.v1';
-const CHANNEL_TABS = [
-  { id: 'kaggle', label: 'Kaggle' },
-  { id: 'colab', label: 'Colab' },
-  { id: 'modelscope', label: '魔搭' },
-  { id: 'amd', label: 'AMD' },
-];
-
 const DEFAULT_FORM = {
   mode: 'txt2img',
   prompt: '',
@@ -86,14 +85,33 @@ export default function App() {
 
   const [tab, setTab] = useState('draw');
   const [creationMode, setCreationMode] = useState('image');
+  const [external, setExternal] = useState(null);
+  const [externalError, setExternalError] = useState('');
+  const [externalOpen, setExternalOpen] = useState(false);
+  const [externalCount, setExternalCount] = useState(0);
+  const [routes, setRoutes] = useState({ image: false, chat: false });
+  const externalImage = routes.image && external?.image;
+  const externalChat = routes.chat && external?.chat;
+  useEffect(() => {
+    let active = true;
+    StudioApi.getExternal().then(data => { if (active) setExternal(data); })
+      .catch(error => { if (active) setExternalError(error.message); });
+    return () => { active = false; };
+  }, []);
   const [mediaIntent, setMediaIntent] = useState(null);
   const [batchSource, setBatchSource] = useState('');
   const [characterCard, setCharacterCard] = useState(null);
+  const [prefillLlmTemplate, setPrefillLlmTemplate] = useState(null);
   const [form, setForm] = useState(loadDraft);
   const [initImage, setInitImage] = useState('');
   const [editParent, setEditParent] = useState(null);
   const [maskImage, setMaskImage] = useState('');
-  const [loraSlots, setLoraSlots] = useState([]);
+  const [workflowSlots, setWorkflowSlots] = useState([]);
+  const [loraDraft, setLoraDraft] = useState(null);
+  const loraSlots = loraDraft?.slots || workflowSlots;
+  const setLoraSlots = loraDraft
+    ? update => setLoraDraft(previous => previous && { ...previous, slots: update(previous.slots) })
+    : setWorkflowSlots;
   const [profileId, setProfileId] = useState('dmd8');
   const [tier, setTier] = useState('std');
   const [undoPrompt, setUndoPrompt] = useState(null);
@@ -111,6 +129,7 @@ export default function App() {
   });
   const [switchingProvider, setSwitchingProvider] = useState(false);
   const [workflowState, setWorkflowState] = useState({ names: [], active: null, online: false, runtime_verified: false, sync_state: 'builtin' });
+  const drawWorkflow = loraDraft ? { ...workflowState, active: loraDraft.wf, workflow_hash: loraDraft.hash, draft: true } : workflowState;
 
   const [artistEntries, setArtistEntries] = useState([]);
   const [artistRevision, setArtistRevision] = useState(0);
@@ -118,6 +137,13 @@ export default function App() {
   const [selectedArtistId, setSelectedArtistId] = useState(() => {
     try { return localStorage.getItem(ARTIST_SEL_KEY) || null; } catch { return null; }
   });
+  const selectArtist = useCallback((id) => {
+    setSelectedArtistId(id);
+    try {
+      if (id) localStorage.setItem(ARTIST_SEL_KEY, id);
+      else localStorage.removeItem(ARTIST_SEL_KEY);
+    } catch {}
+  }, []);
 
   const [galleryItems, setGalleryItems] = useState([]);
   const [galleryProjects, setGalleryProjects] = useState([]);
@@ -214,9 +240,9 @@ export default function App() {
       if (wf.active) {
         const rep = await StudioApi.checkWorkflow({ name: wf.active }).catch(() => null);
         const slots = rep?.lora_slots || rep?.report?.lora_slots || [];
-        setLoraSlots((prev) => mergeWorkflowLoraSlots(slots, prev));
+        setWorkflowSlots((prev) => mergeWorkflowLoraSlots(slots, prev));
       } else {
-        setLoraSlots((prev) => mergeWorkflowLoraSlots([], prev));
+        setWorkflowSlots((prev) => mergeWorkflowLoraSlots([], prev));
       }
     } catch {}
   }, []);
@@ -397,7 +423,7 @@ export default function App() {
       return;
     }
     if (!status?.single_panel_switch && !engineSetup?.editable) {
-      addToast(`当前部署仅启用了 ${currentProvider === 'colab' ? 'Colab' : 'Kaggle'}，请前往引擎配置页启用双平台`, 'bad');
+      addToast(`当前部署仅启用了 ${providerLabels[currentProvider] || currentProvider}，请前往引擎配置页启用双平台`, 'bad');
       setTab('engine');
       return;
     }
@@ -508,13 +534,22 @@ export default function App() {
   };
 
   // Enqueue frozen snapshot jobs (prefers server-side persistent queue so jobs survive refresh/offline)
-  const enqueueSnapshots = useCallback(async (snapshots) => {
+  const enqueueSnapshots = useCallback(async (snapshots, slots = [], draft = false) => {
     const workflowForms = new Map();
-    for (const wf of new Set(snapshots.map(snapshot => snapshot.wf).filter(Boolean))) {
+    const managedLoras = slots.some(slot => slot.civitai && slot.enabled);
+    if (draft && !managedLoras) {
+      throw new Error('临时工作流需要启用已核验的 LoRA，或先恢复原工作流');
+    }
+    for (const wf of new Set(snapshots.filter(snapshot => !managedLoras && !snapshot.lora_context).map(snapshot => snapshot.wf).filter(Boolean))) {
       try { workflowForms.set(wf, normalizeWorkflowForm(await StudioApi.getWorkflowForm(wf)).values); }
       catch { /* Older GPU runtimes retain their saved workflow inputs. */ }
     }
     snapshots = snapshots.map(snapshot => ({ ...snapshot, ...(workflowForms.has(snapshot.wf) ? { workflow_values: workflowForms.get(snapshot.wf) } : {}) }));
+    try {
+      snapshots = await preflightLoras(snapshots, slots, durableQueue);
+    } catch (failure) {
+      throw new Error(`LoRA 核验失败 · ${failure.message}`);
+    }
     if (durableQueue) {
       try {
         const res = await StudioApi.enqueueQueue(
@@ -533,8 +568,7 @@ export default function App() {
         );
         return;
       } catch (err) {
-        addToast('服务端队列提交失败：' + err.message, 'bad');
-        return;
+        throw new Error('服务端队列提交失败：' + err.message);
       }
     }
     const created = snapshots.map((snap, idx) => ({
@@ -571,7 +605,7 @@ export default function App() {
           ? '局部重绘'
           : mode === 'img2img'
             ? '图生图'
-            : (workflowState.active || 'Koma 生图'),
+            : (drawWorkflow.active || 'Koma 生图'),
       mode,
       prompt: finalPrompt,
       basePrompt: form.prompt.trim(),
@@ -589,11 +623,11 @@ export default function App() {
       seed: itemSeed,
       upscale: Boolean(form.upscale),
       artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
-      wf: workflowState.active || null,
+      wf: drawWorkflow.active || null,
       ...(mediaNodeId ? { route_requirements: { node_id: mediaNodeId, mode: 'image' } } : {}),
       ...(mode !== 'txt2img' && editParent ? { parent_id: editParent, operation: mode } : { operation: form.upscale ? 'upscale' : 'txt2img' }),
     }));
-    enqueueSnapshots(batch);
+    void enqueueSnapshots(batch, loraSlots, drawWorkflow.draft).catch(err => addToast(err.message, 'bad'));
   };
 
   const handleSendToMedia = (item, kind = 'video') => {
@@ -660,6 +694,7 @@ export default function App() {
         body.grow_mask_by = snap.grow_mask_by ?? 6;
       }
       if (Array.isArray(snap.loras) && snap.loras.length) body.loras = snap.loras;
+      if (snap.lora_context) body.lora_context = snap.lora_context;
       if (snap.seed) body.seed = snap.seed;
       if (snap.workflow_values) body.workflow_values = snap.workflow_values;
 
@@ -714,20 +749,10 @@ export default function App() {
             upscale: imageItem.upscale,
             t: imageItem.t,
           })
-            .then(async () => {
+            .then(async saved => {
               await refreshGallery();
-              const cfg = cloudConfigRef.current;
-              if (cfg?.enabled && cfg?.auto_sync) {
-                try {
-                  const pushed = await StudioApi.pushToCloudGallery({ provider, name: filename });
-                  if (pushed?.ok || pushed?.url) {
-                    addToast('已自动推送到云端图库 (JSimages)', 'good');
-                    await refreshGallery();
-                  }
-                } catch (cloudErr) {
-                  addToast('云端自动同步失败：' + cloudErr.message, 'bad');
-                }
-              }
+              if (saved.item?.cloud_url) addToast('已自动推送到云端图库 (JSimages)', 'good');
+              if (saved.item?.cloud_sync_failed) addToast('云端同步失败，可从图库重新推送', 'bad');
             })
             .catch(() => {});
         }
@@ -853,7 +878,7 @@ export default function App() {
       }
       return;
     }
-    void enqueueSnapshots([job.snapshot]);
+    void enqueueSnapshots([job.snapshot]).catch(err => addToast(err.message, 'bad'));
   };
 
   const handleClearFinishedJobs = async () => {
@@ -897,11 +922,13 @@ export default function App() {
       setEditParent(item.provider + ':' + item.name);
       setMaskImage('');
       const [w, h] = String(item.size || '').split('x').map(Number);
+      const { prompt, artistId } = resolveArtistReuse(item, artistEntries);
+      if (prompt) selectArtist(artistId);
       setForm((prev) => ({
         ...prev,
         mode: targetMode,
         denoise: targetMode === 'inpaint' ? 0.85 : 0.72,
-        prompt: item.basePrompt || item.prompt || prev.prompt,
+        prompt: prompt || prev.prompt,
         negative_prompt: item.neg ?? prev.negative_prompt,
         width: Number.isFinite(w) && w >= 256 ? w : prev.width,
         height: Number.isFinite(h) && h >= 256 ? h : prev.height,
@@ -913,7 +940,7 @@ export default function App() {
     } catch (err) {
       addToast('加载原图失败：' + err.message, 'bad');
     }
-  }, [addToast]);
+  }, [addToast, artistEntries, selectArtist]);
 
   const handleReuseMetadata = (item) => {
     if (item?.job_type === 'video' || item?.job_type === 'seedvr2' || isVideoMedia(item)) {
@@ -923,9 +950,10 @@ export default function App() {
       return;
     }
     const [w, h] = String(item.size || '').split('x').map(Number);
+    const { prompt, artistId } = resolveArtistReuse(item, artistEntries);
     setForm((prev) => ({
       ...prev,
-      prompt: item.basePrompt || item.prompt || prev.prompt,
+      prompt: prompt || prev.prompt,
       negative_prompt: item.neg ?? item.negative_prompt ?? prev.negative_prompt,
       width: Number.isFinite(w) && w >= 256 ? w : (item.width || prev.width),
       height: Number.isFinite(h) && h >= 256 ? h : (item.height || prev.height),
@@ -935,9 +963,7 @@ export default function App() {
       seed: item.seed ? String(item.seed) : '',
       upscale: Boolean(item.upscale),
     }));
-    if (item.artist?.id && artistEntries.some((a) => a.id === item.artist.id)) {
-      setSelectedArtistId(item.artist.id);
-    }
+    selectArtist(artistId);
     setTab('draw');
     addToast('已复用全部参数到绘图台', 'good');
     setCreationMode('image');
@@ -1214,11 +1240,7 @@ export default function App() {
     const res = await StudioApi.saveArtistLibrary(nextEntries, artistRevision);
     setArtistEntries(res.entries || nextEntries);
     setArtistRevision(res.revision ?? artistRevision + 1);
-    setSelectedArtistId(nextSelectedId);
-    try {
-      if (nextSelectedId) localStorage.setItem(ARTIST_SEL_KEY, nextSelectedId);
-      else localStorage.removeItem(ARTIST_SEL_KEY);
-    } catch {}
+    selectArtist(nextSelectedId);
   };
 
   const handlePowerAction = async (action) => {
@@ -1243,10 +1265,16 @@ export default function App() {
     }
   };
 
+  const templateCount = useMemo(
+    () => llmTemplates.length + platformTemplates.reduce((sum, p) => sum + (p.recipes?.length || 0), 0),
+    [],
+  );
+
   const navItems = [
-    { id: 'draw', label: '绘图台', icon: Sparkles },
+    { id: 'draw', label: '创作台', icon: Sparkles },
     { id: 'queue', label: '任务队列', icon: ListOrdered, badge: (activeJob ? 1 : 0) + queuedCount || null },
     { id: 'workflows', label: '工作流', icon: Layers, badge: workflowState.names?.length || null },
+    { id: 'templates', label: '模板库', icon: FileCode2, badge: templateCount || null },
     { id: 'gallery', label: '作品图库', icon: ImageIcon, badge: galleryItems.length || null },
     { id: 'probe', label: '负载探针', icon: Activity },
     { id: 'engine', label: 'GPU 引擎', icon: Cpu },
@@ -1256,7 +1284,20 @@ export default function App() {
   const phaseShort = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.phaseLabel)
     ? window.KomaRuntimeStatus.phaseLabel(status || {}, edgeConfig)
     : ({ ready: '就绪', off: '已关机', booting: '开机中', deploying: '部署中', stopping: '停止中', error: '异常' }[phase] || '检查中');
-  const activeChannelId = notebookEntry?.provider || currentProvider;
+  const direct = ['local', 'amd', 'modelscope'].includes(currentProvider) && status?.runtime_managed === false;
+  const initialView = useRef(false);
+  useEffect(() => {
+    if (initialView.current || phase === 'checking') return;
+    if (direct) {
+      if (phase !== 'ready') return;
+      if (status.llm_ready && !status.comfy_ready) setCreationMode('chat');
+    } else {
+      if (!engineSetup && !isCloudflare) return;
+      if (tab === 'draw' && phase === 'off' && engineSetup?.editable && !engineSetup.force_url
+        && !engineSetup[currentProvider]?.configured && !poolNodes.length) setTab('engine');
+    }
+    initialView.current = true;
+  }, [direct, currentProvider, engineSetup, isCloudflare, phase, status, poolNodes.length, tab]);
   const onlinePoolNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && n.health?.online), [poolNodes]);
   const totalOnlineMachines = (phase === 'ready' ? 1 : 0) + onlinePoolNodes.length;
   const mediaSelectableNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && ((n.capabilities || []).includes('image') || (n.capabilities || []).includes('video'))), [poolNodes]);
@@ -1264,6 +1305,11 @@ export default function App() {
 
   return (
     <div className="ms-shell">
+      {externalOpen && <ExternalSettings config={external} error={externalError} onClose={() => setExternalOpen(false)} onSave={(kind, item) => {
+        setExternal(previous => ({ ...previous, [kind]: item }));
+        setRoutes(previous => ({ ...previous, [kind]: false }));
+        addToast(item ? '已保存，请在创作页选择外部服务' : '已移除外部服务', 'good');
+      }}/>}
       {/* Desktop Sidebar */}
       <aside className="ms-sidebar">
         <div className="ms-brand">
@@ -1274,48 +1320,19 @@ export default function App() {
           <span className="ms-ver-pill">v2.3</span>
         </div>
 
-        {/* Unified 4-Channel Switcher (coexisting multi-platform machines) */}
-        <div className="ms-provider-switch ms-provider-switch-4" role="navigation" aria-label="四大算力渠道切换">
-          {CHANNEL_TABS.map(({ id, label }) => {
-            const href = (id === 'kaggle' || id === 'colab') ? providerLinks[id] : '';
-            const active = activeChannelId === id;
-            const hasOnline = (id === currentProvider && phase === 'ready')
-              || onlinePoolNodes.some(n => n.provider === id);
-            return href && id !== currentProvider ? (
-              <a key={id} href={href} className={`ms-provider-btn ${active ? 'active' : ''}`}>
-                {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
-                {label}
-              </a>
-            ) : (
-              <button
-                key={id}
-                type="button"
-                className={`ms-provider-btn ${active ? 'active' : ''}`}
-                disabled={switchingProvider && (id === 'kaggle' || id === 'colab')}
-                onClick={() => handleSelectChannel(id)}
-              >
-                {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
-                {label}
-              </button>
-            );
-          })}
-        </div>
-
         {/* Multi-Platform Live Status Pill */}
         <div className="ms-gpu-pill" onClick={() => setTab(onlinePoolNodes.length > 0 ? 'probe' : 'engine')} style={{ cursor: 'pointer' }}>
           <div className="ms-gpu-pill-top">
             <span className="ms-row" style={{ gap: 6 }}>
               <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} />
-              {totalOnlineMachines > 0
-                ? `多平台在线 (${totalOnlineMachines})`
-                : (currentProvider === 'colab' ? 'Colab GPU' : 'Kaggle GPU')}
+              {totalOnlineMachines > 1 ? totalOnlineMachines + ' 台在线' : onlinePoolNodes[0]?.name || providerLabels[currentProvider] || currentProvider}
             </span>
-            <span className="ms-tag">{totalOnlineMachines > 0 ? '并行就绪' : phaseShort}</span>
+            <span className="ms-tag">{totalOnlineMachines > 0 ? '在线' : phaseShort}</span>
           </div>
           <span className="ms-gpu-pill-sub">
-            {totalOnlineMachines > 0
+            {totalOnlineMachines > 1
               ? [
-                  ...(phase === 'ready' ? [currentProvider === 'colab' ? 'Colab' : 'Kaggle'] : []),
+                  ...(phase === 'ready' ? [providerLabels[currentProvider] || currentProvider] : []),
                   ...onlinePoolNodes.map(n => n.name),
                 ].join(' · ')
               : (status?.detail || (phase === 'off' ? '点击进入引擎页启动或接入节点' : '实时状态已同步'))}
@@ -1343,6 +1360,7 @@ export default function App() {
 
         {/* Footer Shortcuts */}
         <div className="ms-sidebar-foot">
+          <button className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setExternalOpen(true)}><Sliders size={14}/> 外部 API 设置</button>
           <div className="ms-foot-row">
             <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={openAppearance}>
               <Palette size={14} /> 主题壁纸
@@ -1365,32 +1383,9 @@ export default function App() {
       <header className="ms-mobile-header">
         <div className="ms-row" style={{ gap: 8, minWidth: 0 }}>
           <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>Koma</strong>
-          <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
-            {CHANNEL_TABS.map(({ id, label }) => {
-              const href = (id === 'kaggle' || id === 'colab') ? providerLinks[id] : '';
-              const active = activeChannelId === id;
-              const hasOnline = (id === currentProvider && phase === 'ready')
-                || onlinePoolNodes.some(n => n.provider === id);
-              return href && id !== currentProvider ? (
-                <a key={id} href={href} className={`ms-provider-btn ${active ? 'active' : ''}`} style={{ padding: '3px 7px', fontSize: '0.72rem' }}>
-                  {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
-                  {label}
-                </a>
-              ) : (
-                <button
-                  key={id}
-                  type="button"
-                  className={`ms-provider-btn ${active ? 'active' : ''}`}
-                  style={{ padding: '3px 7px', fontSize: '0.72rem' }}
-                  disabled={switchingProvider && (id === 'kaggle' || id === 'colab')}
-                  onClick={() => handleSelectChannel(id)}
-                >
-                  {hasOnline && <span className="ms-dot ready" style={{ width: 5, height: 5 }} />}
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+          <button className="ms-btn ms-btn-ghost ms-btn-sm" type="button" onClick={() => setTab('engine')}>
+            <Cpu size={14} /> {providerLabels[notebookEntry?.provider || currentProvider] || currentProvider}
+          </button>
         </div>
         <div className="ms-row" style={{ gap: 5 }}>
           <button
@@ -1402,6 +1397,7 @@ export default function App() {
             <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} style={{ width: 6, height: 6 }} />
             {totalOnlineMachines > 0 ? `${totalOnlineMachines} 台在线` : phaseShort}
           </button>
+          <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setExternalOpen(true)} aria-label="外部 API 设置">API</button>
           <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" style={{ padding: 5 }} onClick={openAppearance} aria-label="外观设置">
             <Palette size={15} />
           </button>
@@ -1419,12 +1415,20 @@ export default function App() {
                 </button>
               ))}
             </div>
-            <div className="ms-route-bar" aria-label="多平台并行算力分配">
+            {['chat', 'image'].includes(creationMode) && <div className="ms-route-bar">
+              {external?.[creationMode] && <label className="ms-route-picker"><span>{creationMode === 'chat' ? '对话' : '生图'}来源</span>
+                <select className="ms-select" value={routes[creationMode] ? 'external' : 'node'} onChange={event => setRoutes({ ...routes, [creationMode]: event.target.value === 'external' })}>
+                  <option value="node">平台节点</option>
+                  <option value="external">{services[creationMode][external[creationMode].protocol][0]} · {external[creationMode].model}</option>
+                </select></label>}
+              <button className="ms-btn ms-btn-sm" onClick={() => setExternalOpen(true)}><Sliders size={13}/> 外部 API{externalCount ? ` · ${externalCount} 张处理中` : ''}</button>
+            </div>}
+            {poolNodes.length > 0 && !routes[creationMode] && <div className="ms-route-bar" aria-label="多平台并行算力分配">
               <label className="ms-route-picker">
                 <span>生图/视频</span>
                 <select className="ms-select" value={mediaNodeId} onChange={e => selectMediaNode(e.target.value)}>
                   <option value="">自动调度（默认）</option>
-                  <option value="primary">主引擎 · {currentProvider === 'colab' ? 'Colab' : 'Kaggle'}{phase === 'ready' ? '（在线）' : ''}</option>
+                  <option value="primary">主引擎 · {providerLabels[currentProvider] || currentProvider}{phase === 'ready' ? '（在线）' : ''}</option>
                   {mediaSelectableNodes.map(n => (
                     <option key={n.id} value={n.id}>
                       {n.name}{n.health?.online ? `（在线 · ${n.health?.vram_total_gb ?? n.health?.vram_gb ?? n.vram_gb ?? 0}G）` : '（离线）'}
@@ -1436,7 +1440,7 @@ export default function App() {
                 <span>LLM 对话</span>
                 <select className="ms-select" value={llmNodeId} onChange={e => selectLlmNode(e.target.value)}>
                   <option value="">自动调度（默认）</option>
-                  <option value="primary">主引擎 · {currentProvider === 'colab' ? 'Colab' : 'Kaggle'}{phase === 'ready' ? '（在线）' : ''}</option>
+                  <option value="primary">主引擎 · {providerLabels[currentProvider] || currentProvider}{phase === 'ready' ? '（在线）' : ''}</option>
                   {llmSelectableNodes.map(n => (
                     <option key={n.id} value={n.id}>
                       {n.name}{n.health?.online ? '（在线）' : '（离线）'}
@@ -1444,13 +1448,24 @@ export default function App() {
                   ))}
                 </select>
               </label>
-            </div>
+            </div>}
           </div>
         )}
-        {tab === 'draw' && creationMode !== 'chat' && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
-        {tab === 'draw' && creationMode === 'chat' && <ChatPage llmNodeId={llmNodeId} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>}
+        {tab === 'draw' && creationMode !== 'chat' && !routes[creationMode] && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
+        {tab === 'draw' && creationMode === 'chat' && <div className={externalChat ? 'ms-external-chat' : ''}>
+          {externalChat && <p className="ms-alert info">本次对话的历史和附件会发送至 {externalChat.base_url} · {externalChat.model}</p>}
+          <ChatPage external={externalChat} llmNodeId={llmNodeId} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
+        </div>}
+        <ExternalImages visible={tab === 'draw' && creationMode === 'image' && Boolean(externalImage)} config={external?.image}
+          form={form} setForm={setForm} onCount={setExternalCount} onCloud={() => setCloudModalOpen(true)} cloud={cloudGalleryConfig}
+          onOpen={item => setLightboxItem(hydrateGalleryItem(item))} onSaved={item => {
+            const image = hydrateGalleryItem(item);
+            setLatestImage(image);
+            setSessionHistory(previous => mergeSingleResultIntoHistory(previous, image, { maxItems: 30 }));
+            void refreshGallery();
+          }}/>
         {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
-        {tab === 'draw' && creationMode === 'image' && (
+        {tab === 'draw' && creationMode === 'image' && !externalImage && (
           <DrawPage
             form={form}
             setForm={setForm}
@@ -1460,20 +1475,23 @@ export default function App() {
             setMaskImage={setMaskImage}
             loraSlots={loraSlots}
             setLoraSlots={setLoraSlots}
+            nodeId={mediaNodeId}
+            nodeName={mediaSelectableNodes.find(node => node.id === mediaNodeId)?.name || (mediaNodeId && mediaNodeId !== 'primary' ? mediaNodeId : '主引擎')}
+            onWorkflowAdded={name => setWorkflowState(previous => ({
+              ...previous, names: [...new Set([...previous.names, name])],
+            }))}
+            onUseLoraWorkflow={slot => {
+              setLoraDraft(slot ? { wf: slot.civitai.wf, hash: slot.civitai.workflow_hash, slots: [slot] } : null);
+              addToast(slot ? `已将「${slot.civitai.name}」加入本次「${slot.civitai.wf || '内置 MOSS'}」工作流` : '已恢复原工作流与槽位', 'good');
+            }}
             profileId={profileId}
             onSelectProfile={handleSelectProfile}
             tier={tier}
             setTier={setTier}
             artistEntries={artistEntries}
             selectedArtistId={selectedArtistId}
-            onSelectArtist={(id) => {
-              setSelectedArtistId(id);
-              try {
-                if (id) localStorage.setItem(ARTIST_SEL_KEY, id);
-                else localStorage.removeItem(ARTIST_SEL_KEY);
-              } catch {}
-            }}
-            workflowState={workflowState}
+            onSelectArtist={selectArtist}
+            workflowState={drawWorkflow}
             activeJob={activeJob}
             queueCount={queuedCount}
             latestImage={isVideoMedia(latestImage) ? null : latestImage}
@@ -1559,8 +1577,29 @@ export default function App() {
           />
         )}
 
+        {tab === 'templates' && (
+          <TemplatesPage
+            onToast={addToast}
+            onGoEngine={() => setTab('engine')}
+            onApplyTemplateToEngine={(tpl) => {
+              setPrefillLlmTemplate({ ...tpl, _token: Date.now() });
+              setTab('engine');
+              addToast(`已将「${tpl.model || tpl.id}」填入 GPU 引擎大模型配置`, 'good');
+            }}
+          />
+        )}
+
         {tab === 'engine' && (
           <EnginePage
+            onExternalSettings={() => setExternalOpen(true)}
+            onCreate={(mode, nodeId = '') => {
+              setRoutes(previous => ({ ...previous, [mode]: false }));
+              if (mode === 'chat') selectLlmNode(nodeId);
+              else selectMediaNode(nodeId);
+              setCreationMode(mode);
+              setTab('draw');
+              void refreshStatus();
+            }}
             notebookEntry={notebookEntry}
             onCloseNotebook={() => setNotebookEntry(null)}
             onSelectNotebook={setNotebookEntry}
@@ -1568,6 +1607,8 @@ export default function App() {
             onOpenProbe={() => setTab('probe')}
             onOpenDownload={(node) => setDownloadNode(node)}
             onOpenDrive={() => setDriveModalNodes([])}
+            onOpenTemplates={() => setTab('templates')}
+            prefillLlmTemplate={prefillLlmTemplate}
             status={status}
             powerData={powerData}
             edgeConfig={edgeConfig}
@@ -1670,14 +1711,14 @@ export default function App() {
           const reference = characterCard?.reference_images?.[0];
           if (reference) {
             const item = galleryItems.find(entry => entry.provider === reference.provider && entry.name === reference.name);
-            if (!item?.url || isVideoMedia(item)) { addToast('角色卡参考图不可用，请重新挂载角色卡', 'bad'); return; }
+            if (!item?.url || isVideoMedia(item)) throw new Error('角色卡参考图不可用，请重新挂载角色卡');
             try {
               const response = await fetch(item.url, { credentials: 'same-origin' });
               if (!response.ok) throw new Error('HTTP ' + response.status);
               const blob = await response.blob();
               referenceImage = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result || '')); reader.onerror = () => reject(new Error('读取参考图失败')); reader.readAsDataURL(blob); });
               referenceParent = reference.provider + ':' + reference.name;
-            } catch (failure) { addToast('载入分镜角色参考图失败：' + failure.message, 'bad'); return; }
+            } catch (failure) { throw new Error('载入分镜角色参考图失败：' + failure.message); }
           }
           const artist = artistEntries.find((a) => a.id === selectedArtistId) || null;
           const snapshots = items.map((it) => ({
@@ -1693,12 +1734,12 @@ export default function App() {
             seed: it.seed || '',
             upscale: Boolean(it.upscale),
             artist: artist ? { id: artist.id, name: artist.name, prompt: artist.prompt } : null,
-            wf: workflowState.active || null,
+            wf: drawWorkflow.active || null,
             loras: buildStoryboardLoraPayload(loraSlots, characterCard),
             ...(mediaNodeId ? { route_requirements: { node_id: mediaNodeId, mode: 'image' } } : {}),
             ...(referenceImage ? { mode: 'img2img', init_image: referenceImage, denoise: Number(form.denoise ?? 0.72), parent_id: referenceParent, operation: 'img2img' } : { operation: 'txt2img' }),
           }));
-          enqueueSnapshots(snapshots);
+          await enqueueSnapshots(snapshots, loraSlots, drawWorkflow.draft);
           setTab('queue');
         }}
       />
@@ -1737,13 +1778,7 @@ export default function App() {
         selectedId={selectedArtistId}
         syncNote={artistSyncNote}
         onClose={() => setArtistsOpen(false)}
-        onSelect={(id) => {
-          setSelectedArtistId(id);
-          try {
-            if (id) localStorage.setItem(ARTIST_SEL_KEY, id);
-            else localStorage.removeItem(ARTIST_SEL_KEY);
-          } catch {}
-        }}
+        onSelect={selectArtist}
         onSaveEntries={handleSaveArtistEntries}
         onToast={addToast}
       />

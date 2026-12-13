@@ -97,7 +97,7 @@ export async function persistGatewayResult(context, result, body = {}) {
     }
     name ??= newName();
     const metadata = generationMetadata(body, { ...(result.metadata ?? {}), seed: item.seed ?? body.seeds?.[index] ?? body.seed ?? body.parameters?.seed ?? null, revised_prompt: item.revised_prompt ?? body.prompt ?? body.input ?? '' });
-    const cached = await cacheImage(context, { name, provider: context.provider, bytes, metadata });
+    const cached = await cacheImage(context, { name, provider: context.provider, bytes, metadata, generated: true });
     item.name = cached.name ?? name;
     item.url = publicUrl(context, item.name);
     item.r2_key = cached.r2_key ?? `images/${context.provider}/${item.name}`;

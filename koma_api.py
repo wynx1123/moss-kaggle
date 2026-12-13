@@ -32,6 +32,7 @@ import asyncio
 import base64
 import collections
 from contextlib import asynccontextmanager
+from functools import lru_cache
 import io
 import hmac
 import json
@@ -39,6 +40,7 @@ import os
 import random
 import re
 import shutil
+import stat
 import time
 import urllib.parse
 import uuid
@@ -289,6 +291,300 @@ def _next_node_id(wf: dict[str, Any]) -> int:
     return highest + 1
 
 
+_CIVITAI_NAME = re.compile(r"(?:.*/)?civ_[0-9]+_[0-9]+_([0-9a-f]{12})\.safetensors", re.I)
+_BASE_LOADERS = {"UNETLoader": "unet_name", "CheckpointLoader": "ckpt_name", "CheckpointLoaderSimple": "ckpt_name"}
+
+
+def _lora_filename(value):
+    if not isinstance(value, str) or len(value) > 260 or value != value.strip():
+        return ""
+    name = value.replace("\\", "/")
+    if (not name.lower().endswith(".safetensors") or re.search(r"[:\x00-\x1f]", name)
+            or any(not part or part.startswith(".") for part in name.split("/"))):
+        return ""
+    return name
+
+
+def _lora_options(info, loader="LoraLoaderModelOnly"):
+    inputs = info.get(loader, {}).get("input", {})
+    spec = inputs.get("required", {}).get("lora_name") or inputs.get("optional", {}).get("lora_name")
+    if not isinstance(spec, list) or not spec:
+        return None
+    choices = spec[0]
+    if choices == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
+        choices = spec[1].get("options")
+    if not isinstance(choices, list):
+        return None
+    return {name for value in choices if (name := _lora_filename(value))}
+
+
+def _lora_enabled(node):
+    for flags in (node, node.get("_meta"), node.get("flags"), node.get("inputs")):
+        if not isinstance(flags, dict):
+            continue
+        if (flags.get("mode", 0) not in (0, "0") or not flags.get("enabled", True)
+                or any(flags.get(key) for key in ("disabled", "muted", "bypass", "bypassed"))):
+            return False
+    return True
+
+
+def _lora_source(graph, link, port=0):
+    if not isinstance(link, list) or len(link) != 2 or type(link[1]) is not int or link[1] != port:
+        return None
+    node = graph.get(str(link[0]))
+    return node if node and _lora_enabled(node) else None
+
+
+def _lora_output_uses(graph, output, sampler_id):
+    if not _lora_enabled(output):
+        return False
+    link = output["inputs"].get("images")
+    seen = set()
+    while node := _lora_source(graph, link):
+        node_id = str(link[0])
+        if node_id in seen:
+            return False
+        seen.add(node_id)
+        kind, inputs = node["class_type"], node["inputs"]
+        if kind in ("VAEDecode", "VAEDecodeTiled"):
+            vae = inputs.get("vae")
+            loader = _lora_source(graph, vae) or _lora_source(graph, vae, 2)
+            if not loader or (loader["class_type"], vae[1]) not in (
+                    ("VAELoader", 0), ("CheckpointLoader", 2), ("CheckpointLoaderSimple", 2)):
+                return False
+            return inputs.get("samples") == [sampler_id, 0]
+        if kind == "ImageUpscaleWithModel":
+            loader = _lora_source(graph, inputs.get("upscale_model"))
+            if not loader or loader["class_type"] != "UpscaleModelLoader":
+                return False
+        elif kind not in ("ImageScale", "ImageScaleBy", "ImageScaleToTotalPixels", "ImageCrop", "ImageSharpen"):
+            return False
+        link = inputs.get("image")
+    return False
+
+
+def _lora_sampling_enabled(graph, sampler):
+    inputs = sampler["inputs"]
+    steps = inputs.get("steps")
+    if not _lora_enabled(sampler) or type(steps) is not int or steps <= 0:
+        return False
+    latent = _lora_source(graph, inputs.get("latent_image"))
+    if not latent or latent["class_type"] not in ("EmptyLatentImage", "EmptySD3LatentImage", "EmptyFlux2LatentImage",
+                                                "VAEEncode", "VAEEncodeForInpaint", "VAEEncodeTiled", "LoadLatent"):
+        return False
+    if sampler["class_type"] == "KSampler":
+        denoise = inputs.get("denoise")
+        return type(denoise) in (int, float) and 0 < denoise <= 1
+    start, end = inputs.get("start_at_step"), inputs.get("end_at_step")
+    return type(start) is int and type(end) is int and 0 <= start < min(steps, end)
+
+
+def _lora_clip_path(graph, link):
+    loaders = set()
+    while node := _lora_source(graph, link, 1):
+        if node["class_type"] in ("CheckpointLoader", "CheckpointLoaderSimple"):
+            return loaders
+        node_id = str(link[0])
+        if node["class_type"] != "LoraLoader" or node_id in loaders:
+            return None
+        loaders.add(node_id)
+        link = node["inputs"].get("clip")
+    node = _lora_source(graph, link)
+    if node and node["class_type"] in ("CLIPLoader", "DualCLIPLoader", "TripleCLIPLoader", "QuadrupleCLIPLoader"):
+        return loaders
+    return None
+
+
+def _lora_weight(value):
+    return type(value) in (int, float) and -4 <= value <= 4
+
+
+def _lora_output_ids(graph):
+    return {key for key, node in graph.items() if node['class_type'] == 'SaveImage'} or {
+        key for key, node in graph.items() if node['class_type'] == 'PreviewImage'}
+
+
+def _lora_branch(graph):
+    samplers = [(node_id, node) for node_id, node in graph.items()
+                if "KSampler" in node["class_type"] or node["class_type"].startswith("SamplerCustom")]
+    if not samplers:
+        return "", [], False, "工作流缺少 KSampler 采样器"
+    if len(samplers) != 1 or samplers[0][1]["class_type"] not in ("KSampler", "KSamplerAdvanced"):
+        return "", [], False, "仅支持单个标准 KSampler 或 KSamplerAdvanced 采样分支"
+    sampler_id, sampler = samplers[0]
+    outputs = _lora_output_ids(graph)
+    if not outputs or not all(_lora_output_uses(graph, graph[key], sampler_id) for key in outputs):
+        return "", [], False, "无法确认采样器经 VAE 解码后连接到有效的图像输出"
+    if not _lora_sampling_enabled(graph, sampler):
+        return "", [], False, "采样器已停用、采样区间无效或缺少有效的潜空间输入"
+    clips, paths = [], []
+    for key in ("positive", "negative"):
+        encoder = _lora_source(graph, sampler["inputs"].get(key))
+        if not encoder or encoder["class_type"] != "CLIPTextEncode":
+            return "", [], False, "无法确认采样器的正负提示词编码分支"
+        clip = encoder["inputs"].get("clip")
+        path = _lora_clip_path(graph, clip)
+        if path is None:
+            return "", [], False, "无法确认提示词编码器连接到有效的 CLIP 输出"
+        clips.append(clip)
+        paths.append(path)
+    can_clip = clips[0] == clips[1]
+    active = []
+    seen = set()
+    link = sampler["inputs"].get("model")
+    while node := _lora_source(graph, link):
+        node_id = str(link[0])
+        if node_id in seen:
+            break
+        seen.add(node_id)
+        kind, inputs = node["class_type"], node["inputs"]
+        if kind in _BASE_LOADERS:
+            if not (paths[0] | paths[1]) <= seen:
+                return "", [], False, "CLIP 与模型分支使用了不同的 LoRA 节点"
+            base = inputs.get(_BASE_LOADERS[kind])
+            if isinstance(base, str) and base.strip() and not re.search(r"%[^%]+%", base):
+                return base.replace("\\", "/"), active[::-1], can_clip, ""
+            break
+        if kind not in ("LoraLoader", "LoraLoaderModelOnly"):
+            break
+        name = inputs.get("lora_name")
+        if not isinstance(name, str) or not name.strip() or re.search(r"%[^%]+%", name):
+            break
+        model_weight = inputs.get("strength_model")
+        clip_weight = inputs.get("strength_clip", 0 if kind == "LoraLoaderModelOnly" else None)
+        if not _lora_weight(model_weight) or not _lora_weight(clip_weight):
+            return "", [], False, "LoRA 模型与 CLIP 权重须为 -4 到 4 的有效数字"
+        if (kind == "LoraLoader" and not any(node_id in path for path in paths)
+                and _lora_clip_path(graph, inputs.get("clip")) is None):
+            return "", [], False, "LoRA 的 CLIP 输入无效或已停用"
+        if clip_weight and not all(node_id in path for path in paths):
+            return "", [], False, "LoRA 的 CLIP 权重未连接到正负提示词编码器"
+        if model_weight or clip_weight:
+            active.append((node_id, inputs))
+        link = inputs.get("model")
+    return "", [], False, "无法沿采样器的模型连线确认底模与 LoRA 挂载位置"
+
+
+def _lora_stat(path):
+    details = path.stat()
+    if not stat.S_ISREG(details.st_mode):
+        raise OSError("LoRA 文件无效")
+    return details.st_size, details.st_dev, details.st_ino, details.st_mtime_ns, details.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def _lora_digest(path, signature):
+    from model_cache import digest
+    value = digest(path)
+    if _lora_stat(path) != signature:
+        raise OSError("LoRA 校验期间文件发生变化")
+    return value
+
+
+def _installed_loras(files, choices):
+    root = MODEL_CACHE.comfy_root / "models" / "loras"
+    pending = {item["sha256"]: item for item in files}
+    matches = {}
+    sizes = {item["size"] for item in files}
+    filenames = {item["filename"].rsplit("/", 1)[-1] for item in files}
+    prefixes = {value[:12] for value in pending}
+
+    def preferred(name):
+        match = _CIVITAI_NAME.fullmatch(name)
+        return name.rsplit("/", 1)[-1] in filenames or (match and match[1].lower() in prefixes)
+
+    candidates = sorted(choices, key=lambda name: (not preferred(name), name)) if files else []
+    remaining = 48
+    for name in candidates[:8192]:
+        if not pending or remaining <= 0:
+            break
+        path = root / name
+        try:
+            signature = _lora_stat(path)
+            if signature[0] not in sizes and not preferred(name):
+                continue
+            remaining -= 1
+            value = _lora_digest(path, signature)
+        except OSError:
+            continue
+        if value in pending:
+            matches[value] = name
+            del pending[value]
+    return [{"sha256": item["sha256"], "lora_name": matches.get(item["sha256"], ""),
+             "available": item["sha256"] in matches} for item in files]
+
+
+def _managed_loras(context, loras, template):
+    expected = {}
+    if context is not None:
+        if context.get("instance") != CLIENT_ID:
+            raise WorkflowError("LoRA 核验节点已切换或重启，请重新检查")
+        if context.get("workflow_hash", "") != (workflow_hash(template) if template else ""):
+            raise WorkflowError("LoRA 所用工作流已变更，请重新检查")
+        files = context.get("files")
+        if not isinstance(files, list) or not 1 <= len(files) <= 16:
+            raise WorkflowError("LoRA 核验记录应含 1–16 个文件")
+        for item in files:
+            name = _lora_filename(item.get("lora_name")) if isinstance(item, dict) else ""
+            value = item.get("sha256") if name else None
+            if not name or name in expected or not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                raise WorkflowError("LoRA 核验记录的文件名或 SHA256 无效")
+            expected[name] = value.lower()
+    managed = {}
+    for item in loras or []:
+        if not item.get("enabled", True):
+            continue
+        name = _lora_filename(item.get("lora_name"))
+        match = _CIVITAI_NAME.fullmatch(name)
+        if name not in expected and not match:
+            continue
+        if not item.get("strength_model", 1):
+            if item.get("strength_clip"):
+                raise WorkflowError("Civitai LoRA 的模型权重为 0，无法单独应用 CLIP 权重")
+            continue
+        original = (template or {}).get(item.get('node_id'), {})
+        inherited = (original.get('class_type') in ('LoraLoader', 'LoraLoaderModelOnly')
+                     and _lora_filename(original['inputs'].get('lora_name')) == name)
+        if name in managed or (context is not None and name not in expected and not inherited):
+            raise WorkflowError("Civitai LoRA 重复或未经本节点核验，请重新检查")
+        if match and name in expected and not expected[name].startswith(match[1].lower()):
+            raise WorkflowError("LoRA 文件名与核验记录的 SHA256 不一致，请重新检查")
+        managed[name] = (item, expected.pop(name) if name in expected else match[1].lower())
+    if expected:
+        raise WorkflowError("LoRA 核验记录与当前启用的槽位不一致，请重新检查")
+    return managed
+
+
+def _check_managed_loras(graph, managed, original_ids, context, info):
+    base, active, can_clip, reason = _lora_branch(graph)
+    if reason:
+        raise WorkflowError(reason)
+    if context is not None and context.get("base_name") != base:
+        raise WorkflowError("LoRA 核验后的实际底模已变更，请重新检查")
+    options = {loader: _lora_options(info, loader) or set() for loader in ("LoraLoaderModelOnly", "LoraLoader")}
+    for name, (item, expected) in managed.items():
+        slot = item.get("node_id")
+        applied = next(((node_id, inputs) for node_id, inputs in active
+                        if (node_id == slot if slot else node_id not in original_ids)
+                        and inputs["lora_name"] == name), None)
+        if not applied:
+            raise WorkflowError("LoRA 没有挂载到最终采样分支，请检查工作流及锁定值")
+        node_id, inputs = applied
+        strength_clip = item.get("strength_clip") or 0
+        if (inputs.get("strength_model") != item.get("strength_model", 1)
+                or inputs.get("strength_clip", 0) != strength_clip or (strength_clip and not can_clip)):
+            raise WorkflowError("LoRA 权重未生效，请检查工作流锁定值和 CLIP 连线")
+        if name not in options[graph[node_id]["class_type"]]:
+            raise WorkflowError("当前 ComfyUI 无法加载所选 LoRA，请重新检查")
+        path = MODEL_CACHE.comfy_root / "models" / "loras" / name
+        try:
+            value = _lora_digest(path, _lora_stat(path))
+        except OSError:
+            raise WorkflowError("LoRA 文件不可用，请重新检查") from None
+        if not value.startswith(expected):
+            raise WorkflowError("LoRA 文件的 SHA256 不符，请重新检查")
+
+
 def apply_lora_overrides(wf: dict[str, Any], loras: list[dict[str, Any]] | None) -> dict[str, Any]:
     """Update independent LoRA slots by node_id and dynamically chain extra enabled LoRAs before KSampler."""
     if not loras:
@@ -366,7 +662,7 @@ def apply_lora_overrides(wf: dict[str, Any], loras: list[dict[str, Any]] | None)
         nid += 1
 
     ks_inputs["model"] = model_src
-    if clip_src is not None:
+    if clip_src is not None and any(item["strength_clip"] for item in extra):
         for cn in clip_nodes:
             wf[cn]["inputs"]["clip"] = clip_src
     return wf
@@ -523,7 +819,7 @@ async def _comfy_gpu_info(comfy_url: str | None = None) -> dict[str, Any]:
     return {}
 
 
-async def _run_once(workflow: dict[str, Any], timeout: float, progress=None, comfy_url: str | None = None) -> bytes:
+async def _run_once(workflow: dict[str, Any], timeout: float, progress=None, comfy_url: str | None = None, output_ids=None) -> bytes:
     target = (comfy_url or COMFY).rstrip("/")
     def observe(event):
         ENGINE_JOB.update(event, updated_at=time.time())
@@ -535,13 +831,13 @@ async def _run_once(workflow: dict[str, Any], timeout: float, progress=None, com
     try:
         if monitor:
             await monitor.start()
-        return await _run_comfy(workflow, timeout, monitor, progress, comfy_url=target)
+        return await _run_comfy(workflow, timeout, monitor, progress, comfy_url=target, output_ids=output_ids)
     finally:
         if monitor:
             await monitor.stop()
 
 
-async def _run_comfy(workflow, timeout, monitor, progress, comfy_url: str | None = None) -> bytes:
+async def _run_comfy(workflow, timeout, monitor, progress, comfy_url: str | None = None, output_ids=None) -> bytes:
     target = (comfy_url or COMFY).rstrip("/")
     async with httpx.AsyncClient(timeout=timeout) as c:
         if progress:
@@ -563,7 +859,7 @@ async def _run_comfy(workflow, timeout, monitor, progress, comfy_url: str | None
             monitor.bind(pid)
 
         try:
-            return await _wait_comfy(c, pid, timeout, monitor, progress, comfy_url=target)
+            return await _wait_comfy(c, pid, timeout, monitor, progress, comfy_url=target, output_ids=output_ids)
         except BaseException:
             # Keep GPU_LOCK until this exact prompt is removed or stopped. A
             # timed-out HTTP caller must not leave an orphan consuming GPU.
@@ -605,7 +901,7 @@ def write_stop_file() -> Path:
     return stop
 
 
-async def _wait_comfy(c, pid, timeout, monitor, progress, comfy_url: str | None = None):
+async def _wait_comfy(c, pid, timeout, monitor, progress, comfy_url: str | None = None, output_ids=None):
     target = (comfy_url or COMFY).rstrip("/")
     deadline = time.monotonic() + timeout
     entry = None
@@ -639,7 +935,9 @@ async def _wait_comfy(c, pid, timeout, monitor, progress, comfy_url: str | None 
     outputs = entry.get("outputs") or {}
     if not isinstance(outputs, dict):
         raise RuntimeError("ComfyUI outputs 返回格式错误")
-    for node in outputs.values():
+    for node_id, node in outputs.items():
+        if output_ids is not None and node_id not in output_ids:
+            continue
         if not isinstance(node, dict) or not isinstance(node.get("images", []), list):
             raise RuntimeError("ComfyUI images 返回格式错误")
         imgs.extend(node.get("images") or [])
@@ -714,6 +1012,7 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
                    init_image: str | None = None, mask_image: str | None = None,
                    denoise: float | None = None, grow_mask_by: int = 6,
                    loras: list[dict[str, Any]] | None = None,
+                   lora_context: dict | None = None,
                    workflow_values: dict | None = None,
                    workflow_bundle: dict | None = None, workflow_name: str | None = None) -> bytes:
     w, h = _round16(width), _round16(height)
@@ -729,14 +1028,17 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
 
     eff_denoise = float(denoise) if denoise is not None else (0.85 if mask_name else (0.72 if init_name else 1.0))
 
-    tpl = normalize_workflow(workflow_bundle)['workflow'] if workflow_bundle else load_active_workflow()
+    tpl = normalize_workflow(workflow_bundle)['workflow'] if workflow_bundle else None
+    if tpl is None and lora_context is None:
+        tpl = load_active_workflow()
+    managed = _managed_loras(lora_context, loras, tpl)
     if workflow_values and tpl is not None:
         from workflow_forms import apply_workflow_values
         async with httpx.AsyncClient(timeout=20) as client:
             reply = await client.get(COMFY+'/object_info')
             reply.raise_for_status()
         tpl = apply_workflow_values({'workflow': tpl}, reply.json(), workflow_values)['workflow']
-    selected_name = workflow_name if workflow_bundle else active_workflow_name()
+    selected_name = workflow_name if workflow_bundle or lora_context is not None else active_workflow_name()
     selected_hash = workflow_hash(tpl) if tpl is not None else None
     if tpl is not None:
         params: dict[str, Any] = {"%prompt%": prompt, "%negative%": negative,
@@ -762,6 +1064,9 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
                             init_image_name=init_name, mask_image_name=mask_name,
                             denoise=eff_denoise, grow_mask_by=grow_mask_by)
 
+    original_ids = set(wf) if managed else None
+    if managed and any(item.get("strength_clip") for item, _ in managed.values()) and not _lora_branch(wf)[2]:
+        raise WorkflowError("工作流不能安全地挂载 CLIP 权重，请将该权重设为 0")
     wf = apply_lora_overrides(wf, loras)
     locked_values = (workflow_bundle or {}).get('locked_values', {})
     if locked_values:
@@ -777,13 +1082,16 @@ async def generate(prompt: str, negative: str, width: int, height: int, steps: i
         progress({"source": "gateway", "phase": "queued" if GPU_LOCK.locked() else "preparing",
                   "current": None, "total": None, "percent": None})
     async with asyncio.timeout(TIMEOUT), _acquire_comfy_port() as comfy_port:
+        if managed:
+            info = await _comfy_object_info(comfy_port)
+            await asyncio.to_thread(_check_managed_loras, wf, managed, original_ids, lora_context, info)
         STATS["requests"] += 1
         t0 = time.time()
         try:
-            if len(COMFY_URLS) > 1:
-                png = await _run_once(wf, TIMEOUT, progress, comfy_url=comfy_port) if progress else await _run_once(wf, TIMEOUT, comfy_url=comfy_port)
-            else:
-                png = await _run_once(wf, TIMEOUT, progress) if progress else await _run_once(wf, TIMEOUT)
+            run_options = {"comfy_url": comfy_port} if len(COMFY_URLS) > 1 else {}
+            if managed:
+                run_options["output_ids"] = _lora_output_ids(wf)
+            png = await _run_once(wf, TIMEOUT, progress, **run_options) if progress else await _run_once(wf, TIMEOUT, **run_options)
             STATS["images"] += 1
             STATS["last_seconds"] = round(time.time() - t0, 2)
             STATS["last_workflow"] = selected_name
@@ -873,9 +1181,26 @@ class GenerationParameters(BaseModel):
     denoise: Annotated[float, Field(ge=0.05, le=1.0)] | None = None
     grow_mask_by: Annotated[int, Field(ge=0, le=64)] = 6
     loras: Annotated[list[LoraOverride], Field(max_length=16)] | None = None
+    lora_context: dict[str, Any] | None = None
     workflow_values: dict[str, Any] | None = None
     workflow_bundle: dict[str, Any] | None = None
     workflow_name: StrictStr | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_managed_weights(cls, raw):
+        if not isinstance(raw, dict) or not isinstance(raw.get("loras"), list):
+            return raw
+        for item in raw["loras"]:
+            if not isinstance(item, dict) or item.get("enabled") is False:
+                continue
+            name = _lora_filename(item.get("lora_name"))
+            if raw.get("lora_context") is None and not _CIVITAI_NAME.fullmatch(name):
+                continue
+            clip = item.get("strength_clip")
+            if not _lora_weight(item.get("strength_model", 1)) or (clip is not None and not _lora_weight(clip)):
+                raise ValueError("LoRA 模型与 CLIP 权重须为 -4 到 4 的有效数字")
+        return raw
 
 
 class OpenAIRequest(GenerationParameters):
@@ -1029,6 +1354,8 @@ async def images_generations(request: Request):
             extra_kwargs["grow_mask_by"] = body["grow_mask_by"]
         if body.get("loras"):
             extra_kwargs["loras"] = body["loras"]
+        if body.get("lora_context") is not None:
+            extra_kwargs["lora_context"] = body["lora_context"]
         if body.get('workflow_values'):
             extra_kwargs['workflow_values'] = body['workflow_values']
         if body.get('workflow_bundle'):
@@ -1125,6 +1452,7 @@ async def images_edits(request: Request):
             init_image=body.get("init_image"), mask_image=body.get("mask_image"),
             denoise=body.get("denoise"), grow_mask_by=body.get("grow_mask_by", 6),
             loras=body.get("loras"),
+            lora_context=body.get("lora_context"),
             workflow_values=body.get('workflow_values'),
             workflow_bundle=body.get('workflow_bundle'), workflow_name=body.get('workflow_name') or body.get('wf'),
         )
@@ -1211,6 +1539,8 @@ async def images_progress_stream(request: Request):
                     extra_kwargs['grow_mask_by'] = body['grow_mask_by']
                 if body.get('loras'):
                     extra_kwargs['loras'] = body['loras']
+                if body.get('lora_context') is not None:
+                    extra_kwargs['lora_context'] = body['lora_context']
                 if body.get('workflow_values'):
                     extra_kwargs['workflow_values'] = body['workflow_values']
                 if body.get('workflow_bundle'):
@@ -1672,14 +2002,77 @@ def saved_bundle(name):
     return normalize_workflow(json.loads(p.read_text(encoding="utf-8")))
 
 
-async def workflow_report(bundle):
+async def _comfy_object_info(comfy_url):
     async with httpx.AsyncClient(timeout=30) as c:
-        response = await c.get(f"{COMFY}/object_info")
+        response = await c.get(f"{comfy_url}/object_info")
         response.raise_for_status()
         info = response.json()
     if not isinstance(info, dict):
         raise WorkflowError("ComfyUI object_info 不是节点字典")
-    return inspect_workflow(bundle, info)
+    return info
+
+
+async def workflow_report(bundle):
+    return inspect_workflow(bundle, await _comfy_object_info(COMFY))
+
+
+def _lora_workflow_status(bundle, info):
+    report = inspect_workflow(bundle, info)
+    for key, label in (("missing_nodes", "缺少节点"), ("missing_models", "缺少模型"),
+                       ("unverified_models", "无法确认模型"), ("invalid_inputs", "工作流参数无效")):
+        if report[key]:
+            detail = " ".join(report[key][0].split())[:120]
+            return False, f"{label} {detail}"
+    return report["ok"], "" if report["ok"] else "无法确认工作流依赖"
+
+
+@app.post("/loras/check")
+async def check_loras(request: Request):
+    check_auth(request)
+    body = await workflow_body(request)
+    files = body.get("files")
+    if not isinstance(files, list) or len(files) > 16:
+        raise WorkflowError("LoRA 核验最多支持 16 个文件")
+    for item in files:
+        if (not isinstance(item, dict) or not _lora_filename(item.get("filename"))
+                or not isinstance(item.get("sha256"), str) or not re.fullmatch(r"[a-fA-F0-9]{64}", item["sha256"])
+                or type(item.get("size")) is not int or not 1 <= item["size"] <= 500 * 1024**3):
+            raise WorkflowError("LoRA 文件须提供相对 .safetensors 文件名、完整 SHA256 和字节数")
+        item["filename"] = _lora_filename(item["filename"])
+        item["sha256"] = item["sha256"].lower()
+    supplied = body.get("workflow")
+    steps = body.get("steps", DEF_STEPS)
+    if type(steps) is not int or not 1 <= steps <= 50:
+        raise WorkflowError("步数须为 1 到 50 的整数")
+    bundle = normalize_workflow(supplied) if supplied is not None else None
+    values = body.get("workflow_values", {})
+    locked = supplied.get("locked_values", {}) if bundle else {}
+    if not isinstance(values, dict) or not isinstance(locked, dict):
+        raise WorkflowError("工作流表单与锁定值须为字典")
+    info = await _comfy_object_info(COMFY)
+    if bundle:
+        from workflow_forms import apply_workflow_values
+        template_hash = workflow_hash(bundle)
+        if values:
+            bundle = apply_workflow_values(bundle, info, values)
+        graph = _sub(bundle["workflow"], {"%lora_strength%": LORA_STR, "%steps%": steps, "%denoise%": 1.0})
+        if locked:
+            graph = apply_workflow_values({"workflow": graph}, info, locked)["workflow"]
+    else:
+        template_hash = ""
+        graph = build_workflow("", "", 1024, 1024, steps, DEF_CFG, 0)
+    effective = {**bundle, "workflow": graph} if bundle else normalize_workflow(graph)
+    workflow_ready, workflow_reason = _lora_workflow_status(effective, info)
+    base, active, can_clip, reason = _lora_branch(graph)
+    choices = _lora_options(info)
+    if choices is None and not reason:
+        reason = "ComfyUI 未提供 LoraLoaderModelOnly 的 LoRA 文件列表"
+    items = await asyncio.to_thread(_installed_loras, files, choices or set())
+    return {"ok": True, "instance": CLIENT_ID, "base_name": base, "workflow_hash": template_hash,
+            "workflow_ready": workflow_ready, "workflow_reason": workflow_reason,
+            "active_loras": [inputs["lora_name"] for _, inputs in active], "can_append": not reason,
+            "can_clip": not reason and can_clip and _lora_options(info, "LoraLoader") is not None,
+            "reason": reason, "free_bytes": shutil.disk_usage(MODEL_CACHE.root).free, "items": items}
 
 
 @app.get("/workflow")

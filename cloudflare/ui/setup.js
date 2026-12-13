@@ -38,7 +38,7 @@
     if (q('colabDualPort')) q('colabDualPort').checked = Boolean(info.providers?.colab?.dual_port);
     renderColabAccounts(info.providers?.colab?.accounts || []);
     q('kaggleKernel').value = info.providers.kaggle.kernel || '';
-    q('modelDataset').value = info.model_dataset;
+    q('modelDataset').value = info.model_dataset === 'huggingface' ? '' : info.model_dataset;
     q('workflowModels').checked = info.model_dataset === '';
     q('modelDataset').disabled = q('workflowModels').checked;
     const ready = Object.values(info.storage).every(Boolean);
@@ -243,14 +243,13 @@
     event.preventDefault(); q('saveSetup').disabled = true; q('setupMessage').textContent = '正在保存…';
     try {
       const values = {
-        KOMA_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim(),
+        KOMA_MODEL_DATASET: q('workflowModels').checked ? '' : q('modelDataset').value.trim() || 'huggingface',
         KOMA_COLAB_ACCELERATOR: q('colabAccelerator')?.value || 'T4',
         KOMA_COLAB_MIN_VRAM_GB: Number(q('colabMinVram')?.value || 0),
         KOMA_COLAB_HIGH_RAM: Boolean(q('colabHighRam')?.checked),
         KOMA_COLAB_AUTO_QUEUE: Boolean(q('colabAutoQueue')?.checked),
         KOMA_DUAL_PORT: Boolean(q('colabDualPort')?.checked),
       };
-      if (!q('workflowModels').checked && !values.KOMA_MODEL_DATASET) throw new Error('请填写模型数据集，或选择只下载当前工作流依赖');
       if (q('kaggleKernel').value.trim()) values.KOMA_KAGGLE_KERNEL = q('kaggleKernel').value.trim();
       if (pending.colab) values.KOMA_COLAB_OAUTH = pending.colab;
       if (pending.kaggle) values.KOMA_KAGGLE_CREDENTIALS = pending.kaggle;

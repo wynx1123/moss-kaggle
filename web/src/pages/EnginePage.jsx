@@ -5,6 +5,7 @@ import {
   Users, Sparkles, Terminal,
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
+import { providerLabels } from '../notebookChannels.js';
 import StudioEngine from '../components/StudioEngine.jsx';
 import NodePool from '../components/NodePool.jsx';
 
@@ -19,6 +20,8 @@ const PHASE_NAMES = {
 };
 
 export default function EnginePage({
+  onExternalSettings,
+  onCreate,
   notebookEntry,
   onCloseNotebook,
   onSelectNotebook,
@@ -26,6 +29,8 @@ export default function EnginePage({
   onOpenProbe,
   onOpenDownload,
   onOpenDrive,
+  onOpenTemplates,
+  prefillLlmTemplate = null,
   status,
   powerData,
   edgeConfig,
@@ -228,7 +233,7 @@ export default function EnginePage({
     if (!engineSetup) return;
     setKaggleUsername(engineSetup.kaggle?.username || '');
     setKernel(engineSetup.kaggle?.kernel || '');
-    setModelDataset(engineSetup.kaggle?.model_dataset || 'parklijie/moss-image-6lora-8step-dmd-models');
+    setModelDataset(engineSetup.kaggle?.model_dataset || 'huggingface');
     setPublicUrl(engineSetup.kaggle?.public_url || '');
     setColabAccel(engineSetup.colab?.accelerator || 'T4');
     setColabHighRam(Boolean(engineSetup.colab?.high_ram));
@@ -284,7 +289,7 @@ export default function EnginePage({
       }
       setKaggleUsername(String(parsed.username));
       setKaggleKey(String(parsed.key));
-      if (!kernel || kernel === 'parklijie/moss-anime-api2') {
+      if (!kernel || kernel === kaggleUsername + '/koma-studio') {
         setKernel(`${parsed.username}/koma-studio`);
       }
       onToast?.(`已读取 kaggle.json（账户：${parsed.username}），请点击「保存配置」生效`, 'good');
@@ -324,7 +329,7 @@ export default function EnginePage({
           payload.kaggle_username = kaggleUsername.trim();
           payload.kaggle_key = kaggleKey.trim();
         }
-        if (kernel.trim()) payload.kernel = kernel.trim();
+        if (kernel.trim() || kaggleUsername.trim()) payload.kernel = kernel.trim() || kaggleUsername.trim() + '/koma-studio';
         if (modelDataset.trim()) payload.model_dataset = modelDataset.trim();
         payload.public_url = publicUrl.trim();
       } else {
@@ -357,15 +362,13 @@ export default function EnginePage({
     }
   };
 
-  const canStartKaggle = !isColab
-    ? Boolean(managed && (!editableSetup || (engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready)))
-    : Boolean(managed);
-
+  const direct = !managed && ['local', 'amd', 'modelscope'].includes(provider);
+  const active = notebookEntry?.provider || provider;
+  const canStart = managed && (!editableSetup || (isColab ? engineSetup?.colab?.managed_ready
+    : engineSetup?.kaggle?.configured && engineSetup?.kaggle?.batch_ready));
   const channelButtons = [
-    ['kaggle', 'Kaggle'],
-    ['colab', 'Colab'],
-    ['modelscope', '魔搭'],
-    ['amd', 'AMD'],
+    ['kaggle', 'Kaggle', '托管'], ['colab', 'Colab', '托管'],
+    ['modelscope', '魔搭', 'Notebook'], ['amd', 'AMD', 'Notebook'],
   ];
 
   const handlePickChannel = (key) => {
@@ -381,98 +384,73 @@ export default function EnginePage({
     }
   };
 
-  if (notebookEntry) {
-    const activeNb = notebookEntry.provider === 'amd' ? 'amd' : 'modelscope';
-    return (
-      <div className="ms-stack">
-        <div className="ms-page-head">
-          <div>
-            <h1>{activeNb === 'amd' ? 'AMD Radeon Cloud 工作台' : '魔搭 ModelScope 工作台'}</h1>
-            <p className="ms-hint" style={{ margin: '2px 0 0' }}>
-              多平台可同时开机共存（如 AMD 生图 + 魔搭 LLM），统一通过下方 Koma 工作台管理模型与调度
-            </p>
-          </div>
-          <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
-              {channelButtons.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`ms-provider-btn ${activeNb === key ? 'active' : ''}`}
-                  style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                  disabled={switchingProvider && (key === 'kaggle' || key === 'colab')}
-                  onClick={() => handlePickChannel(key)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {onOpenDrive && (
-              <button type="button" className="ms-btn ms-btn-sm" onClick={() => onOpenDrive()}>
-                <Cloud size={13} /> Drive 模型库
-              </button>
-            )}
-          </div>
-        </div>
-        <NodePool
-          key={activeNb}
-          notebookProvider={activeNb}
-          onToast={onToast}
-          onOpenDownload={onOpenDownload}
-          onOpenProbe={onOpenProbe}
-        />
-        <StudioEngine
-          key={'studio-' + activeNb}
-          initialTab="settings"
-          notebookProvider={activeNb}
-          onToast={onToast}
-          onOpenDownload={onOpenDownload}
-          onOpenProbe={onOpenProbe}
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="ms-stack">
+  const header = (
+    <>
       <div className="ms-page-head">
         <div>
-          <h1>{isColab ? 'Colab GPU 引擎与电源策略' : 'Kaggle GPU 引擎与电源策略'}</h1>
-          <p className="ms-hint" style={{ margin: '2px 0 0' }}>
-            切换渠道仅切换当前配置视图，不会关闭已在线的其他平台机器
-          </p>
+          <span className="ms-eyebrow">KOMA / COMPUTE</span>
+          <h1>{direct && !notebookEntry ? providerLabels[provider] : '模型部署'}</h1>
         </div>
-        <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <div className="ms-provider-switch ms-provider-switch-4" style={{ padding: 2 }}>
-            {channelButtons.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`ms-provider-btn ${provider === key ? 'active' : ''}`}
-                style={{ padding: '4px 10px', fontSize: '0.78rem' }}
-                disabled={switchingProvider && (key === 'kaggle' || key === 'colab')}
-                onClick={() => handlePickChannel(key)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {isCloudflare && (
-            <>
-              <a className="ms-btn ms-btn-sm" href="setup"><Sliders size={13} /> 配置引擎</a>
-              <a className="ms-btn ms-btn-sm" href="cloudflare"><Cloud size={13} /> Cloudflare 状态</a>
-            </>
-          )}
-          {onOpenDrive && (
-            <button type="button" className="ms-btn ms-btn-sm" onClick={() => onOpenDrive()}>
-              <Cloud size={13} /> Google Drive 模型库
-            </button>
-          )}
-          <a className="ms-btn ms-btn-sm" href="admin"><ShieldCheck size={13} /> 管理后台</a>
+        <div className="ms-row">
+          {onOpenDrive && !direct && <button className="ms-btn ms-btn-ghost ms-btn-sm" type="button" onClick={() => onOpenDrive()}><Cloud size={14} /> Drive</button>}
+          {onOpenTemplates && <button className="ms-btn ms-btn-sm" type="button" onClick={onOpenTemplates}><Sparkles size={14} /> 模板库</button>}
         </div>
       </div>
+      {direct && (provider === 'local' || notebookEntry) && (
+        <div className="ms-platforms" role="group" aria-label="选择算力平台" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
+          <button type="button" aria-pressed={!notebookEntry} onClick={onCloseNotebook}>
+            <strong>{providerLabels[provider]}</strong><span>主引擎</span>
+          </button>
+          <button type="button" aria-pressed={Boolean(notebookEntry)} onClick={() => handlePickChannel(notebookEntry?.provider || 'amd')}>
+            <strong>{notebookEntry?.provider === 'modelscope' ? '魔搭' : 'AMD'}</strong><span>远程接入</span>
+          </button>
+        </div>
+      )}
+      {!direct && <div className="ms-platforms" role="group" aria-label="选择算力平台">
+        {channelButtons.map(([key, label, kind]) => (
+          <button type="button" key={key} aria-pressed={active === key} disabled={switchingProvider} onClick={() => handlePickChannel(key)}>
+            <strong>{label}</strong><span>{kind}</span>
+          </button>
+        ))}
+      </div>}
+    </>
+  );
+  const operations = <StudioEngine key={active} initialTab="" notebookProvider={notebookEntry?.provider}
+    onExternalSettings={onExternalSettings}
+    prefillLlmTemplate={prefillLlmTemplate} onToast={onToast} onOpenDownload={onOpenDownload}
+    onOpenProbe={onOpenProbe} onOpenTemplates={onOpenTemplates} />;
+  if (direct && !notebookEntry) return (
+    <div className="ms-stack ms-deploy">
+      {header}
+      <section className="ms-card ms-stack">
+        <div className="ms-card-head">
+          <h3><Cpu size={17} /> 实例内运行</h3>
+          <span role="status" className="ms-tag"><span className={'ms-dot ' + phase} />{phaseBadgeText}</span>
+        </div>
+        <p>{status?.detail}</p>
+        <div className="ms-row">
+          {status?.comfy_ready && <button className="ms-btn ms-btn-primary" onClick={() => onCreate('image', 'primary')}>开始生图</button>}
+          {status?.llm_ready && <button className="ms-btn ms-btn-primary" onClick={() => onCreate('chat', 'primary')}>开始对话</button>}
+        </div>
+        <p className="ms-hint">已直连本机网关。请在{provider === 'local' ? '本机终端停止服务' : '平台控制台管理和释放实例'}。</p>
+      </section>
+      {operations}
+    </div>
+  );
+  if (notebookEntry) return (
+    <div className="ms-stack ms-deploy">
+      {header}
+      <NodePool key={active} notebookProvider={active} onToast={onToast} onCreate={onCreate}
+        onOpenDownload={onOpenDownload} onOpenProbe={onOpenProbe} onOpenTemplates={onOpenTemplates} />
+      {operations}
+    </div>
+  );
 
-      <div className="ms-draw-grid">
+  return (
+    <div className="ms-stack ms-deploy">
+      {header}
+      {isCloudflare && <a className="ms-btn" href="setup"><Sliders size={14} /> 配置平台授权</a>}
+      <div className="ms-stack">
         {/* Power Control Card */}
         <div className="ms-card ms-stack">
           <div className="ms-card-head">
@@ -556,18 +534,18 @@ export default function EnginePage({
             <button
               type="button"
               className="ms-btn ms-btn-primary"
-              disabled={!canStartKaggle || ['booting', 'deploying', 'ready'].includes(phase)}
+              disabled={!canStart || !['off', 'error'].includes(phase)}
               onClick={() => onPowerAction('on')}
             >
-              <Power size={15} /> 启动 {view.label} GPU
+              <Power size={15} /> 启动 {view.label} 并部署
             </button>
             <button
               type="button"
               className="ms-btn ms-btn-danger"
-              disabled={!managed || phase === 'off'}
+              disabled={!managed || ['off','stopping','checking'].includes(phase)}
               onClick={() => onPowerAction('off')}
             >
-              <Power size={15} /> 释放 GPU 关机
+              <Power size={15} /> 释放 GPU
             </button>
             {(phase === 'ready' || status?.comfy_proxy_available) && (
               <a
@@ -607,9 +585,13 @@ export default function EnginePage({
             </div>
           )}
 
-          {/* API Endpoints Info */}
+          {phase === 'ready' && <div className="ms-row">
+            <button type="button" className="ms-btn ms-btn-primary" onClick={() => onCreate('image', 'primary')}>开始生图</button>
+            <button type="button" className="ms-btn" onClick={() => onCreate('chat', 'primary')}>打开对话</button>
+          </div>}
+          <details className="ms-fold"><summary>第三方客户端接口</summary>
           <div className="ms-stack" style={{ paddingTop: 10, borderTop: '1px solid var(--ms-border)', gap: 8 }}>
-            <strong style={{ fontSize: '0.86rem' }}>第三方客户端接口（OpenAI & NovelAI 兼容）</strong>
+
             <div className="ms-row">
               <input className="ms-input ms-mono" readOnly value={`${baseHref}/v1`} style={{ flex: 1 }} />
               <button
@@ -627,83 +609,16 @@ export default function EnginePage({
               NovelAI 协议地址：<span className="ms-mono">{baseHref}</span>（携带 Bearer 密钥）
             </p>
           </div>
+          </details>
         </div>
 
-        {/* Auto Power Policy Card */}
-        <form className="ms-card ms-stack" onSubmit={handleSave}>
-          <div className="ms-card-head">
-            <h3>自动开关机策略</h3>
-            <span className="ms-tag accent">{idleLabel}</span>
-          </div>
-
-          {!managed ? (
-            <p className="ms-hint">
-              {isColab
-                ? '当前 Colab 处于观察 / 未托管状态；导入 Colab OAuth 凭据并启用管理器后即可配置自动开关机策略。'
-                : '当前为观察模式（observer），不控制远程运行时开关机。'}
-            </p>
-          ) : (
-            <>
-              <label className="ms-row" style={{ cursor: 'pointer', fontWeight: 600, fontSize: '0.88rem' }}>
-                <input
-                  type="checkbox"
-                  checked={policy.auto_start}
-                  onChange={(e) => setPolicy((prev) => ({ ...prev, auto_start: e.target.checked }))}
-                />
-                点击生成时自动开机
-              </label>
-
-              <div className="ms-grid-3">
-                <div>
-                  <label className="ms-label">空闲关机（分钟）</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={1440}
-                    className="ms-input ms-mono"
-                    value={policy.idle_minutes}
-                    onChange={(e) => setPolicy((prev) => ({ ...prev, idle_minutes: Number(e.target.value) }))}
-                  />
-                </div>
-                <div>
-                  <label className="ms-label">启动超时（分钟）</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={720}
-                    className="ms-input ms-mono"
-                    value={policy.startup_minutes}
-                    onChange={(e) => setPolicy((prev) => ({ ...prev, startup_minutes: Number(e.target.value) }))}
-                  />
-                </div>
-                <div>
-                  <label className="ms-label">总时长上限（分钟）</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={720}
-                    className="ms-input ms-mono"
-                    value={policy.max_runtime_minutes}
-                    onChange={(e) => setPolicy((prev) => ({ ...prev, max_runtime_minutes: Number(e.target.value) }))}
-                  />
-                </div>
-              </div>
-
-              <p className="ms-hint">{view.policyHint || '0 表示关闭空闲关机；正在生成和排队的任务不计入空闲时间。'}</p>
-
-              <div className="ms-row">
-                <button type="submit" className="ms-btn ms-btn-primary" disabled={saving}>
-                  {saving ? '保存中…' : '保存电源策略'}
-                </button>
-              </div>
-            </>
-          )}
-        </form>
       </div>
 
       {/* Single-Panel Credential & Connection Setup Card */}
       {editableSetup && (
-        <form className="ms-card ms-stack" onSubmit={handleSubmitSetup}>
+        <details className="ms-card ms-fold" key={provider} open={!canStart && !engineSetup.force_url}>
+        <summary>{isColab ? 'Colab' : 'Kaggle'} 授权与连接</summary>
+        <form className="ms-stack" onSubmit={handleSubmitSetup}>
           <div className="ms-card-head">
             <h3><KeyRound size={17} /> {isColab ? 'Colab 凭据与连接配置' : 'Kaggle 凭据与连接配置'}</h3>
             <div className="ms-row" style={{ gap: 6 }}>
@@ -792,12 +707,12 @@ export default function EnginePage({
                   />
                 </div>
                 <div>
-                  <label className="ms-label">模型数据集（Slug）</label>
+                  <label className="ms-label">权重来源（huggingface 或 用户名/数据集）</label>
                   <input
                     className="ms-input ms-mono"
                     value={modelDataset}
                     onChange={(e) => setModelDataset(e.target.value)}
-                    placeholder="parklijie/moss-image-6lora-8step-dmd-models"
+                    placeholder="huggingface"
                   />
                 </div>
               </div>
@@ -1143,8 +1058,80 @@ export default function EnginePage({
             </button>
           </div>
         </form>
+        </details>
       )}
-      <StudioEngine onToast={onToast} onOpenDownload={onOpenDownload} onOpenProbe={onOpenProbe} />
+        <details className="ms-card ms-fold"><summary>自动开关机策略</summary>
+        <form className="ms-stack" onSubmit={handleSave}>
+          <div className="ms-card-head">
+            <h3>自动开关机策略</h3>
+            <span className="ms-tag accent">{idleLabel}</span>
+          </div>
+
+          {!managed ? (
+            <p className="ms-hint">
+              {isColab
+                ? '当前 Colab 处于观察 / 未托管状态；导入 Colab OAuth 凭据并启用管理器后即可配置自动开关机策略。'
+                : '当前为观察模式（observer），不控制远程运行时开关机。'}
+            </p>
+          ) : (
+            <>
+              <label className="ms-row" style={{ cursor: 'pointer', fontWeight: 600, fontSize: '0.88rem' }}>
+                <input
+                  type="checkbox"
+                  checked={policy.auto_start}
+                  onChange={(e) => setPolicy((prev) => ({ ...prev, auto_start: e.target.checked }))}
+                />
+                点击生成时自动开机
+              </label>
+
+              <div className="ms-grid-3">
+                <div>
+                  <label className="ms-label">空闲关机（分钟）</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1440}
+                    className="ms-input ms-mono"
+                    value={policy.idle_minutes}
+                    onChange={(e) => setPolicy((prev) => ({ ...prev, idle_minutes: Number(e.target.value) }))}
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">启动超时（分钟）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={720}
+                    className="ms-input ms-mono"
+                    value={policy.startup_minutes}
+                    onChange={(e) => setPolicy((prev) => ({ ...prev, startup_minutes: Number(e.target.value) }))}
+                  />
+                </div>
+                <div>
+                  <label className="ms-label">总时长上限（分钟）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={720}
+                    className="ms-input ms-mono"
+                    value={policy.max_runtime_minutes}
+                    onChange={(e) => setPolicy((prev) => ({ ...prev, max_runtime_minutes: Number(e.target.value) }))}
+                  />
+                </div>
+              </div>
+
+              <p className="ms-hint">{view.policyHint || '0 表示关闭空闲关机；正在生成和排队的任务不计入空闲时间。'}</p>
+
+              <div className="ms-row">
+                <button type="submit" className="ms-btn ms-btn-primary" disabled={saving}>
+                  {saving ? '保存中…' : '保存电源策略'}
+                </button>
+              </div>
+            </>
+          )}
+        </form>
+        </details>
+      {operations}
     </div>
   );
 }

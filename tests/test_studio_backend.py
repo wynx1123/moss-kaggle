@@ -37,6 +37,54 @@ def studio_env(services, tmp_path, monkeypatch):
     return panel, client
 
 
+@pytest.mark.parametrize('kind,protocol,path,header', [
+    ('chat', 'openai', '/v1/chat/completions', 'authorization'),
+    ('chat', 'claude', '/v1/messages', 'x-api-key'),
+    ('chat', 'gemini', '/v1beta/models/example:streamGenerateContent', 'x-goog-api-key'),
+    ('image', 'nai', '/ai/generate-image', 'authorization'),
+    ('image', 'openai', '/v1/images/generations', 'authorization'),
+])
+def test_external_protocols(studio_env, monkeypatch, kind, protocol, path, header):
+    import asyncio
+    import socket
+    panel, client = studio_env
+    endpoint = '/api/studio/external/' + kind
+    config = {'base_url': 'https://service.example', 'protocol': protocol, 'model': 'example'}
+    saved = client.put(endpoint, json={**config, 'api_key': 'test-private'})
+    assert saved.status_code == 200 and 'test-private' not in saved.text
+    previous = saved.json()['item']
+    assert client.get('/api/studio/external').json()[kind] == previous
+    assert client.put(endpoint, json={**config, 'base_url': 'https://other.example'}).status_code == 400
+    assert client.put(endpoint, json={**config, 'base_url': 'https://other.example?key=1', 'api_key': 'unused'}).status_code == 400
+    current = client.put(endpoint, json=config).json()['item']
+    assert client.post(endpoint, json=previous).status_code == 409
+    received = []
+
+    async def resolve(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('1.1.1.1', 443))]
+
+    def handler(request):
+        received.append(request)
+        if len(received) > 1:
+            return httpx.Response(403, json={'error': 'test-private'})
+        return httpx.Response(201, content=b'result', headers={'content-type': 'application/zip' if kind == 'image' else 'text/event-stream'})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(asyncio.BaseEventLoop, 'getaddrinfo', resolve)
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    body = {'revision': current['revision'], 'payload': {'model': 'ignored', 'messages': [], 'parameters': {}, 'contents': []}}
+    response = client.post(endpoint, json=body)
+    assert response.content == b'result', response.text
+    request = received[0]
+    assert request.headers['host'] == request.extensions['sni_hostname'] == 'service.example'
+    assert request.url.path == path and request.headers[header] == ('Bearer ' if header == 'authorization' else '') + 'test-private'
+    assert 'ignored' not in request.content.decode()
+    rejected = client.post(endpoint, json=body)
+    assert rejected.status_code == 502 and 'test-private' not in rejected.text
+    assert client.delete(endpoint).json()['item'] is None
+    assert not panel.STUDIO.store.private('external', kind)
+
+
 def node(store, **patch):
     return store.upsert('nodes', {'name': 'local node', 'provider': 'external', 'url': 'http://gpu.example',
         'enabled': True, 'vram_gb': 24, 'load': 0, 'cost_per_hour': 1,
@@ -50,8 +98,12 @@ def mock_sync(monkeypatch, handler):
 def test_p1_2_health_node_reads_actual_vram(studio_env,monkeypatch):
     panel,_=studio_env
     item=node(panel.STUDIO.store)
-    mock_sync(monkeypatch,lambda req:httpx.Response(200,json={'status':'ok','comfy_ready':True,'capabilities':['image','video'],'vram_total_gb':22.5}))
-    assert panel.STUDIO.health_node(item)['health']['vram_gb']==22.5
+    def handler(request):
+        assert request.url.path == '/health'
+        return httpx.Response(200, json={'status':'ok','comfy_ready':True,'capabilities':['image','video'],'vram_total_gb':22.5})
+    mock_sync(monkeypatch, handler)
+    health = panel.STUDIO.health_node(item)['health']
+    assert health['vram_gb'] == 22.5 and 'auth_status' not in health
 
 
 @pytest.mark.parametrize('provider,instance', [('modelscope','cpu'), ('modelscope','gpu'), ('modelscope','amd'), ('amd','gpu')])
@@ -69,11 +121,15 @@ def test_notebook_channel_routing_and_private_key_isolation(studio_env, monkeypa
         calls.append(request)
         assert request.url.host == 'notebook.example'
         assert request.headers['authorization'] == 'Bearer notebook-private-key'
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'moss-image'}]})
         return httpx.Response(200, json={'status': 'ok', 'comfy_ready': True,
             'vram_total_gb': 31.5, 'capabilities': ['image', 'video']})
     mock_sync(monkeypatch, handler)
     monkeypatch.setitem(panel.STATE, 'url', 'https://primary.example')
-    assert panel.STUDIO.health_node(item)['health']['vram_gb'] == 31.5
+    health = panel.STUDIO.health_node(item)['health']
+    assert health['vram_gb'] == 31.5 and health['auth_status'] == 'verified'
+    assert [r.url.path for r in calls] == ['/health', '/v1/models']
     url, headers, selected = panel.STUDIO.reserve_gateway({'min_vram': 30, 'mode': 'image'}, 'notebook-test')
     assert url == 'https://notebook.example' and selected['id'] == item['id']
     assert headers['Authorization'] == 'Bearer notebook-private-key'
@@ -85,6 +141,27 @@ def test_notebook_channel_routing_and_private_key_isolation(studio_env, monkeypa
     assert 'notebook-private-key' not in json.dumps(backup)
     saved = next(row['value'] for row in backup['records'] if row['kind'] == 'nodes')
     assert saved['instance_type'] == instance and not saved['enabled'] and 'url' not in saved
+
+
+@pytest.mark.parametrize('provider', ['modelscope', 'amd'])
+@pytest.mark.parametrize('status,expected', [(401, 'rejected'), (403, 'rejected'), (502, 'unverified'), (200, 'unverified')])
+def test_notebook_public_health_alone_never_enables_routing(studio_env, monkeypatch, provider, status, expected):
+    panel, client = studio_env
+    item = node(panel.STUDIO.store, provider=provider)
+    def handler(request):
+        assert request.headers['authorization'] == 'Bearer private-test-key'
+        if request.url.path == '/health':
+            return httpx.Response(200, json={'status': 'ok', 'capabilities': ['image']})
+        assert request.url.path == '/v1/models'
+        return httpx.Response(status, json={'error': 'private-test-key'})
+    mock_sync(monkeypatch, handler)
+    result = client.post('/api/studio/nodes/' + item['id'] + '/health', json={})
+    assert result.status_code == 200 and 'private-test-key' not in result.text
+    health = result.json()['item']['health']
+    assert health['auth_status'] == expected
+    assert health['online'] is False and health['capabilities'] == []
+    with pytest.raises(StudioError):
+        panel.STUDIO.select_node({'mode': 'image'})
 
 
 def test_notebook_channel_validation_and_missing_url_never_inherits_primary(studio_env, monkeypatch):
@@ -114,6 +191,23 @@ def test_p1_1_llm_only_node_does_not_intercept_primary(studio_env, monkeypatch, 
     mock_sync(monkeypatch,lambda req:httpx.Response(404) if req.url.path.endswith('-stream') else httpx.Response(200,json={'data':[{'name':'koma_1_aaaaaaaa.png'}]}))
     panel._execute_queue_job_sync(job,threading.Event())
     if kind=='image': assert panel.QUEUE_STORE.get_job(job['id'])['status']=='done', panel.QUEUE_STORE.get_job(job['id'])
+
+
+def test_fixed_workflow_queue_shows_actual_png_dimensions(studio_env, monkeypatch, tmp_path):
+    from PIL import Image
+    panel, _ = studio_env
+    path = tmp_path / 'koma_1_aaaaaaaa.png'
+    Image.new('RGB', (512, 512)).save(path)
+    monkeypatch.setitem(panel.STATE, 'url', 'http://primary.example')
+    monkeypatch.setattr(panel, '_fetch_gallery_image', lambda *args: path)
+    mock_sync(monkeypatch, lambda req: httpx.Response(404) if req.url.path.endswith('-stream')
+              else httpx.Response(200, json={'data': [{'name': path.name}]}))
+    panel.QUEUE_STORE.enqueue([{'prompt': 'rain', 'width': 896, 'height': 1280}], provider='kaggle')
+    job = panel.QUEUE_STORE.claim_next()
+    panel._execute_queue_job_sync(job, threading.Event())
+    record = panel.QUEUE_STORE.get_job(job['id'])
+    assert record['result']['size'] == '512x512'
+    assert record['snapshot']['width'] == 896 and record['snapshot']['height'] == 1280
 
 
 def test_studio_cookie_origin_boundary(studio_env):
@@ -701,6 +795,8 @@ def test_queue_workflow_values_frozen_and_routed(studio_env, monkeypatch, provid
         assert request.headers['authorization'] == 'Bearer private-test-key'
         if request.url.path == '/health':
             return httpx.Response(200, json={'status': 'ok', 'vram_gb': 24})
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'moss-image'}]})
         if request.url.path == '/generate-stream':
             body = json.loads(request.content)
             assert body['workflow_values'] == values
@@ -944,6 +1040,27 @@ def test_managed_route_uses_owned_gateway_key(studio_env, monkeypatch, tmp_path)
     assert selected['id'] == item['id'] and url == 'https://owned.example'
     assert headers['Authorization'] == 'Bearer ' + control.env['KOMA_GATEWAY_KEY']
     panel.STUDIO.release_node('test-job')
+
+
+@pytest.mark.parametrize('dataset,expected', [('huggingface', 200), ('test/private-models', 409)])
+def test_managed_node_checks_kaggle_only_for_private_models(studio_env, monkeypatch, tmp_path, dataset, expected):
+    panel, client = studio_env
+    setup, accounts = managed_setup(panel, monkeypatch, tmp_path)
+    setup.clear_kaggle_credentials()
+    monkeypatch.setitem(panel.CFG, 'kaggle_cfg', str(tmp_path / 'missing-kaggle'))
+    item = panel.STUDIO.store.upsert('nodes', {'name': 'models', 'provider': 'colab', 'managed': True,
+        'account_id': accounts[0], 'model_dataset': dataset, 'capabilities': ['image']})
+    response = client.post('/api/studio/nodes/' + item['id'] + '/power', json={'action': 'on'})
+    assert response.status_code == expected, response.text
+    if expected == 200:
+        control = panel.STUDIO.nodes.controls[item['id']]
+        assert control.requests == ['on']
+        assert control.env['KOMA_COLAB_KAGGLE_CONFIG'] == ''
+        assert control.env['KOMA_COLAB_MODEL_DATASET'] == 'huggingface'
+        assert control.env['KOMA_DEPLOY_PROFILE'] == 'image-lite'
+    else:
+        assert item['id'] not in panel.STUDIO.nodes.controls
+        assert 'Kaggle' in response.json()['error']
 
 
 def test_managed_restart_recovers_deployed_gateway_key(studio_env, monkeypatch, tmp_path):

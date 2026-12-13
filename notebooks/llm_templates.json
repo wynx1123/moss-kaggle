@@ -1,0 +1,419 @@
+{
+  "version": 1,
+  "default_template": "qwen3.5-4b-vision",
+  "templates": {
+    "qwen3.5-4b-vision": {
+      "id": "qwen3.5-4b-vision",
+      "title": "Qwen3.5-4B IQ4_NL (Lightweight Local / Multimodal)",
+      "description": "Compact 4B multimodal preset (~3.2 GB total) ideal for local laptops, quick smoke tests, and 6 GB GPUs.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope",
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-4B-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master",
+        "hf-mirror": "e87f176479d0855a907a41277aca2f8ee7a09523",
+        "huggingface": "e87f176479d0855a907a41277aca2f8ee7a09523"
+      },
+      "model": "qwen3.5-4b-vl",
+      "recommended_ram_gb": 8,
+      "recommended_vram_gb": 6,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "modelscope:cpu",
+        "modelscope:gpu",
+        "modelscope:amd",
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "魔搭与 HF-Mirror 双源 SHA256 完全一致；体积仅 3.25 GB，本地电脑和 6 GB 显存即可一键拉通并开启图像识别。",
+      "files": [
+        {
+          "filename": "Qwen3.5-4B-IQ4_NL.gguf",
+          "size": 2579944608,
+          "sha256": "ff5c3e9740a5aa53f04fdf3b0b8cc75da556bf8948cdb19d61c512d3a43465d9"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 672423616,
+        "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3.5-9b-vision": {
+      "id": "qwen3.5-9b-vision",
+      "title": "Qwen3.5-9B IQ4_XS (Mid-Size Local / Multimodal)",
+      "description": "Balanced 9B multimodal preset (~6.1 GB total) for 8 GB GPUs or 16 GB RAM CPU hosts.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope",
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master",
+        "hf-mirror": "3885219b6810b007914f3a7950a8d1b469d598a5",
+        "huggingface": "3885219b6810b007914f3a7950a8d1b469d598a5"
+      },
+      "model": "qwen3.5-9b-vl",
+      "recommended_ram_gb": 16,
+      "recommended_vram_gb": 8,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "modelscope:cpu",
+        "modelscope:gpu",
+        "modelscope:amd",
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "均衡型 9B 多模态主力模板，总计约 6.09 GB；支持魔搭内网直连下载和 HF-Mirror 自动故障转移。",
+      "files": [
+        {
+          "filename": "Qwen3.5-9B-IQ4_XS.gguf",
+          "size": 5168653536,
+          "sha256": "7e918aeca06c52bcb528ea6b04b4ec957e75ee8c0a73138854c0dfcf371ea429"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 918166080,
+        "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3-vl-8b": {
+      "id": "qwen3-vl-8b",
+      "title": "Qwen3-VL-8B Instruct Q4_K_M (Vision-First)",
+      "description": "Official Qwen3-VL-8B Instruct Q4_K_M GGUF paired with its official F16 mmproj projector.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope",
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master",
+        "hf-mirror": "f982a07559d4a2f6c8744d840bf6fccab30eea96",
+        "huggingface": "f982a07559d4a2f6c8744d840bf6fccab30eea96"
+      },
+      "model": "qwen3-vl-8b",
+      "recommended_ram_gb": 16,
+      "recommended_vram_gb": 8,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "vision"
+      ],
+      "platforms": [
+        "modelscope:cpu",
+        "modelscope:gpu",
+        "modelscope:amd",
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "官方 Qwen3-VL 视觉优先版本，配原厂 F16 mmproj；看图识图、提示词反推首选。",
+      "files": [
+        {
+          "filename": "Qwen3VL-8B-Instruct-Q4_K_M.gguf",
+          "size": 5027784800,
+          "sha256": "67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+        "size": 1159029824,
+        "sha256": "ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3-8b": {
+      "id": "qwen3-8b",
+      "title": "Qwen3-8B Q4_K_M (Text Only)",
+      "description": "Official Qwen3-8B Q4_K_M text model for lightweight coding and reasoning without vision overhead.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope",
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "Qwen/Qwen3-8B-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master",
+        "hf-mirror": "7c41481f57cb95916b40956ab2f0b139b296d974",
+        "huggingface": "7c41481f57cb95916b40956ab2f0b139b296d974"
+      },
+      "model": "qwen3-8b",
+      "recommended_ram_gb": 12,
+      "recommended_vram_gb": 8,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding"
+      ],
+      "platforms": [
+        "modelscope:cpu",
+        "modelscope:gpu",
+        "modelscope:amd",
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "纯文本 Qwen3-8B 官方量化版，省去视觉编码器开销，适合纯对话、剧本分镜与代码助手。",
+      "files": [
+        {
+          "filename": "Qwen3-8B-Q4_K_M.gguf",
+          "size": 5027783488,
+          "sha256": "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-uncen-cpu": {
+      "id": "qwen4-uncen-cpu",
+      "title": "Qwen4-35B-A3B Uncensored Q3_K_M (CPU / Multimodal)",
+      "description": "35B MoE uncensored model quantized to Q3_K_M with F16 mmproj vision projector for high-RAM CPU hosts.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope"
+      ],
+      "repo": "zonqio/Qwen4-35B-A3B-Uncen-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master"
+      },
+      "model": "qwen4-35b-a3b-uncen",
+      "recommended_ram_gb": 28,
+      "recommended_vram_gb": 0,
+      "context_length": 8192,
+      "gpu_layers": 0,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision",
+        "uncensored"
+      ],
+      "platforms": [
+        "modelscope:cpu",
+        "modelscope:amd",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "魔搭 CPU 容器实测跑通主力预设：35B MoE 每次仅激活 3B 参数，自动携带 F16 mmproj 视觉投影并走魔搭内网拉取。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Q3_K_M.gguf",
+          "size": 28927238048,
+          "sha256": "a046dd04ef77cf96ea304c6b56a67f39db169767b3cb2c006d74fdbba9d9a3e8"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-Qwen4-35B-A3B-f16.gguf",
+        "size": 899283200,
+        "sha256": "0f23d22ab358a69b096516d60c8d2b2e6120c2f9dbbbc874712c46f82435bbab"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen4-uncen-q4": {
+      "id": "qwen4-uncen-q4",
+      "title": "Qwen4-35B-A3B Uncensored Q4_K_M (Single-File GPU / Multimodal)",
+      "description": "Single-file Q4_K_M quantization of Qwen4-35B-A3B Uncensored with F16 mmproj vision projector via ModelScope.",
+      "source": "modelscope",
+      "sources": [
+        "modelscope"
+      ],
+      "repo": "zonqio/Qwen4-35B-A3B-Uncen-GGUF",
+      "revision": "master",
+      "revisions": {
+        "modelscope": "master"
+      },
+      "model": "qwen4-35b-a3b-uncen-q4",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision",
+        "uncensored"
+      ],
+      "platforms": [
+        "modelscope:amd",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "单文件 Q4_K_M 高精度无审查版（含视觉 mmproj），适合魔搭 AMD 大显存或高配本机。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Q4_K_M.gguf",
+          "size": 36078192032,
+          "sha256": "76cd82f744de7c9e6426e4a9aa26a4d491e86162bc8eec25201a85a283c04234"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-Qwen4-35B-A3B-f16.gguf",
+        "size": 899283200,
+        "sha256": "0f23d22ab358a69b096516d60c8d2b2e6120c2f9dbbbc874712c46f82435bbab"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen4-uncensored": {
+      "id": "qwen4-uncensored",
+      "title": "Qwen4-35B-A3B Uncensored AD-Q4_K_M (Split 2-Part GPU / Multimodal)",
+      "description": "AtomicChat 2-part split Q4_K_M GGUF with F16 mmproj vision projector (HF-Mirror / HuggingFace).",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+      "revisions": {
+        "hf-mirror": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+        "huggingface": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd"
+      },
+      "model": "qwen4-35b-a3b-uncensored",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 8192,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision",
+        "uncensored"
+      ],
+      "platforms": [
+        "modelscope:amd",
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "AtomicChat 固定 commit 2 分片 Q4_K_M（含视觉 mmproj），经 HF-Mirror 并发拉取并校验两片及视觉文件摘要。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+          "size": 24496398624,
+          "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+        },
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+          "size": 14080315584,
+          "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-Qwen4-35B-A3B-F16.gguf",
+        "size": 899283104,
+        "sha256": "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen4-amd-verified": {
+      "id": "qwen4-amd-verified",
+      "title": "千问无审查 · AMD 48G · 512K + MTP 一键部署",
+      "description": "已在 AMD gfx1100 / 48 GiB 显存验证：128 路续传下载双分片、SHA256 校验、ROCm 编译、512K 上下文、MTP 投机解码和自动自检。",
+      "recommended_ram_gb": 64,
+      "recommended_vram_gb": 48,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu"
+      ],
+      "notes": "文本推理模板，512K 单槽 + MTP 3；实测长输入到 128K。请使用约 48 GiB 显存的已有 AMD 实例。自动校验草拟接受计数，保留模型与断点；首次完整下载和编译需要时间。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror"
+      ],
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+      "model": "qwen4-35b-a3b-uncensored",
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+          "size": 24496398624,
+          "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+        },
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+          "size": 14080315584,
+          "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    }
+  }
+}

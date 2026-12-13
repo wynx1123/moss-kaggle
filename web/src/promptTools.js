@@ -12,6 +12,18 @@ export function applyArtistPrompt(prompt, artist) {
   return base ? `${base}, ${fragment}` : fragment;
 }
 
+export function resolveArtistReuse(item, entries) {
+  const { artist, basePrompt, prompt } = item;
+  const saved = typeof artist === 'string' ? { prompt: artist } : artist;
+  const current = saved?.id && entries.find((entry) => entry.id === saved.id);
+  // A storyboard can also have character tags that are absent from basePrompt.
+  if (basePrompt && current && current.prompt === saved.prompt &&
+      (!prompt || applyArtistPrompt(basePrompt, current) === prompt)) {
+    return { prompt: basePrompt, artistId: current.id };
+  }
+  return { prompt: prompt || (basePrompt ? applyArtistPrompt(basePrompt, saved) : ''), artistId: null };
+}
+
 export function appendTagDedup(current, addition) {
   const add = String(addition || '').trim();
   if (!add) return String(current || '');

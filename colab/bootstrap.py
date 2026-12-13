@@ -20,6 +20,8 @@ access = pathlib.Path('/content/koma-access.json')
 if access.exists():
     access.replace(work / 'access.json')
     (work / 'access.json').chmod(0o600)
+# A retry must not observe a previous deployment's ready or error state.
+(work / 'setup-state.json').unlink(missing_ok=True)
 log = (work / 'setup.log').open('ab')
 process = subprocess.Popen([sys.executable, '-u', str(root / 'colab/runtime_setup.py')],
                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

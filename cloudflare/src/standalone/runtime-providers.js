@@ -42,6 +42,8 @@ export function kaggleCredentials(env) {
   return { username: value.username || env.KOMA_KAGGLE_USERNAME, key, token };
 }
 
+export const PUBLIC_MODELS = 'huggingface';
+
 export class KaggleClient {
   constructor(env, fetcher = fetch) { this.env = env; this.fetch = fetcher; }
   async call(method, body = {}) {
@@ -55,7 +57,7 @@ export class KaggleClient {
     }, method === 'SaveKernel' ? 120000 : 20000);
   }
   ref() {
-    const value = this.env.KOMA_KAGGLE_KERNEL || 'parklijie/koma-cloudflare-api';
+    const value = this.env.KOMA_KAGGLE_KERNEL || (kaggleCredentials(this.env).username || '') + '/koma-cloudflare';
     if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/.test(value)) throw new RuntimeApiError('kaggle kernel configuration', 400);
     return value;
   }
@@ -79,12 +81,12 @@ export class KaggleClient {
     return { ...output, available_seconds: output.total_time_allowed - output.time_used - output.time_reserved };
   }
   async submit(notebook, seconds) {
-    const dataset = this.env.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models';
+    const dataset = this.env.KOMA_MODEL_DATASET ?? PUBLIC_MODELS;
     const result = await this.call('SaveKernel', {
       slug: this.ref(), newTitle: this.ref().split('/')[1], text: JSON.stringify(notebook),
       language: 'python', kernelType: 'notebook', isPrivate: true, enableGpu: true,
       enableTpu: false, enableInternet: true, sessionTimeoutSeconds: seconds,
-      datasetDataSources: dataset ? [dataset] : [],
+      datasetDataSources: dataset && dataset !== PUBLIC_MODELS ? [dataset] : [],
       kernelDataSources: [], competitionDataSources: [], modelDataSources: [], categoryIds: [],
       kernelExecutionType: 1,
     });

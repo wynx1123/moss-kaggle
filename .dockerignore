@@ -25,6 +25,13 @@ credentials/
 docker-data/
 server-data/
 koma-notebook-runtime/
+koma-local-llm/
+*.zip
+**/*.gguf
+**/*.safetensors
+**/node.token
+**/panel-access.json
+**/colab-credentials.json
 output/
 panel/workflow_data/
 workflow_data/

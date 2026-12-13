@@ -1,0 +1,26 @@
+[
+  {
+    "path": "diffusion_models/moss_image_sft_int8_convrot.safetensors",
+    "bytes": 5413698958,
+    "sha256": "b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f",
+    "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors"
+  },
+  {
+    "path": "text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+    "bytes": 9748121532,
+    "sha256": "32e3787472f708fa5f83624acbf5ef23f7fc89c439e05065ea57cfe5a97f025a",
+    "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors"
+  },
+  {
+    "path": "vae/flux2-vae_small.safetensors",
+    "bytes": 249521340,
+    "sha256": "d8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b",
+    "url": "https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae_small.safetensors"
+  },
+  {
+    "path": "loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors",
+    "bytes": 1585509272,
+    "sha256": "c1a09a9ddfef7083c400d6ebe833b16079ebdfdc382e8a1a2bb2009e43fc268b",
+    "url": "https://huggingface.co/mossloras/moss-image-lora-archive/resolve/main/2026-10-22/MOSS-Image/3015496_MOSS-DMD-8-Step---QKV-Forge-Neo-Fix/3422966/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors"
+  }
+]

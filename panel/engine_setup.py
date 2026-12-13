@@ -27,7 +27,7 @@ ACCELERATOR_VRAM_GB: dict[str, float] = {
 }
 HIGH_MEM_ONLY_ACCELERATORS = frozenset({'L4'})
 MAX_COLAB_ACCOUNTS = 12
-DEFAULT_MODEL_DATASET = 'parklijie/moss-image-6lora-8step-dmd-models'
+DEFAULT_MODEL_DATASET = setup_server.PUBLIC_MODELS
 SLUG_RE = re.compile(r'^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$')
 ACCOUNT_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 
@@ -230,6 +230,17 @@ class EngineSetupStore:
             updated = {**current, **patch}
             _write_private_json(self.config_path, updated)
             return updated
+
+    def prepare_colab_access(self, gateway_key: str) -> Path:
+        """Prepare the VM's private access file before requesting compute."""
+        path = self.data_dir / 'colab/access.json'
+        with self._lock:
+            current = _read_json_safe(path)
+            if (current.get('api_key') != gateway_key or not current.get('password')
+                    or not current.get('session_secret')):
+                _write_private_json(path, {'api_key': gateway_key, 'password': secrets.token_urlsafe(24),
+                                           'session_secret': secrets.token_urlsafe(32)})
+        return path
 
     def kaggle_json_path(self, cfg_kaggle_dir: str | None = None) -> Path | None:
         candidates: list[Path] = [self.creds_dir / 'kaggle.json']

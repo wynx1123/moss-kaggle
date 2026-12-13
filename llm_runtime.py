@@ -60,12 +60,13 @@ class LLMManager:
         self.lock = asyncio.Lock()
         self.active_chats = 0
         self.model_path = None
+        self.shard_paths = set()
         self.mmproj_path = None
         self.phase = 'stopped'
         self.config = {'source': 'hf', 'repo': '', 'filename': '', 'url': '', 'sha256': '', 'trust_on_first_use': False, 'size': 8 * 1024**3,
                        'mmproj_filename': '', 'mmproj_url': '', 'mmproj_sha256': '', 'mmproj_trust_on_first_use': False, 'mmproj_size': 2 * 1024**3,
                        'context_length': 8192, 'gpu_layers': 0 if os.environ.get('KOMA_KERNEL', '').endswith(':cpu') else 99,
-                       'mode': 'exclusive', 'model': 'koma-llm'}
+                       'mode': 'exclusive', 'model': 'koma-llm', 'speculative_type': 'none', 'draft_tokens': 3}
         self.path = gateway.MODEL_CACHE.root / '_llm.json'
         if self.path.is_file():
             try:
@@ -92,6 +93,12 @@ class LLMManager:
         if not isinstance(value, dict) or set(value) - set(self.config):
             raise LLMError('大模型配置包含未知字段')
         result = {**self.config, **value}
+        if 'filename' in value and value['filename'] != self.config.get('filename') and 'speculative_type' not in value:
+            result['speculative_type'] = 'none'
+        if result['speculative_type'] not in ('none', 'draft-mtp'):
+            raise LLMError('投机解码仅支持 none / draft-mtp；MTP 需要模型自带兼容预测头')
+        if type(result['draft_tokens']) is not int or not 1 <= result['draft_tokens'] <= 8:
+            raise LLMError('投机草拟 token 数须为 1–8 的整数')
         if 'filename' in value and value['filename'] != self.config.get('filename') and 'mmproj_filename' not in value:
             result.update(mmproj_filename='', mmproj_sha256='', mmproj_url='', mmproj_trust_on_first_use=False)
         if result.get('source', 'hf') not in ('hf', 'r2', 'drive', 'local'):
@@ -102,7 +109,7 @@ class LLMManager:
         for key in ('context_length', 'gpu_layers'):
             if type(result[key]) is not int:
                 raise LLMError('大模型数值配置必须为整数')
-        if not 512 <= result['context_length'] <= 262144 or not 0 <= result['gpu_layers'] <= 999:
+        if not 512 <= result['context_length'] <= 1048576 or not 0 <= result['gpu_layers'] <= 999:
             raise LLMError('大模型上下文或GPU层数超出范围')
         if result['mode'] not in ('exclusive', 'coexist'):
             raise LLMError('运行模式须为 exclusive / coexist')
@@ -188,6 +195,18 @@ class LLMManager:
                     temporary.replace(self.path)
                 self.model_path = str(Path(model).resolve())
                 self.gateway.MODEL_CACHE.protected.add(self.model_path)
+                split = re.fullmatch(r'(.*)-(\d{5})-of-(\d{5})\.gguf', Path(model).name)
+                if split:
+                    stem, _, count = split.groups()
+                    count = int(count)
+                    if not 1 <= count <= 99999:
+                        raise LLMError('GGUF 分片数量无效')
+                    for index in range(1, count + 1):
+                        shard = Path(model).with_name(f'{stem}-{index:05d}-of-{count:05d}.gguf').resolve()
+                        if not shard.is_file():
+                            raise LLMError('GGUF 分片缺失：' + shard.name)
+                        self.shard_paths.add(str(shard))
+                        self.gateway.MODEL_CACHE.protected.add(str(shard))
                 if mmproj:
                     self.mmproj_path = str(Path(mmproj).resolve())
                     self.gateway.MODEL_CACHE.protected.add(self.mmproj_path)
@@ -196,8 +215,17 @@ class LLMManager:
                            '--alias', self.config['model']]
                 if mmproj:
                     command.extend(['--mmproj', mmproj])
+                if self.config['speculative_type'] == 'draft-mtp':
+                    command.extend(['--spec-type', 'draft-mtp', '--spec-draft-n-max', str(self.config['draft_tokens']),
+                                    '--spec-draft-type-k', 'q8_0', '--spec-draft-type-v', 'q8_0'])
                 if os.environ.get('KOMA_LLAMA_THREADS', '').isdigit():
                     command.extend(['--threads', os.environ['KOMA_LLAMA_THREADS']])
+                for variable, flag in (('KOMA_LLAMA_PARALLEL', '--parallel'),
+                                       ('KOMA_LLAMA_BATCH_SIZE', '--batch-size'),
+                                       ('KOMA_LLAMA_UBATCH_SIZE', '--ubatch-size')):
+                    value = os.environ.get(variable, '')
+                    if value.isdigit() and int(value) > 0:
+                        command.extend([flag, value])
                 if os.environ.get('KOMA_LLAMA_KV_Q8') == '1':
                     command.extend(['--flash-attn', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0'])
                 proc_env = dict(os.environ)
@@ -208,7 +236,7 @@ class LLMManager:
                     options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
                     self.process = subprocess.Popen(command, env=proc_env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **options)
                 deadline = time.monotonic()+180
-                async with httpx.AsyncClient(timeout=2) as client:
+                async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
                     while time.monotonic() < deadline:
                         if self.process.poll() is not None:
                             raise LLMError('llama-server 启动失败，请检查 GPU 端私有日志')
@@ -228,9 +256,12 @@ class LLMManager:
                         await asyncio.to_thread(self.process.wait, timeout=10)
                     except subprocess.TimeoutExpired:
                         self.process.kill(); await asyncio.to_thread(self.process.wait, timeout=10)
+                self.process = None
                 self.phase = 'error'
                 if model:
                     self.gateway.MODEL_CACHE.protected.discard(str(Path(model).resolve()))
+                self.gateway.MODEL_CACHE.protected.difference_update(self.shard_paths)
+                self.shard_paths.clear()
                 if mmproj:
                     self.gateway.MODEL_CACHE.protected.discard(str(Path(mmproj).resolve()))
                 self.model_path = None
@@ -251,10 +282,13 @@ class LLMManager:
                     await asyncio.to_thread(self.process.wait, timeout=15)
                 except subprocess.TimeoutExpired:
                     self.process.kill(); await asyncio.to_thread(self.process.wait, timeout=10)
+            self.process = None
             self.phase = 'stopped'
             if self.model_path:
                 self.gateway.MODEL_CACHE.protected.discard(self.model_path)
                 self.model_path = None
+            self.gateway.MODEL_CACHE.protected.difference_update(self.shard_paths)
+            self.shard_paths.clear()
             if self.mmproj_path:
                 self.gateway.MODEL_CACHE.protected.discard(self.mmproj_path)
                 self.mmproj_path = None
@@ -410,7 +444,7 @@ def attach_llm(gateway):
         upstream_url = f'http://127.0.0.1:{_llama_port()}/v1/chat/completions'
         if not body.get('stream'):
             async with manager.chat():
-                async with httpx.AsyncClient(timeout=gateway.TIMEOUT) as client:
+                async with httpx.AsyncClient(timeout=gateway.TIMEOUT, trust_env=False) as client:
                     response = await client.post(upstream_url, json=body)
                     if response.status_code >= 400:
                         msg, code = _upstream_chat_error_message(response.content[:8192], '大模型拒绝请求，请检查模型或上下文长度')
@@ -449,7 +483,7 @@ def attach_llm(gateway):
                     await lease.__aexit__(None, None, None)
 
         try:
-            client = httpx.AsyncClient(timeout=gateway.TIMEOUT)
+            client = httpx.AsyncClient(timeout=gateway.TIMEOUT, trust_env=False)
             response = await client.send(client.build_request('POST', upstream_url, json=body), stream=True)
             if response.status_code >= 400:
                 err_bytes = await _read_error_prefix(response)

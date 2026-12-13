@@ -261,7 +261,22 @@ export async function recordGenerated(context,{name,provider:source=context.prov
   if(!row)throw new ApiError('作品已从图库删除',409);return {...item(context,row),r2_key:key};
 }
 
-export async function cacheImage(context,{name,provider:source=context.provider,bytes,metadata:values={}}){
+async function syncGeneratedImage(context, record, bytes) {
+  if (record.cloud_url || !record.name.endsWith('.png')) return record;
+  try {
+    const config = await loadCloudGalleryConfig(context.env);
+    if (!config?.enabled || !config.auto_sync || !config.endpoint) return record;
+    if (!bytes) {
+      const stored = await context.env.KOMA_IMAGES.get(imageKey(record.provider, record.name));
+      bytes = new Uint8Array(await stored.arrayBuffer());
+    }
+    const remote = await pushToCloud(config, bytes, record.name);
+    return await recordGenerated(context, { name: record.name, provider: record.provider,
+      metadata: { cloud_url: remote.url, cloud_provider: remote.provider, cloud_synced_at: Date.now() } });
+  } catch { return { ...record, cloud_sync_failed: true }; }
+}
+
+export async function cacheImage(context,{name,provider:source=context.provider,bytes,metadata:values={},generated=false}){
   if(!String(name).endsWith('.png'))throw new ApiError('图片文件名须为 PNG');
   const key=imageKey(source,name),data=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
   if(data.byteLength>MAX_IMAGE)throw new ApiError('图片不能超过 32 MB',413);
@@ -269,7 +284,7 @@ export async function cacheImage(context,{name,provider:source=context.provider,
   const view=new DataView(data.buffer,data.byteOffset,data.byteLength),width=view.getUint32(16),height=view.getUint32(20);if(!width||!height||width>32768||height>32768)throw new ApiError('PNG 尺寸无效',502);
   metadata(values);if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);
   await context.env.KOMA_IMAGES.put(key,data,{httpMetadata:{contentType:'image/png'}});
-  try{const result=await recordGenerated(context,{name,provider:source,r2_key:key,metadata:{...values,size:width+'x'+height}});if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);return result;}catch(error){if(await deleted(context.env,source,name))await context.env.KOMA_IMAGES.delete(key);throw error;}
+  try{const result=await recordGenerated(context,{name,provider:source,r2_key:key,metadata:{...values,size:width+'x'+height}});if(await deleted(context.env,source,name))throw new ApiError('作品已从图库删除',409);return generated ? syncGeneratedImage(context,result,data) : result;}catch(error){if(await deleted(context.env,source,name))await context.env.KOMA_IMAGES.delete(key);throw error;}
 }
 
 async function listProjects(env){
@@ -823,6 +838,7 @@ const newImageName=()=>`koma_${Math.floor(Date.now()/1000)}_${crypto.randomUUID(
 
 async function handleGalleryImport(context){
   const {env,request}=context;
+  const generated=request.headers.get('X-Koma-Generated')==='external';
   if(request.method!=='POST')throw new ApiError('Method not allowed',405);
   const ctype=(request.headers.get('content-type')||'').toLowerCase();
   const imported=[];
@@ -864,7 +880,7 @@ async function handleGalleryImport(context){
     }
     for(const bytes of prepared){
       const name=newImageName();
-      imported.push(await cacheImage(context,{name,provider:targetProvider,bytes,metadata:importMeta}));
+      imported.push(await cacheImage(context,{name,provider:targetProvider,bytes,metadata:importMeta,generated}));
     }
     return json({ok:true,item:imported[0],items:imported,count:imported.length});
   }
@@ -901,7 +917,7 @@ async function handleGalleryImport(context){
   }
   for(const bytes of preparedBytes){
     const name=newImageName();
-    imported.push(await cacheImage(context,{name,provider:targetProvider,bytes,metadata:importMeta}));
+    imported.push(await cacheImage(context,{name,provider:targetProvider,bytes,metadata:importMeta,generated}));
   }
   return json({ok:true,item:imported[0],items:imported,count:imported.length});
 }
@@ -1058,19 +1074,7 @@ export async function handleStorageApi(context,path){
       imageName(name);
       if(body.provider&&body.provider!==context.provider)throw new ApiError('图片来源无效');
       if(!await env.KOMA_IMAGES.head(imageKey(context.provider,name)))throw new ApiError('图片尚未缓存',404);
-      let recorded=await recordGenerated(context,{name,metadata:body});
-      if(!recorded.cloud_url&&name.endsWith('.png')){
-        const cfg=await loadCloudGalleryConfig(env).catch(()=>null);
-        if(cfg?.enabled&&cfg?.auto_sync&&cfg?.endpoint){
-          try{
-            const obj=await env.KOMA_IMAGES.get(imageKey(context.provider,name));
-            if(obj){
-              const remote=await pushToCloud(cfg,new Uint8Array(await obj.arrayBuffer()),name);
-              recorded=await recordGenerated(context,{name,metadata:{cloud_url:remote.url,cloud_provider:remote.provider,cloud_synced_at:Date.now()}});
-            }
-          }catch{}
-        }
-      }
+      const recorded=await syncGeneratedImage(context,await recordGenerated(context,{name,metadata:body}));
       return json({ok:true,item:recorded});
     }
     if(path==='/api/gallery/projects'||path.startsWith('/api/gallery/projects/'))return await handleGalleryProjects(context,path);

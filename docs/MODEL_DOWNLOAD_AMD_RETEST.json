@@ -1,0 +1,932 @@
+{
+  "date": "2026-12-12",
+  "environment": "AMD Radeon Cloud, Jupyter terminal, platform proxy enabled",
+  "limits": "Bounded samples; original large file not completed; smaller LoRA SHA256 verified. Testing copy only, full gateway not deployed.",
+  "initial": {
+    "sources": [
+      {
+        "label": "official",
+        "connections": 1,
+        "seconds": 8.05,
+        "MiB": 0.0,
+        "MiB_s": 0.0,
+        "workers": [
+          {
+            "worker": 0,
+            "end": "ReadTimeout",
+            "bytes": 0
+          }
+        ]
+      },
+      {
+        "label": "hf-short",
+        "connections": 1,
+        "seconds": 9.72,
+        "MiB": 0.0,
+        "MiB_s": 0.0,
+        "workers": [
+          {
+            "worker": 0,
+            "end": "ReadTimeout",
+            "bytes": 0
+          }
+        ]
+      },
+      {
+        "label": "mirror-download",
+        "connections": 1,
+        "seconds": 10.04,
+        "MiB": 60.5,
+        "MiB_s": 6.03,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 0-268435455/24496398624",
+            "ttfb": 4.05,
+            "end": "TimeoutError",
+            "bytes": 63438848
+          }
+        ]
+      },
+      {
+        "label": "aifasthub",
+        "connections": 1,
+        "seconds": 2.07,
+        "MiB": 0.0,
+        "MiB_s": 0.0,
+        "workers": [
+          {
+            "worker": 0,
+            "end": "ProxyError",
+            "bytes": 0
+          }
+        ]
+      },
+      {
+        "label": "sufy",
+        "connections": 1,
+        "seconds": 0.09,
+        "MiB": 0.0,
+        "MiB_s": 0.0,
+        "workers": [
+          {
+            "worker": 0,
+            "end": "ProxyError",
+            "bytes": 0
+          }
+        ]
+      },
+      {
+        "label": "modelscope",
+        "connections": 1,
+        "seconds": 0.18,
+        "MiB": 0.0,
+        "MiB_s": 0.0,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 404,
+            "cdn": "modelscope.cn",
+            "range": null,
+            "ttfb": 0.18,
+            "bytes": 0
+          }
+        ]
+      }
+    ],
+    "concurrency": [
+      {
+        "label": "hf-mirror",
+        "connections": 1,
+        "seconds": 12.06,
+        "MiB": 3.5,
+        "MiB_s": 0.29,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 0-268435455/24496398624",
+            "ttfb": 7.68,
+            "end": "TimeoutError",
+            "bytes": 3670016
+          }
+        ]
+      },
+      {
+        "label": "hf-mirror",
+        "connections": 4,
+        "seconds": 12.04,
+        "MiB": 178.0,
+        "MiB_s": 14.79,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 0-268435455/24496398624",
+            "ttfb": 6.12,
+            "end": "TimeoutError",
+            "bytes": 76021760
+          },
+          {
+            "worker": 1,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 268435456-536870911/24496398624",
+            "ttfb": 5.93,
+            "end": "TimeoutError",
+            "bytes": 79953920
+          },
+          {
+            "worker": 2,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 536870912-805306367/24496398624",
+            "ttfb": 3.98,
+            "end": "TimeoutError",
+            "bytes": 3145728
+          },
+          {
+            "worker": 3,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 805306368-1073741823/24496398624",
+            "ttfb": 1.05,
+            "end": "TimeoutError",
+            "bytes": 27525120
+          }
+        ]
+      },
+      {
+        "label": "hf-mirror",
+        "connections": 8,
+        "seconds": 12.04,
+        "MiB": 252.25,
+        "MiB_s": 20.95,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 0-268435455/24496398624",
+            "ttfb": 2.25,
+            "end": "TimeoutError",
+            "bytes": 38010880
+          },
+          {
+            "worker": 1,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 268435456-536870911/24496398624",
+            "ttfb": 2.57,
+            "end": "TimeoutError",
+            "bytes": 39059456
+          },
+          {
+            "worker": 2,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 536870912-805306367/24496398624",
+            "ttfb": 2.45,
+            "end": "TimeoutError",
+            "bytes": 10485760
+          },
+          {
+            "worker": 3,
+            "end": "ConnectTimeout",
+            "bytes": 0
+          },
+          {
+            "worker": 4,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 1073741824-1342177279/24496398624",
+            "ttfb": 5.96,
+            "end": "TimeoutError",
+            "bytes": 14417920
+          },
+          {
+            "worker": 5,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 1342177280-1610612735/24496398624",
+            "ttfb": 0.98,
+            "end": "TimeoutError",
+            "bytes": 24379392
+          },
+          {
+            "worker": 6,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 1610612736-1879048191/24496398624",
+            "ttfb": 2.02,
+            "end": "TimeoutError",
+            "bytes": 29622272
+          },
+          {
+            "worker": 7,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 1879048192-2147483647/24496398624",
+            "ttfb": 1.75,
+            "end": "TimeoutError",
+            "bytes": 108527616
+          }
+        ]
+      },
+      {
+        "label": "hf-mirror",
+        "connections": 1,
+        "seconds": 12.04,
+        "MiB": 78.75,
+        "MiB_s": 6.54,
+        "workers": [
+          {
+            "worker": 0,
+            "status": 206,
+            "cdn": "cas-bridge.xethub.hf.co",
+            "range": "bytes 0-268435455/24496398624",
+            "ttfb": 1.73,
+            "end": "TimeoutError",
+            "bytes": 82575360
+          }
+        ]
+      }
+    ],
+    "discovery": [
+      {
+        "endpoint": "https://hf-mirror.com/api/models/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+        "status": 200,
+        "data": {
+          "sha": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+          "note": "File listing omitted; identical repository revision confirmed."
+        }
+      },
+      {
+        "endpoint": "https://modelscope.cn/api/v1/dolphin/models",
+        "status": 200,
+        "data": {
+          "Code": 200,
+          "Data": {
+            "FiledAgg": null,
+            "Model": {
+              "Models": [],
+              "TotalCount": 0
+            },
+            "Source": "Qwen4-35B-A3B-Uncensored",
+            "Target": ""
+          },
+          "Message": "success",
+          "RequestId": "2b4f7757-c910-4741-a3d3-4bf958887f59",
+          "Success": true
+        }
+      },
+      {
+        "endpoint": "https://modelscope.cn/api/v1/models/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/repo/files?Revision=master&Recursive=true",
+        "status": 404,
+        "data": {
+          "Code": 10010205001,
+          "Message": "获取模型目录树失败，信息：record not found",
+          "RequestId": "bad87675-4f1d-427b-982e-4703925d79c7",
+          "Success": false
+        }
+      }
+    ],
+    "downloader": [
+      {
+        "id": "dl_ba41af401c73c5e9",
+        "source": "hf-mirror",
+        "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+        "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "target_dir": "llm",
+        "target": "",
+        "status": "cancelled",
+        "downloaded_bytes": 522190848,
+        "total_bytes": 24496398624,
+        "percent": 2.1,
+        "speed_bps": 0,
+        "connections": 8,
+        "requested_connections": 8,
+        "phase": "downloading",
+        "resumed_bytes": 0,
+        "retries": 0,
+        "eta_seconds": 1757,
+        "sha256": "",
+        "error": "已取消；相同来源重新下发可续传",
+        "created_at": 1797073675129,
+        "updated_at": 1797073705133,
+        "download_host": "cas-bridge.xethub.hf.co",
+        "resumable": true,
+        "label": "first-30-seconds",
+        "elapsed": 30.0
+      },
+      {
+        "id": "dl_16e3e9e533089c0f",
+        "source": "hf-mirror",
+        "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+        "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "target_dir": "llm",
+        "target": "",
+        "status": "cancelled",
+        "downloaded_bytes": 964689920,
+        "total_bytes": 24496398624,
+        "percent": 3.9,
+        "speed_bps": 0,
+        "connections": 8,
+        "requested_connections": 8,
+        "phase": "downloading",
+        "resumed_bytes": 522190848,
+        "retries": 0,
+        "eta_seconds": 2341,
+        "sha256": "",
+        "error": "已取消；相同来源重新下发可续传",
+        "created_at": 1797073705135,
+        "updated_at": 1797073735139,
+        "download_host": "cas-bridge.xethub.hf.co",
+        "resumable": true,
+        "label": "resume-new-cache-30-seconds",
+        "elapsed": 30.01
+      },
+      {
+        "label": "range-byte-verification",
+        "checks": [
+          {
+            "part": 0,
+            "status": 206,
+            "bytes": 65536,
+            "equal": true,
+            "sha256": "76c5da9585a3b3c27fdde2c8d58cdc7bac8e64918a3cdef2652269154bdfa27e"
+          },
+          {
+            "part": 1,
+            "status": 206,
+            "bytes": 65536,
+            "equal": true,
+            "sha256": "c32a02f1f79866868ddc0086456b09f50668706794f4f763e82f4ab509444ea3"
+          },
+          {
+            "part": 2,
+            "status": 206,
+            "bytes": 65536,
+            "equal": true,
+            "sha256": "f75128b0d5b93b8952750b0519ab36da0ac53eec73310030df0cdcfeb03e3da4"
+          }
+        ],
+        "state_offsets": [
+          132120576,
+          96468992,
+          216006656,
+          100663296,
+          153092096,
+          44040192,
+          185597952,
+          36700160
+        ]
+      },
+      {
+        "label": "cleanup",
+        "temporary_model_removed": true
+      }
+    ]
+  },
+  "extra": [
+    {
+      "test": "resolved-cdn",
+      "host": "cas-bridge.xethub.hf.co",
+      "status": 206,
+      "etag": "\"b701148ced12c78bc21d567e045df44a553ff2011accd1ef569bdbc440b4fdd1\""
+    },
+    {
+      "test": "cdn-route",
+      "host": "us.aws.cdn.hf.co",
+      "status": 403,
+      "MiB_s": 0.0
+    },
+    {
+      "test": "cdn-route",
+      "host": "cdn-lfs.hf.co",
+      "status": 403,
+      "MiB_s": 0.0
+    },
+    {
+      "test": "cdn-route",
+      "host": "cdn-lfs-us-1.hf.co",
+      "status": 403,
+      "MiB_s": 0.0
+    },
+    {
+      "test": "higher-concurrency",
+      "connections": 8,
+      "seconds": 20.04,
+      "MiB_s": 19.86,
+      "MiB": 398.0,
+      "failed_connections": 0
+    },
+    {
+      "test": "higher-concurrency",
+      "connections": 16,
+      "seconds": 20.04,
+      "MiB_s": 37.39,
+      "MiB": 749.25,
+      "failed_connections": 0
+    },
+    {
+      "test": "higher-concurrency",
+      "connections": 32,
+      "seconds": 20.05,
+      "MiB_s": 72.54,
+      "MiB": 1454.25,
+      "failed_connections": 0
+    },
+    {
+      "test": "higher-concurrency",
+      "connections": 8,
+      "seconds": 20.04,
+      "MiB_s": 14.01,
+      "MiB": 280.75,
+      "failed_connections": 0
+    }
+  ],
+  "implementation": [
+    {
+      "id": "dl_63f71a8e99806d39",
+      "source": "hf-mirror",
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "target_dir": "llm",
+      "target": "",
+      "status": "cancelled",
+      "downloaded_bytes": 668991488,
+      "total_bytes": 24496398624,
+      "percent": 2.7,
+      "speed_bps": 0,
+      "connections": 8,
+      "requested_connections": 8,
+      "phase": "downloading",
+      "resumed_bytes": 0,
+      "retries": 0,
+      "eta_seconds": 1897,
+      "sha256": "",
+      "error": "已取消；相同来源重新下发可续传",
+      "created_at": 1797074633232,
+      "updated_at": 1797074659246,
+      "download_host": "cas-bridge.xethub.hf.co",
+      "resumable": true,
+      "elapsed": 26.02,
+      "samples": [
+        {
+          "t": 2.0,
+          "bytes": 0,
+          "speed_bps": 0,
+          "retries": 0
+        },
+        {
+          "t": 4.0,
+          "bytes": 67108864,
+          "speed_bps": 31830888,
+          "retries": 0
+        },
+        {
+          "t": 6.0,
+          "bytes": 176160768,
+          "speed_bps": 40766244,
+          "retries": 0
+        },
+        {
+          "t": 8.0,
+          "bytes": 258998272,
+          "speed_bps": 47792870,
+          "retries": 0
+        },
+        {
+          "t": 10.0,
+          "bytes": 343932928,
+          "speed_bps": 44122855,
+          "retries": 0
+        },
+        {
+          "t": 12.0,
+          "bytes": 407896064,
+          "speed_bps": 38370983,
+          "retries": 0
+        },
+        {
+          "t": 14.01,
+          "bytes": 460324864,
+          "speed_bps": 30262197,
+          "retries": 0
+        },
+        {
+          "t": 16.01,
+          "bytes": 509607936,
+          "speed_bps": 26230964,
+          "retries": 0
+        },
+        {
+          "t": 18.01,
+          "bytes": 549453824,
+          "speed_bps": 24224560,
+          "retries": 0
+        },
+        {
+          "t": 20.01,
+          "bytes": 585105408,
+          "speed_bps": 21592752,
+          "retries": 0
+        },
+        {
+          "t": 22.01,
+          "bytes": 620756992,
+          "speed_bps": 18253277,
+          "retries": 0
+        },
+        {
+          "t": 24.01,
+          "bytes": 644874240,
+          "speed_bps": 15059145,
+          "retries": 0
+        },
+        {
+          "t": 26.01,
+          "bytes": 666894336,
+          "speed_bps": 12944546,
+          "retries": 0
+        }
+      ],
+      "new_bytes": 668991488,
+      "average_new_MiB_s": 24.52
+    },
+    {
+      "id": "dl_30592ad456e082db",
+      "source": "hf-mirror",
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "target_dir": "llm",
+      "target": "",
+      "status": "cancelled",
+      "downloaded_bytes": 3308257280,
+      "total_bytes": 24496398624,
+      "percent": 13.5,
+      "speed_bps": 0,
+      "connections": 32,
+      "requested_connections": 32,
+      "phase": "downloading",
+      "resumed_bytes": 0,
+      "retries": 0,
+      "eta_seconds": 1021,
+      "sha256": "",
+      "error": "已取消；相同来源重新下发可续传",
+      "created_at": 1797074659366,
+      "updated_at": 1797074719385,
+      "download_host": "cas-bridge.xethub.hf.co",
+      "resumable": true,
+      "elapsed": 60.02,
+      "samples": [
+        {
+          "t": 2.0,
+          "bytes": 0,
+          "speed_bps": 0,
+          "retries": 0
+        },
+        {
+          "t": 4.0,
+          "bytes": 184549376,
+          "speed_bps": 76822930,
+          "retries": 0
+        },
+        {
+          "t": 6.0,
+          "bytes": 424673280,
+          "speed_bps": 101599733,
+          "retries": 0
+        },
+        {
+          "t": 8.0,
+          "bytes": 716177408,
+          "speed_bps": 131451332,
+          "retries": 0
+        },
+        {
+          "t": 10.0,
+          "bytes": 936378368,
+          "speed_bps": 132123467,
+          "retries": 0
+        },
+        {
+          "t": 12.0,
+          "bytes": 1158676480,
+          "speed_bps": 116733478,
+          "retries": 0
+        },
+        {
+          "t": 14.0,
+          "bytes": 1352663040,
+          "speed_bps": 98676281,
+          "retries": 0
+        },
+        {
+          "t": 16.0,
+          "bytes": 1504706560,
+          "speed_bps": 88645839,
+          "retries": 0
+        },
+        {
+          "t": 18.0,
+          "bytes": 1648361472,
+          "speed_bps": 84260131,
+          "retries": 0
+        },
+        {
+          "t": 20.0,
+          "bytes": 1816133632,
+          "speed_bps": 76715733,
+          "retries": 0
+        },
+        {
+          "t": 22.0,
+          "bytes": 1944059904,
+          "speed_bps": 72950467,
+          "retries": 0
+        },
+        {
+          "t": 24.0,
+          "bytes": 2083520512,
+          "speed_bps": 68258245,
+          "retries": 0
+        },
+        {
+          "t": 26.0,
+          "bytes": 2192572416,
+          "speed_bps": 64122661,
+          "retries": 0
+        },
+        {
+          "t": 28.01,
+          "bytes": 2334130176,
+          "speed_bps": 62845623,
+          "retries": 0
+        },
+        {
+          "t": 30.01,
+          "bytes": 2423259136,
+          "speed_bps": 58092532,
+          "retries": 0
+        },
+        {
+          "t": 32.01,
+          "bytes": 2524971008,
+          "speed_bps": 52067002,
+          "retries": 0
+        },
+        {
+          "t": 34.01,
+          "bytes": 2597322752,
+          "speed_bps": 45072677,
+          "retries": 0
+        },
+        {
+          "t": 36.01,
+          "bytes": 2681208832,
+          "speed_bps": 39007760,
+          "retries": 0
+        },
+        {
+          "t": 38.01,
+          "bytes": 2746220544,
+          "speed_bps": 35839045,
+          "retries": 0
+        },
+        {
+          "t": 40.01,
+          "bytes": 2807037952,
+          "speed_bps": 32838352,
+          "retries": 0
+        },
+        {
+          "t": 42.01,
+          "bytes": 2875195392,
+          "speed_bps": 33276949,
+          "retries": 0
+        },
+        {
+          "t": 44.01,
+          "bytes": 2931818496,
+          "speed_bps": 31141002,
+          "retries": 0
+        },
+        {
+          "t": 46.01,
+          "bytes": 2981101568,
+          "speed_bps": 28579305,
+          "retries": 0
+        },
+        {
+          "t": 48.01,
+          "bytes": 3029336064,
+          "speed_bps": 26052831,
+          "retries": 0
+        },
+        {
+          "t": 50.01,
+          "bytes": 3081764864,
+          "speed_bps": 25279918,
+          "retries": 0
+        },
+        {
+          "t": 52.01,
+          "bytes": 3128950784,
+          "speed_bps": 24734849,
+          "retries": 0
+        },
+        {
+          "t": 54.01,
+          "bytes": 3175088128,
+          "speed_bps": 24031569,
+          "retries": 0
+        },
+        {
+          "t": 56.01,
+          "bytes": 3219128320,
+          "speed_bps": 23404990,
+          "retries": 0
+        },
+        {
+          "t": 58.01,
+          "bytes": 3266314240,
+          "speed_bps": 20894883,
+          "retries": 0
+        },
+        {
+          "t": 60.01,
+          "bytes": 3307208704,
+          "speed_bps": 20937186,
+          "retries": 0
+        }
+      ],
+      "new_bytes": 3308257280,
+      "average_new_MiB_s": 52.57
+    },
+    {
+      "id": "dl_9379e7ad4bc00006",
+      "source": "hf-mirror",
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "target_dir": "llm",
+      "target": "",
+      "status": "cancelled",
+      "downloaded_bytes": 5090836480,
+      "total_bytes": 24496398624,
+      "percent": 20.8,
+      "speed_bps": 0,
+      "connections": 32,
+      "requested_connections": 32,
+      "phase": "downloading",
+      "resumed_bytes": 3308257280,
+      "retries": 0,
+      "eta_seconds": 512,
+      "sha256": "",
+      "error": "已取消；相同来源重新下发可续传",
+      "created_at": 1797074719387,
+      "updated_at": 1797074749406,
+      "download_host": "cas-bridge.xethub.hf.co",
+      "resumable": true,
+      "elapsed": 30.02,
+      "samples": [
+        {
+          "t": 2.0,
+          "bytes": 0,
+          "speed_bps": 0,
+          "retries": 0
+        },
+        {
+          "t": 4.0,
+          "bytes": 0,
+          "speed_bps": 0,
+          "retries": 0
+        },
+        {
+          "t": 6.01,
+          "bytes": 3376414720,
+          "speed_bps": 49720131,
+          "retries": 0
+        },
+        {
+          "t": 8.01,
+          "bytes": 3599761408,
+          "speed_bps": 91704973,
+          "retries": 0
+        },
+        {
+          "t": 10.01,
+          "bytes": 3847225344,
+          "speed_bps": 101251855,
+          "retries": 0
+        },
+        {
+          "t": 12.01,
+          "bytes": 4023386112,
+          "speed_bps": 111432073,
+          "retries": 0
+        },
+        {
+          "t": 14.01,
+          "bytes": 4215275520,
+          "speed_bps": 96892063,
+          "retries": 0
+        },
+        {
+          "t": 16.01,
+          "bytes": 4369416192,
+          "speed_bps": 83234362,
+          "retries": 0
+        },
+        {
+          "t": 18.01,
+          "bytes": 4494196736,
+          "speed_bps": 74154349,
+          "retries": 0
+        },
+        {
+          "t": 20.01,
+          "bytes": 4644143104,
+          "speed_bps": 67585098,
+          "retries": 0
+        },
+        {
+          "t": 22.01,
+          "bytes": 4750049280,
+          "speed_bps": 64837313,
+          "retries": 0
+        },
+        {
+          "t": 24.01,
+          "bytes": 4844421120,
+          "speed_bps": 58111415,
+          "retries": 0
+        },
+        {
+          "t": 26.01,
+          "bytes": 4932501504,
+          "speed_bps": 47016200,
+          "retries": 0
+        },
+        {
+          "t": 28.01,
+          "bytes": 5013241856,
+          "speed_bps": 43273828,
+          "retries": 0
+        },
+        {
+          "t": 30.01,
+          "bytes": 5080350720,
+          "speed_bps": 39489311,
+          "retries": 0
+        }
+      ],
+      "new_bytes": 1782579200,
+      "average_new_MiB_s": 56.63
+    },
+    {
+      "id": "dl_2d0161e9226ddc49",
+      "source": "hf-mirror",
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "filename": "Qwen4-35B-A3B-Uncensored-LoRA.gguf",
+      "basename": "Qwen4-35B-A3B-Uncensored-LoRA.gguf",
+      "target_dir": "llm",
+      "target": "",
+      "status": "done",
+      "downloaded_bytes": 107287392,
+      "total_bytes": 107287392,
+      "percent": 100.0,
+      "speed_bps": 9914272,
+      "connections": 32,
+      "requested_connections": 32,
+      "phase": "done",
+      "resumed_bytes": 0,
+      "retries": 0,
+      "eta_seconds": 0,
+      "sha256": "d9f44af775ba702c6f4ca89febedff25b2823865fab25c85a33622df9ffc9042",
+      "error": "",
+      "created_at": 1797074750211,
+      "updated_at": 1797074761032,
+      "download_host": "cas-bridge.xethub.hf.co",
+      "resumable": true,
+      "elapsed": 10.82,
+      "test": "complete-file-sha256",
+      "new_bytes": 107287392,
+      "average_new_MiB_s": 9.46
+    },
+    {
+      "test": "cleanup",
+      "removed": true
+    }
+  ]
+}

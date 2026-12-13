@@ -153,6 +153,8 @@ export async function generateWithProgress(payload, { signal, onProgress, onHear
 
 export const StudioApi = {
   getStudioSettings: () => apiRequest('api/studio/settings'),
+  getExternal: () => apiRequest('api/studio/external'),
+  saveExternal: (kind, config) => apiRequest(`api/studio/external/${kind}`, config ? { method: 'PUT', json: config } : { method: 'DELETE' }),
   saveStudioSettings: data => apiRequest('api/studio/settings', { method:'PUT', json:data }),
   listConversations: () => apiRequest('api/studio/conversations'),
   createConversation: data => apiRequest('api/studio/conversations', { method:'POST', json:data }),
@@ -296,16 +298,18 @@ export const StudioApi = {
     }
     return response.blob();
   },
-  importGalleryImage: (file, { project, prompt, tags } = {}) => {
+  importGalleryImage: (file, { project, prompt, tags, external, negative } = {}) => {
     const fd = new FormData();
     fd.append('file', file, file?.name || 'import.png');
     if (project) fd.append('project', project);
     if (prompt) fd.append('prompt', prompt);
+    if (negative) fd.append('neg', negative);
     if (tags && (Array.isArray(tags) ? tags.length : String(tags).trim())) {
       fd.append('tags', Array.isArray(tags) ? tags.join(',') : String(tags));
     }
     return apiRequest('api/gallery/import', {
       method: 'POST',
+      ...(external ? { headers: { 'X-Koma-Generated': 'external' } } : {}),
       body: fd,
       timeoutMs: 60000,
     });

@@ -1,12 +1,48 @@
 import channels from '../../notebooks/channels.json' with { type: 'json' };
+import llmTemplatesCatalog from '../../notebooks/llm_templates.json' with { type: 'json' };
+import platformTemplatesCatalog from '../../notebooks/platform_templates.json' with { type: 'json' };
+import modelManifest from '../../colab/model-manifest.json' with { type: 'json' };
+import huggingFaceModelManifest from '../../colab/model-manifest-huggingface.json' with { type: 'json' };
 
 export const notebookChannels = channels;
+export const llmTemplates = Object.values(llmTemplatesCatalog?.templates || {});
+export const platformTemplates = Array.isArray(platformTemplatesCatalog?.platforms)
+  ? platformTemplatesCatalog.platforms
+  : [];
+export const imageTemplates = Object.values(platformTemplatesCatalog.image_templates || {}).map(tpl => {
+  const manifest = tpl.manifest === 'huggingface' ? huggingFaceModelManifest : modelManifest;
+  const files = tpl.model_paths.map(path => {
+    const file = manifest.find(item => item.path === path);
+    if (!file) throw new Error(`生图模板缺少模型清单：${path}`);
+    return { filename: file.path, size: file.bytes, sha256: file.sha256 };
+  });
+  return {
+    ...tpl,
+    source: tpl.manifest === 'huggingface' ? 'huggingface' : 'kaggle',
+    files,
+    total_bytes: files.reduce((sum, file) => sum + file.size, 0),
+  };
+});
+
+export function platformRecipeOptions(platform, recipe) {
+  const options = { ...platform?.default_options, ...recipe?.default_options };
+  if (recipe?.default_preset) options.llmPreset = recipe.default_preset;
+  if (recipe?.kind === 'image') {
+    options.llmPreset = '';
+    options.llmOnly = false;
+  }
+  return options;
+}
+
 export const providerLabels = {
   kaggle: 'Kaggle', colab: 'Colab', modelscope: '魔搭 ModelScope',
-  amd: 'AMD Radeon Cloud', external: '外部 API',
+  amd: 'AMD Radeon Cloud', local: '本地运行', external: '外部 API',
 };
 export const notebookChannel = node => channels.find(channel =>
   channel.provider === node.provider && channel.instance_type === (node.instance_type || 'gpu'));
+
+export const MODELSCOPE_REPO_URL = 'https://www.modelscope.cn/wynx1123/moss-kaggle.git';
+export const MODELSCOPE_COMFY_REPO = 'https://www.modelscope.cn/wynx1123/ComfyUI.git';
 
 export function channelDraft(channel) {
   return {
@@ -46,8 +82,11 @@ export function decodeConnectionInput(text) {
   }
 }
 
-export const DEFAULT_REPO_URL = 'https://github.com/wynx1123/moss-kaggle.git';
-export const DEFAULT_REPO_BRANCH = 'codex/phase5-video-preflight';
+// Forks may supply their own public repository when building the web app.
+const configuredRepo = import.meta.env?.VITE_KOMA_REPO_URL?.trim();
+export const DEFAULT_REPO_URL = configuredRepo || 'https://github.com/wynx1123/moss-kaggle.git';
+export const DEFAULT_REPO_BRANCH = import.meta.env?.VITE_KOMA_REPO_BRANCH?.trim()
+  || (configuredRepo ? '' : 'codex/phase5-video-preflight');
 export const DEFAULT_GITHUB_PROXIES = ['https://ghfast.top', 'https://gh-proxy.org'];
 export const DEFAULT_GITHUB_PROXY = DEFAULT_GITHUB_PROXIES[0];
 export const RUNTIME_SPARSE_PATTERNS = [
@@ -61,12 +100,13 @@ export const RUNTIME_SPARSE_PATTERNS = [
   '!/batch/',
   '!/docs/',
   '!/scripts/',
+  '/scripts/verify_deployment.py',
   '/panel/__init__.py',
   '/panel/video_constraints.py',
 ];
 
 function resolveGithubProxies(options = {}) {
-  if (options.useProxy === false) return [];
+  if (options.useProxy !== true) return [];
   const raw = Array.isArray(options.githubProxies)
     ? options.githubProxies
     : typeof options.githubProxy === 'string'
@@ -75,29 +115,151 @@ function resolveGithubProxies(options = {}) {
   return [...new Set(raw.map(item => String(item || '').trim().replace(/\/+$/, '')).filter(Boolean))];
 }
 
+export function templateToEngineLlm(tpl) {
+  if (!tpl || !Array.isArray(tpl.files) || tpl.files.length === 0) {
+    throw new Error('无效的模型模板：缺少 GGUF 文件清单');
+  }
+  const primary = tpl.files[0];
+  const basename = name => String(name || '').split('/').pop();
+  const sources = Array.isArray(tpl.sources) && tpl.sources.length ? tpl.sources : [tpl.source || 'hf-mirror'];
+  const supportsHf = sources.includes('hf-mirror') || sources.includes('huggingface') || sources.includes('hf');
+  const msRevision = tpl.revisions?.modelscope || tpl.revision || 'master';
+  const modelscopeUrl = file => `https://modelscope.cn/models/${tpl.repo}/resolve/${msRevision}/${file}`;
+
+  const next = {
+    source: supportsHf ? 'hf' : (sources.includes('modelscope') || primary.url ? 'r2' : 'local'),
+    repo: supportsHf ? (tpl.repo || '') : '',
+    filename: basename(primary.filename),
+    url: supportsHf ? '' : (primary.url || (sources.includes('modelscope') && tpl.repo ? modelscopeUrl(primary.filename) : '')),
+    sha256: primary.sha256 || '',
+    size: Number(primary.size) || undefined,
+    trust_on_first_use: !primary.sha256,
+    mmproj_filename: tpl.mmproj ? basename(tpl.mmproj.filename) : '',
+    mmproj_sha256: tpl.mmproj ? (tpl.mmproj.sha256 || '') : '',
+    mmproj_url: !tpl.mmproj
+      ? ''
+      : (supportsHf ? '' : (tpl.mmproj.url || (sources.includes('modelscope') && tpl.repo ? modelscopeUrl(tpl.mmproj.filename) : ''))),
+    mmproj_size: tpl.mmproj?.size ? Number(tpl.mmproj.size) : undefined,
+    context_length: Number(tpl.context_length) || 8192,
+    speculative_type: tpl.speculative_type || 'none',
+    draft_tokens: Number.isInteger(tpl.draft_tokens) ? tpl.draft_tokens : 3,
+    gpu_layers: Number.isInteger(tpl.gpu_layers) ? tpl.gpu_layers : 99,
+    mode: 'exclusive',
+    model: tpl.model || tpl.id,
+  };
+  return next;
+}
+
+export function buildLocalRunnerCommand(tpl, options = {}) {
+  const action = options.action === 'download' ? 'download' : 'run';
+  if (tpl?._custom && !/^[a-zA-Z0-9._-]+$/.test(tpl.id)) throw new Error('模型 ID 格式无效');
+  const target = typeof tpl === 'string' ? tpl : tpl._custom ? './' + tpl.id + '.template.json' : tpl.id;
+  const parts = ['python -m notebooks.llm_presets', action, target];
+  if (options.llmSource) parts.push(`--source ${options.llmSource}`);
+  if (action === 'run') {
+    if (options.withPanel !== false) parts.push('--with-panel');
+    if (options.backend && options.backend !== 'auto') parts.push(`--backend ${options.backend}`);
+    if (options.noSmoke) parts.push('--no-smoke');
+    if (options.printToken) parts.push('--print-token');
+  }
+  return parts.join(' ');
+}
+
 export function buildBootstrapCommand(channel, options = {}) {
   const parts = [
     'python notebooks/bootstrap.py',
     `--provider ${channel.provider}`,
     `--instance-type ${channel.instance_type}`,
   ];
+  const presetId = options.llmPreset || (options.qwenPreset ? 'qwen4-uncensored' : '');
+  const llmOnly = Boolean(options.llmOnly || presetId);
+  const image = options.builtinModels && !llmOnly;
+  const connections = options.downloadConnections ??
+    (options.qwenPreset || (image && channel.provider === 'amd') ? 128 : undefined);
   if (options.tunnel) parts.push('--tunnel');
-  if (options.withLlm) parts.push('--with-llm');
-  if (options.builtinModels) parts.push('--builtin-models');
+  if (options.withPanel) parts.push('--with-panel');
+  if (presetId) {
+    if (!/^[a-zA-Z0-9._-]+$/.test(presetId)) throw new Error('模型 ID 格式无效');
+    if (options.customTemplate) parts.push('--template-file ./' + presetId + '.template.json');
+    else parts.push('--llm-preset ' + presetId);
+    if (options.llmSource) parts.push(`--llm-source ${options.llmSource}`);
+  } else {
+    if (options.llmOnly) parts.push('--llm-only');
+    if (options.withLlm && !llmOnly) parts.push('--with-llm');
+    if (image) {
+      parts.push('--builtin-models');
+      parts.push(`--model-source ${options.modelSource || 'huggingface'}`);
+    }
+  }
+  if ((image || presetId) && connections != null) {
+    const count = Number(connections);
+    if (!Number.isInteger(count) || count < 1 || count > 128) throw new Error('下载并发数需要在 1 至 128 之间');
+    parts.push('--download-connections ' + count);
+  }
+  if (image && options.smokeImage) parts.push('--smoke-image');
+  if (presetId && options.noSmoke) parts.push('--no-smoke');
   if (options.printToken !== false) parts.push('--print-token');
-  const runCmd = parts.join(' ');
+
+  let runCmd = parts.join(' ');
+  const useMsMirror = channel.provider === 'modelscope' && options.useModelscopeMirror !== false;
+  if (useMsMirror && !llmOnly) {
+    runCmd = `KOMA_COMFY_REPO=${MODELSCOPE_COMFY_REPO} ${runCmd}`;
+  }
+  return withProjectSource(runCmd, { ...options, useMsMirror });
+}
+
+export function buildColabCommand(tpl, options = {}) {
+  const command = buildLocalRunnerCommand(tpl, { ...options, backend: 'cuda', action: 'run' });
+  return withProjectSource('python -m pip install -r requirements.txt && ' + command + ' --build-llama',
+    { ...options, withPanel: options.withPanel !== false });
+}
+
+function withProjectSource(runCmd, options) {
   if (!options.autoSync) return runCmd;
-  const repoUrl = options.repoUrl || DEFAULT_REPO_URL;
-  const branch = options.branch || DEFAULT_REPO_BRANCH;
-  const proxies = resolveGithubProxies(options);
+  const { useMsMirror } = options;
+
+  const branch = options.branch || (options.repoUrl ? '' : DEFAULT_REPO_BRANCH);
   const dir = options.repoDir || 'moss-kaggle';
-  const sparseArgs = RUNTIME_SPARSE_PATTERNS.map(pattern => `'${pattern}'`).join(' ');
-  const sparseCheckout = `(git -C ${dir} sparse-checkout init --no-cone && git -C ${dir} sparse-checkout set ${sparseArgs} || true)`;
-  const gitEnv = 'GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=15';
-  const cloneCmd = proxies.length > 0
-    ? `(for p in ${proxies.map(proxy => `${proxy}/`).join(' ')} ""; do u="\${p}${repoUrl}"; (! command -v curl >/dev/null 2>&1 || curl -fsS -o /dev/null --connect-timeout 5 --max-time 8 "\${u}/info/refs?service=git-upload-pack") || continue; rm -rf ${dir}; ${gitEnv} git clone --depth 1 --filter=blob:none --no-checkout -b ${branch} "\${u}" ${dir} && ${sparseCheckout} && ${gitEnv} git -C ${dir} checkout && break; done) && test -f ${dir}/notebooks/bootstrap.py`
-    : `(rm -rf ${dir}; ${gitEnv} git clone --depth 1 --filter=blob:none --no-checkout -b ${branch} ${repoUrl} ${dir} && ${sparseCheckout} && ${gitEnv} git -C ${dir} checkout)`;
-  return `if [ -f notebooks/bootstrap.py ]; then ([ -d .git ] && (${gitEnv} git pull --ff-only || true) || true); elif [ -f ${dir}/notebooks/bootstrap.py ]; then cd ${dir} && ([ -d .git ] && (${gitEnv} git pull --ff-only || true) || true); else ${cloneCmd} && cd ${dir}; fi && ${runCmd}`;
+  const repo = options.repoUrl || DEFAULT_REPO_URL;
+  const sources = [
+    repo,
+    ...(useMsMirror && !options.repoUrl && !configuredRepo ? [MODELSCOPE_REPO_URL] : []),
+    ...resolveGithubProxies(options).map(proxy => proxy + '/' + repo),
+  ];
+  // Keep failed checkouts isolated and never remove an existing directory.
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const patterns = options.withPanel
+    ? [...RUNTIME_SPARSE_PATTERNS.filter(pattern => pattern !== '!/panel/'), '/scripts/setup_server.py', '/panel/', '!/panel/workflow_data/']
+    : RUNTIME_SPARSE_PATTERNS;
+  const extra = ['/scripts/verify_deployment.py', '/panel/__init__.py', '/panel/video_constraints.py',
+    ...(options.withPanel ? ['/scripts/setup_server.py', '/panel/', '!/panel/workflow_data/'] : [])];
+  // Keep slash-prefixed patterns out of argv (Git Bash converts them to Windows paths).
+  const sparse = (args, rules) => "printf '%s\\n' " + rules.map(quote).join(' ') + ' | git ' + args + ' --stdin';
+  const required = ['notebooks/bootstrap.py', 'notebooks/llm_presets.py', ...(options.smokeImage ? ['scripts/verify_deployment.py'] : []),
+    'panel/video_constraints.py', ...(options.withPanel ? ['scripts/setup_server.py', 'panel/panel.py',
+      'panel/civitai.py', 'panel/civitai_archive.json', 'panel/studio-app.js'] : [])];
+  const check = 'koma_check_source() { for file in ' + required.join(' ') + '; do test -f "$1/$file" || { echo "部署源码缺少 $file，请检查仓库和分支" >&2; return 1; }; done; }; ';
+  const target = quote(dir);
+  const custom = options.customTemplate ? quote(options.llmPreset + '.template.json') : '';
+  const initial = custom ? 'tpl=$(realpath ' + custom + ') && test -f "$tpl" || { echo "请在当前目录放置导出的模板文件" >&2; exit 1; }; ' : '';
+  if (custom) runCmd = runCmd.replace('./' + options.llmPreset + '.template.json', '"$tpl"');
+  const checkout = [
+    'tmp=$(mktemp -d .koma-sync.XXXXXXXX)',
+    'git clone --depth 1 --filter=blob:none --no-checkout' + (branch ? ' -b ' + quote(branch) : '') + ' -- "$src" "$tmp"',
+    sparse('-C "$tmp" sparse-checkout set --no-cone', patterns),
+    'git -C "$tmp" checkout',
+    'koma_check_source "$tmp"',
+    'mv -Tn "$tmp" ' + target,
+    'test ! -d "$tmp"',
+  ].join(' && ');
+  const clone = 'ok=0; for src in ' + sources.map(quote).join(' ') + '; do ' + checkout + ' && { ok=1; break; }; done; test "$ok" = 1';
+  // Preserve the caller's directory even when the command is pasted twice.
+  return '(' + initial + check + 'export GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=15; fresh=0; '
+    + 'if test -f notebooks/bootstrap.py; then :; elif test -f ' + target + '/notebooks/bootstrap.py; then cd ' + target
+    + '; elif test -e ' + target + '; then echo "同名目录已存在，请换到空目录后重试" >&2; exit 1; else '
+    + clone + ' && cd ' + target + ' && fresh=1; fi && '
+    + 'if test "$fresh" = 0 && test -d .git; then git pull --ff-only && if test "$(git config --bool core.sparseCheckout)" = true && ! koma_check_source . 2>/dev/null; then '
+    + sparse('sparse-checkout add', extra) + '; fi; fi && koma_check_source . && ' + runCmd + ')';
 }
 
 export function importedNode(value) {

@@ -112,8 +112,8 @@ PANEL_VERSION = "3.0.0"
 PROXY_TIMEOUT = float(os.environ.get("KOMA_PROXY_TIMEOUT", "3700"))
 BASE = pathlib.Path(__file__).parent
 CFG = {
-    "kernel": os.environ.get("KOMA_KERNEL", "parklijie/moss-anime-api2"),
-    "ntfy": os.environ.get("KOMA_NTFY", "koma-img-7f3a91"),
+    "kernel": os.environ.get("KOMA_KERNEL", ""),
+    "ntfy": os.environ.get("KOMA_NTFY") or "koma-" + secrets.token_hex(16),
     "batch_dir": os.environ.get("KOMA_BATCH_DIR", "/opt/koma/batch"),
     "kaggle_cfg": os.environ.get("KAGGLE_CONFIG_DIR", "/root/.kaggle"),
     "page_title": "Koma 生图",
@@ -545,7 +545,7 @@ def client_error(request: Request, message: str, status: int, report=None):
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path.rstrip("/") or "/"
-    if path.startswith(('/api/video/', '/api/studio/')) or path == '/api/gallery/media':
+    if path.startswith(('/api/video/', '/api/studio/')) or path in ('/api/gallery/media', '/api/workflows/credentials'):
         if not _session_valid(request):
             return JSONResponse({'error': 'unauthorized'}, status_code=401,
                                 headers={'Cache-Control': 'no-store'})
@@ -924,7 +924,23 @@ _QUEUE_CANCEL_LOCK = threading.Lock()
 COLAB_CONTROL = None
 
 
+def _direct_runtime() -> bool:
+    return CFG.get('runtime_provider') in {'amd', 'modelscope', 'local'}
+
+
+def _runtime_managed() -> bool:
+    return not _direct_runtime() and (CFG.get('runtime_provider') != 'colab' or bool(COLAB_CONTROL))
+
+
+def _gallery_provider() -> str:
+    # Standalone workspaces have isolated storage. Keep the existing default
+    # gallery/queue namespace without confusing it with the actual GPU host.
+    return 'kaggle' if _direct_runtime() else CFG.get('runtime_provider', 'kaggle')
+
+
 def _is_single_panel_editable() -> bool:
+    if _direct_runtime():
+        return False
     try:
         links = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
     except ValueError:
@@ -965,11 +981,18 @@ def _activate_colab_control() -> bool:
     os.environ.setdefault('KOMA_COLAB_STATE', str(colab_dir / 'state.json'))
     os.environ.setdefault('KOMA_COLAB_PYTHON', sys.executable)
     os.environ['KOMA_COLAB_CLI'] = colab_cli
+    os.environ['KOMA_COLAB_AUTH'] = 'adc'
+    os.environ['KOMA_COLAB_ACCESS_FILE'] = str(ENGINE_SETUP.prepare_colab_access(GATEWAY_KEY))
     os.environ.setdefault('KOMA_COLAB_CLI_CONFIG', str(colab_dir / 'cli-config'))
     os.environ.setdefault('KOMA_COLAB_OUTPUT_DIR', str(colab_dir / 'deployment'))
     os.environ['KOMA_COLAB_MODEL_DATASET'] = (
         saved.get('model_dataset') or os.environ.get('KOMA_MODEL_DATASET') or _DEFAULT_MODEL_DATASET
     )
+    if os.environ['KOMA_COLAB_MODEL_DATASET'] != _DEFAULT_MODEL_DATASET:
+        kaggle = ENGINE_SETUP.kaggle_json_path(CFG.get('kaggle_cfg'))
+        os.environ['KOMA_COLAB_KAGGLE_CONFIG'] = str(kaggle) if kaggle else ''
+    else:
+        os.environ.pop('KOMA_COLAB_KAGGLE_CONFIG', None)
     if saved.get('colab_accelerator'):
         os.environ['KOMA_COLAB_ACCELERATOR'] = saved['colab_accelerator']
     if 'colab_high_ram' in saved:
@@ -1006,6 +1029,8 @@ def _restore_engine_setup_on_boot() -> None:
         CFG['runtime_provider'] = provider
     if isinstance(saved.get('kernel'), str) and saved['kernel'].strip():
         CFG['kernel'] = saved['kernel'].strip()
+    if saved.get('ntfy') and not os.environ.get('KOMA_NTFY'):
+        CFG['ntfy'] = saved['ntfy']
     if isinstance(saved.get('force_url'), str) and not os.environ.get('KOMA_FORCE_URL'):
         CFG['force_url'] = saved['force_url'].strip()
     if CFG.get('runtime_provider') == 'colab':
@@ -1022,6 +1047,29 @@ else:
 
 # ------------------------------------------------------------------- tunables
 
+def poll_direct_runtime():
+    """Observe a Notebook or local gateway without involving a cloud manager."""
+    PUSH_CANCEL.clear()
+    url = CFG.get('force_url')
+    data = health(url) if url else None
+    comfy_ready = is_ready(data)
+    llm_ready = bool(data and data.get('status') == 'ok' and data.get('llm_ready') is True)
+    ready = comfy_ready or llm_ready
+    info = data or {}
+    detail = ('生图和对话已就绪' if comfy_ready and llm_ready else '生图已就绪' if comfy_ready else
+              '对话已就绪' if llm_ready else '网关已连接，等待模型加载' if data else '等待连接本机网关')
+    if url:
+        _note_health(ready, url, detail)
+    _set(phase='ready' if ready else 'deploying' if data else 'checking',
+         url=url if data else None, detail=detail, kaggle=None,
+         llm_ready=llm_ready, comfy_ready=comfy_ready, loaded_llm=info.get('loaded_llm') if llm_ready else None,
+         capabilities=info.get('capabilities', []), steps=info.get('steps', 8),
+         gpu_accelerator=info.get('gpu_name'), gpu_vram_gb=info.get('vram_total_gb'),
+         max_concurrency=info.get('max_concurrency', 1))
+    if comfy_ready:
+        WORKFLOW_LIBRARY.observe(url, data.get('instance'))
+
+
 def poll_colab():
     """Observe an existing Colab engine without invoking Kaggle or claiming VM release."""
     managed = COLAB_CONTROL.snapshot() if COLAB_CONTROL else None
@@ -1032,6 +1080,13 @@ def poll_colab():
     intent = POWER.snapshot()['desired'] if managed is not None else None
     managed_phase = managed.get('phase', 'checking') if managed is not None else None
     if managed is not None:
+        # Freshly authorized workspaces have never requested a VM. Allow the
+        # first start without fabricating release confirmation for an old VM.
+        if (intent == 'unknown' and managed_phase == 'checking' and not url
+                and not managed.get('endpoint') and not managed.get('pending_allocation')
+                and not managed.get('cleanup_required')):
+            managed_phase = 'off'
+            managed = {**managed, 'phase': 'off', 'detail': '已连接 Colab，点击开机申请运行时'}
         # Durable user intent wins over a supervisor snapshot from before the
         # request. A live gateway cannot undo off, and old release proof cannot
         # confirm the new on request as off.
@@ -1039,28 +1094,33 @@ def poll_colab():
             managed_phase = 'stopping'
         elif intent == 'on' and managed_phase == 'off':
             managed_phase = 'booting'
-    ready = is_ready(data) and (managed is None or (managed_phase == 'ready' and intent == 'on'))
+    comfy_ready = is_ready(data)
+    llm_ready = bool(data and data.get('status') == 'ok' and data.get('llm_ready') is True)
+    ready = (comfy_ready or llm_ready) and (managed is None or (managed_phase == 'ready' and intent == 'on'))
     if url:
         _note_health(ready, url, 'Colab 引擎就绪' if ready else 'Colab 引擎尚未就绪')
     phase = ('ready' if ready else ('deploying' if managed_phase == 'ready' else managed_phase)) if managed is not None else ('ready' if ready else ('deploying' if url else 'off'))
     if managed is not None:
         if phase == 'off' and intent == 'off':
             POWER.update(confirmed_at=managed.get('confirmed_at', 0))
-        if POWER.snapshot()['desired'] == 'on': PUSH_CANCEL.clear()
-        else: PUSH_CANCEL.set()
+        if POWER.snapshot()['desired'] == 'off': PUSH_CANCEL.set()
+        else: PUSH_CANCEL.clear()
     observer_detail = (
         'Colab 引擎在线；运行时由 Colab 管理' if ready
         else ('等待 Colab 引擎启动' if url else '尚未配置 Colab OAuth 凭据或直连网关地址；请在下方「凭据与连接配置」导入凭据或填写网关 URL')
     )
     _set(kaggle='COLAB', phase=phase, runtime_phase=managed.get('phase') if managed is not None else None, url=url,
          steps=data.get('steps', 8) if data else 8,
+         comfy_ready=ready and comfy_ready, llm_ready=ready and llm_ready,
+         loaded_llm=data.get('loaded_llm') if ready and llm_ready else None,
+         capabilities=data.get('capabilities', ['image', 'video'] if comfy_ready else ['llm']) if ready else [],
          queue_attempt=int(managed.get('queue_attempt') or 0) if managed is not None else 0,
          next_retry_at=float(managed.get('next_retry_at') or 0) if managed is not None else 0.0,
          gpu_accelerator=(data.get('gpu_name') if isinstance(data, dict) and data.get('gpu_name') else (managed.get('gpu_accelerator') if managed is not None else None)),
          gpu_vram_gb=(data.get('vram_total_gb') if isinstance(data, dict) and data.get('vram_total_gb') is not None else (managed.get('gpu_vram_gb') if managed is not None else None)),
          max_concurrency=(int(data.get('max_concurrency') or 1) if isinstance(data, dict) else 1),
          detail=('Colab GPU 在线；ComfyUI 引擎尚未恢复' if managed is not None and managed.get('phase') == 'ready' and not ready else managed.get('detail', '等待 Colab 管理器启动')) if managed is not None else observer_detail)
-    if ready:
+    if ready and comfy_ready:
         if COLAB_CONTROL:
             WORKFLOW_LIBRARY.sync(url, data.get('instance'))
         else:
@@ -1125,6 +1185,9 @@ def poller():
     last_quota = 0.0
     while True:
         try:
+            if _direct_runtime():
+                poll_direct_runtime()
+                continue
             if CFG.get('runtime_provider') == 'colab':
                 poll_colab()
                 continue
@@ -1316,7 +1379,7 @@ def _queue_snapshot_to_gateway_body(snap: dict) -> dict:
         'n': 1,
         'response_format': 'url',
     }
-    for key in ('workflow_bundle', 'workflow_values'):
+    for key in ('workflow_bundle', 'workflow_values', 'lora_context'):
         if key in snap:
             body[key] = snap[key]
     if snap.get('init_image'):
@@ -1443,7 +1506,7 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
             if m:
                 raw_name = m.group(0)
 
-        provider = CFG.get('runtime_provider', 'kaggle')
+        provider = _gallery_provider()
         result_obj: dict = {
             'id': f"{provider}:{raw_name or job_id}",
             'provider': provider,
@@ -1469,6 +1532,8 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
                 path = _fetch_gallery_image(raw_name, url)
                 meta = {
                     'prompt': result_obj['prompt'],
+                    'basePrompt': result_obj['basePrompt'],
+                    'artist': result_obj['artist'],
                     'neg': result_obj['neg'],
                     'size': result_obj['size'],
                     'steps': result_obj['steps'],
@@ -1481,10 +1546,12 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
                         meta[key] = snap[key]
                 if result_obj.get('wf'):
                     meta['wf'] = result_obj['wf']
-                item = _remember_image(path, meta)
+                item = _sync_generated_image(path, _remember_image(path, meta))
                 gal = _gallery_item(item)
                 result_obj.update({
                     'id': gal.get('id', result_obj['id']),
+                    # A fixed-size workflow can override the storyboard's requested dimensions.
+                    'size': gal.get('size') or result_obj['size'],
                     'url': gal.get('url', result_obj['url']),
                     'thumbUrl': gal.get('thumbnail_url') or gal.get('url'),
                     'previewUrl': gal.get('preview_url') or gal.get('url'),
@@ -1511,7 +1578,7 @@ def _execute_queue_job_sync(job: dict, cancel_evt: threading.Event) -> None:
 def _stage_media_asset(client, url, asset, cancel_evt=None):
     asset = validate_media_asset(asset)
     provider, name = asset['provider'], asset['name']
-    if provider != CFG['runtime_provider']:
+    if provider != _gallery_provider():
         raise QueueError(400, '请先将来源媒体导入当前引擎图库')
     if not GALLERY_LIBRARY.get_item(provider, name) or GALLERY_LIBRARY.is_deleted(provider, name):
         raise QueueError(404, '来源作品不存在或已删除')
@@ -1551,7 +1618,7 @@ def _cache_media_results(payload, url, metadata=None):
         try:
             item = _remember_image(path, meta)
         except GalleryError:
-            if GALLERY_LIBRARY.is_deleted(CFG['runtime_provider'], name):
+            if GALLERY_LIBRARY.is_deleted(_gallery_provider(), name):
                 IMAGE_CACHE.discard(name)
             raise
         saved.append(_gallery_item(item))
@@ -1625,13 +1692,15 @@ def _queue_worker_loop() -> None:
                 QUEUE_WAKE.wait(2.0)
                 QUEUE_WAKE.clear()
                 continue
+            node_slots = None
             if federation:
-                pool_slots = sum(max(1, int(item.get('max_concurrency') or 1)) for item in STUDIO.store.listing('nodes')
-                                 if item.get('enabled', True) and (item.get('health', {}).get('online', True)))
-                desired_conc = max(2, pool_slots)
+                node_slots = {item['id']: max(1, int(item.get('max_concurrency') or 1))
+                              for item in STUDIO.store.listing('nodes')
+                              if item.get('enabled', True) and item.get('health', {}).get('online', True)}
+                desired_conc = max(1, sum(node_slots.values()))
             else:
                 desired_conc = min(QUEUE_STORE.get_concurrency(), max_gw)
-            claimed = QUEUE_STORE.claim_next(max_running=desired_conc, federation=federation)
+            claimed = QUEUE_STORE.claim_next(max_running=desired_conc, federation=federation, node_slots=node_slots)
             if claimed is None:
                 QUEUE_WAKE.wait(1.0)
                 QUEUE_WAKE.clear()
@@ -1662,13 +1731,16 @@ def api_status():
     s['power_policy'] = {name: POWER.snapshot()[name] for name in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')}
     s['runtime_provider'] = CFG.get('runtime_provider', 'kaggle')
     s['runtime_url'] = CFG.get('runtime_url', '')
-    s['runtime_managed'] = bool(COLAB_CONTROL) if s['runtime_provider'] == 'colab' else True
+    s['runtime_managed'] = _runtime_managed()
     s['provider_links'] = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
     s['single_panel_switch'] = _is_single_panel_editable()
-    s['comfy_proxy_available'] = bool(s.get('url') and s.get('phase') == 'ready')
+    s['comfy_proxy_available'] = bool(s.get('url') and s.get('phase') == 'ready' and s.get('comfy_ready', True))
     s['max_concurrency'] = max(1, min(2, int(s.get('max_concurrency') or 1)))
-    if s['runtime_provider'] == 'colab' and not COLAB_CONTROL:
+    if not s['runtime_managed']:
         s['power_policy'].update(auto_start=False, idle_minutes=0)
+    if _direct_runtime():
+        s['kaggle_url'] = ''
+        s['gallery_provider'] = _gallery_provider()
     return s
 
 
@@ -1758,6 +1830,7 @@ async def api_engine_setup_put(req: Request):
         saved_patch: dict = {}
         warnings: list[str] = []
         batch_rebuilt = False
+        kaggle_credentials_changed = False
 
         if 'runtime_provider' in body and body['runtime_provider'] is not None:
             provider = str(body['runtime_provider']).strip().lower()
@@ -1768,11 +1841,13 @@ async def api_engine_setup_put(req: Request):
 
         if body.get('clear_kaggle_creds') is True:
             ENGINE_SETUP.clear_kaggle_credentials()
+            kaggle_credentials_changed = True
         elif body.get('kaggle_json') is not None and str(body.get('kaggle_json')).strip():
             vals = validate_kaggle_credentials(body['kaggle_json'])
             target = ENGINE_SETUP.save_kaggle_credentials(vals)
+            kaggle_credentials_changed = True
             CFG['kaggle_cfg'] = str(target.parent)
-            if not body.get('kernel') and CFG.get('kernel') == 'parklijie/moss-anime-api2':
+            if not body.get('kernel') and CFG.get('kernel') in ('', 'parklijie/moss-anime-api2'):
                 CFG['kernel'] = f"{vals['username']}/koma-studio"
                 saved_patch['kernel'] = CFG['kernel']
         elif body.get('kaggle_username') or body.get('kaggle_key'):
@@ -1781,8 +1856,9 @@ async def api_engine_setup_put(req: Request):
                 'key': body.get('kaggle_key', ''),
             })
             target = ENGINE_SETUP.save_kaggle_credentials(vals)
+            kaggle_credentials_changed = True
             CFG['kaggle_cfg'] = str(target.parent)
-            if not body.get('kernel') and CFG.get('kernel') == 'parklijie/moss-anime-api2':
+            if not body.get('kernel') and CFG.get('kernel') in ('', 'parklijie/moss-anime-api2'):
                 CFG['kernel'] = f"{vals['username']}/koma-studio"
                 saved_patch['kernel'] = CFG['kernel']
 
@@ -1792,8 +1868,12 @@ async def api_engine_setup_put(req: Request):
             saved_patch['kernel'] = kernel
 
         if 'model_dataset' in body and body['model_dataset'] is not None and str(body['model_dataset']).strip():
-            dataset = validate_slug(body['model_dataset'], '模型数据集')
+            dataset = (_DEFAULT_MODEL_DATASET if body['model_dataset'] == _DEFAULT_MODEL_DATASET
+                       else validate_slug(body['model_dataset'], '模型数据集'))
             saved_patch['model_dataset'] = dataset
+            if (COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking')
+                    and dataset != os.environ.get('KOMA_COLAB_MODEL_DATASET')):
+                _reset_colab_control()
 
         if 'public_url' in body and body['public_url'] is not None:
             pub = validate_public_url(body['public_url'])
@@ -1859,6 +1939,8 @@ async def api_engine_setup_put(req: Request):
             ENGINE_SETUP.save_colab_credentials(cvals, label=clabel)
             _reset_colab_control()  # Force re-activation with fresh credentials.
 
+        if not os.environ.get('KOMA_NTFY') and CFG.get('kernel'):
+            saved_patch['ntfy'] = CFG['ntfy']
         state_after = ENGINE_SETUP.save_state(saved_patch) if saved_patch else ENGINE_SETUP.load_state()
 
         # Rebuild Kaggle batch notebook automatically when credentials + kernel + public URL are ready.
@@ -1879,6 +1961,9 @@ async def api_engine_setup_put(req: Request):
             else:
                 warnings.append('已保存 Kaggle 凭据，但尚未填写公网回连地址（https://...），暂未生成自动开机 Notebook')
 
+        if (kaggle_credentials_changed and effective_dataset != _DEFAULT_MODEL_DATASET
+                and COLAB_CONTROL is not None and STATE.get('phase') in ('off', 'error', 'checking')):
+            _reset_colab_control()
         if ENGINE_SETUP.google_json_path() is not None:
             activated = _activate_colab_control()
             if not activated:
@@ -2200,6 +2285,8 @@ async def api_bootstrap_key(req: Request):
 @app.get('/api/power-settings')
 def power_settings():
     state = POWER.snapshot()
+    if _direct_runtime():
+        state.update(auto_start=False, idle_minutes=0)
     with LOCK:
         info = STATE.get('activity')
         phase = STATE['phase']
@@ -2209,7 +2296,7 @@ def power_settings():
         info = None
     return {'settings': {k: state[k] for k in ('idle_minutes', 'auto_start', 'startup_minutes', 'max_runtime_minutes')},
             'runtime_provider': CFG.get('runtime_provider', 'kaggle'),
-            'runtime_managed': bool(COLAB_CONTROL) if CFG.get('runtime_provider') == 'colab' else True,
+            'runtime_managed': _runtime_managed(),
             'runtime_url': CFG.get('runtime_url', ''),
             'activity': info, 'phase': phase, 'kaggle': kaggle, 'stop_reason': state.get('stop_reason'),
             'confirmed_at': state.get('confirmed_at'), 'startup': STATE.get('startup', {})}
@@ -2217,6 +2304,8 @@ def power_settings():
 
 @app.post('/api/power-settings')
 async def save_power_settings(request: Request):
+    if _direct_runtime():
+        raise HTTPException(409, '请在运行实例的平台管理电源')
     if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL:
         raise HTTPException(409, 'Colab 会话由 Colab 管理，请在那里设置或断开运行时')
     try:
@@ -2469,7 +2558,7 @@ async def upstream(path: str, request: Request):
 
 
 @app.api_route("/api/workflows", methods=["GET", "POST"])
-@app.api_route("/api/workflows/{action:path}", methods=["GET", "POST", "DELETE"])
+@app.api_route("/api/workflows/{action:path}", methods=["GET", "POST", "PUT", "DELETE"])
 async def library_route(action: str = "", request: Request = None):
     raw = bytearray()
     async for chunk in request.stream():
@@ -2484,6 +2573,15 @@ async def library_route(action: str = "", request: Request = None):
         library = WORKFLOW_LIBRARY
         if request.method == "GET" and not action:
             result = await asyncio.to_thread(library.listing, url)
+        elif action == "credentials" and request.method in ("GET", "PUT"):
+            def credential_status():
+                with library.lock:
+                    values = library._credentials(body if request.method == "PUT" else None)
+                return {"configured": {name: bool(values.get(name)) for name in ("huggingface", "civitai", "github")}}
+            try:
+                result = await asyncio.to_thread(credential_status)
+            except OSError:
+                return JSONResponse({"error": "下载凭据写入失败，请检查数据目录权限"}, status_code=500)
         elif request.method == "POST" and not action:
             result = await asyncio.to_thread(library.upload, body, url)
         elif request.method == "POST" and action == "check":
@@ -2513,6 +2611,8 @@ async def library_route(action: str = "", request: Request = None):
 
 async def _handle_power(action, force: bool = False):
     global PUSH_RUNNING, CANCEL_QUEUE_RUNNING, PUSH_OLD_URL
+    if _direct_runtime():
+        return JSONResponse({'ok': False, 'msg': '请在运行实例的平台管理电源'}, status_code=409)
     if action == 'on' and STUDIO.budget_tripped:
         return JSONResponse({'error': 'CU 预算已达到上限，请调整预算后再继续'}, status_code=409)
     if CFG.get('runtime_provider') == 'colab':
@@ -2520,6 +2620,11 @@ async def _handle_power(action, force: bool = False):
             if action not in {'on','off'}: return JSONResponse({'error':'unknown action'}, status_code=400)
             if action == 'on' and STATE['phase'] == 'ready' and not force:
                 return {'ok':True, 'msg':'Colab 已在运行'}
+            if action == 'on' and not force and STATE['phase'] in ('booting', 'deploying', 'stopping'):
+                return {'ok': True, 'msg': '已有电源操作正在进行'}
+            if (action == 'on' and os.environ.get('KOMA_COLAB_MODEL_DATASET', _DEFAULT_MODEL_DATASET) != _DEFAULT_MODEL_DATASET
+                    and not pathlib.Path(os.environ.get('KOMA_COLAB_KAGGLE_CONFIG', '')).is_file()):
+                return JSONResponse({'error': '私有数据集需要 kaggle.json，或切换为公开 Hugging Face 模型'}, status_code=409)
             result = COLAB_CONTROL.request(action)
             if action == 'off': PUSH_CANCEL.set()
             else: PUSH_CANCEL.clear()
@@ -2826,7 +2931,7 @@ async def api_queue_enqueue(req: Request):
         body = await _read_json(req)
         entries = body.get('items') if isinstance(body.get('items'), list) else [body]
         entries = await asyncio.to_thread(STUDIO.queue_parameters, entries)
-        created = QUEUE_STORE.enqueue(entries, provider=CFG.get('runtime_provider', 'kaggle'),
+        created = QUEUE_STORE.enqueue(entries, provider=_gallery_provider(),
                                       media_workflow_resolver=WORKFLOW_LIBRARY.export)
         QUEUE_WAKE.set()
         return JSONResponse({'ok': True, 'items': created, 'queue': QUEUE_STORE.list_jobs()}, headers={'Cache-Control': 'no-store'})
@@ -2878,7 +2983,7 @@ async def api_queue_cancel(job_id: str, req: Request):
 async def api_queue_retry(job_id: str, req: Request):
     try:
         _verify_same_origin(req)
-        item = QUEUE_STORE.retry_job(job_id, provider=CFG.get('runtime_provider', 'kaggle'))
+        item = QUEUE_STORE.retry_job(job_id, provider=_gallery_provider())
         QUEUE_WAKE.set()
         return JSONResponse({'ok': True, 'item': item}, headers={'Cache-Control': 'no-store'})
     except (EngineSetupError, QueueError) as exc:
@@ -2979,9 +3084,9 @@ def _parse_single_byte_range(header: str, total: int):
 
 @app.get('/files/{name}')
 async def colab_image(name: str, req: Request):
-    if CFG.get('runtime_provider') not in {'colab','kaggle'} or not _IMAGE_NAME_RE.fullmatch(name):
+    if _gallery_provider() not in {'colab','kaggle'} or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
-    if COLAB_CONTROL or CFG.get('runtime_provider') == 'kaggle':
+    if COLAB_CONTROL or _gallery_provider() == 'kaggle':
         try:
             path = await asyncio.to_thread(_fetch_gallery_image,name)
             try:
@@ -3022,7 +3127,7 @@ async def colab_image(name: str, req: Request):
 
 
 def _fetch_gallery_image(name, url=None):
-    provider=CFG['runtime_provider']
+    provider=_gallery_provider()
     if GALLERY_LIBRARY.is_deleted(provider,name):
         raise ImageFetchError(404,'作品已删除')
     path=IMAGE_CACHE.fetch(url or STATE.get('url'),name,getattr(_GATEWAY_CONTEXT, 'key', GATEWAY_KEY))
@@ -3033,7 +3138,7 @@ def _fetch_gallery_image(name, url=None):
 
 
 def _fetch_gallery_variant(name: str, tier: str) -> tuple[bytes, str]:
-    provider = CFG['runtime_provider']
+    provider = _gallery_provider()
     if GALLERY_LIBRARY.is_deleted(provider, name):
         raise ImageFetchError(404, '作品已删除')
     if VIDEO_NAME.fullmatch(name):
@@ -3060,7 +3165,7 @@ def _fetch_gallery_variant(name: str, tier: str) -> tuple[bytes, str]:
 def _gallery_item(item):
     provider = item['provider']
     prefix = BASE_PATH
-    if provider != CFG.get('runtime_provider'):
+    if provider != _gallery_provider():
         try:
             links = json.loads(os.environ.get('KOMA_PROVIDER_LINKS', '{}'))
             if not isinstance(links,dict):
@@ -3088,15 +3193,36 @@ def _remember_image(path, metadata=None):
     if VIDEO_NAME.fullmatch(path.name):
         if not valid_video_file(path):
             raise ImageFetchError(502, '视频内容无效')
-        return GALLERY_LIBRARY.record(CFG['runtime_provider'], path.name,
+        return GALLERY_LIBRARY.record(_gallery_provider(), path.name,
                                       {**(metadata or {}), 'media_type': 'video', 'mime_type': media_mime(path.name)})
     with path.open('rb') as source:
         header = source.read(24)
     if len(header) != 24 or not header.startswith(b'\x89PNG\r\n\x1a\n'):
         raise ImageFetchError(502, '图片内容无效')
     width,height = struct.unpack('>II',header[16:24])
-    return GALLERY_LIBRARY.record(CFG['runtime_provider'],path.name,
+    return GALLERY_LIBRARY.record(_gallery_provider(),path.name,
                                   {**(metadata or {}),'size':f'{width}x{height}'})
+
+
+_SYNC_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def _sync_generated_image(path, item):
+    if item.get('cloud_url') or VIDEO_NAME.fullmatch(path.name):
+        return item
+    try:
+        if not CLOUD_GALLERY.should_auto_sync():
+            return item
+        with _SYNC_LOCKS[hash(path.name) % len(_SYNC_LOCKS)]:
+            current = GALLERY_LIBRARY.get_item(item['provider'], path.name)
+            if not current or current.get('cloud_url'):
+                return current or item
+            pushed = CLOUD_GALLERY.push_image(path.read_bytes(), path.name)
+            return _remember_image(path, {'cloud_url': pushed['url'], 'cloud_provider': pushed['provider'],
+                                          'cloud_synced_at': int(time.time() * 1000)})
+    except Exception:
+        log.warning('云图床自动同步失败，已保留本地图库记录')
+        return {**item, 'cloud_sync_failed': True}
 
 
 def _scan_gallery():
@@ -3124,7 +3250,7 @@ def _parse_batch_items(raw_items) -> list[tuple[str, str]]:
         raise ValueError('items 应为 1–200 项的非空列表')
     parsed: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    default_provider = CFG.get('runtime_provider', 'kaggle')
+    default_provider = _gallery_provider()
     for entry in raw_items:
         if isinstance(entry, str) and ':' in entry:
             provider, name = entry.split(':', 1)
@@ -3265,20 +3391,20 @@ def _allocate_import_name(provider: str, extension='png') -> str:
     raise ImageFetchError(503, '无法生成唯一的图片文件名，请重试')
 
 
-def _import_images_sync(raw_images: list[bytes], metadata: dict) -> list[dict]:
+def _import_images_sync(raw_images: list[bytes], metadata: dict, generated=False) -> list[dict]:
     if not raw_images:
         raise ImageFetchError(400, '请提供至少一张图片文件')
     if len(raw_images) > _MAX_IMPORT_FILES:
         raise ImageFetchError(400, f'单次最多导入 {_MAX_IMPORT_FILES} 张图片')
     _gallery_metadata(metadata)  # Validate metadata before writing any files.
     pngs = [_normalize_import_image_to_png(raw) for raw in raw_images]
-    provider = CFG['runtime_provider']
+    provider = _gallery_provider()
     imported: list[dict] = []
     for png_bytes in pngs:
         name = _allocate_import_name(provider)
         path = IMAGE_CACHE.store_png(name, png_bytes)
         item = _remember_image(path, metadata)
-        imported.append(_gallery_item(item))
+        imported.append(_gallery_item(_sync_generated_image(path, item) if generated else item))
     return imported
 
 
@@ -3296,7 +3422,7 @@ _IMAGE_NAME = re.compile(r'koma_\d{1,13}_[0-9a-f]{8}\.png')
 
 
 def _recent_gallery_enabled() -> bool:
-    return bool(COLAB_CONTROL) or CFG.get('runtime_provider') == 'kaggle'
+    return bool(COLAB_CONTROL) or _gallery_provider() == 'kaggle'
 
 
 def _fetch_recent(url):
@@ -3331,14 +3457,14 @@ def _import_recent_item(raw, url):
         except ValueError:
             item = _remember_image(path)          # 参数不合规时至少保住图片
     except ImageFetchError as exc:
-        if exc.status == 404 and GALLERY_LIBRARY.is_deleted(CFG['runtime_provider'], name):
+        if exc.status == 404 and GALLERY_LIBRARY.is_deleted(_gallery_provider(), name):
             return {'job_id': job_id, 'status': 'deleted', 'name': name}
         return None
     except ValueError:      # GalleryError：期间被用户删除
         return {'job_id': job_id, 'status': 'deleted', 'name': name}
     except (OSError, sqlite3.Error):
         return None
-    return {**_gallery_item(item), 'job_id': job_id, 'status': 'complete'}
+    return {**_gallery_item(_sync_generated_image(path, item)), 'job_id': job_id, 'status': 'complete'}
 
 
 def import_recent_results(url=None) -> list[dict]:
@@ -3449,24 +3575,12 @@ async def gallery_save(req: Request):
             return JSONResponse({'error':'请提供当前生成结果的文件名'},status_code=400)
         name = parsed.path.rsplit('/',1)[-1]
     if (not isinstance(name,str) or not _IMAGE_NAME_RE.fullmatch(name)
-            or body.get('provider',CFG['runtime_provider']) != CFG['runtime_provider']):
+            or body.get('provider',_gallery_provider()) != _gallery_provider()):
         return JSONResponse({'error':'图片文件名或来源无效'},status_code=400)
     try:
         path = await asyncio.to_thread(_fetch_gallery_image,name)
         item = await asyncio.to_thread(_remember_image,path,body)
-        if (not VIDEO_NAME.fullmatch(name) and not item.get('cloud_url')
-                and await asyncio.to_thread(CLOUD_GALLERY.should_auto_sync)):
-            try:
-                png_bytes = await asyncio.to_thread(path.read_bytes)
-                pushed = await asyncio.to_thread(CLOUD_GALLERY.push_image, png_bytes, name)
-                synced_at = int(time.time() * 1000)
-                item = await asyncio.to_thread(_remember_image, path, {
-                    'cloud_url': pushed['url'],
-                    'cloud_provider': pushed['provider'],
-                    'cloud_synced_at': synced_at,
-                })
-            except Exception as exc:
-                log.warning('云图床自动同步失败（已保留本地图库记录）：%s', str(exc)[:200])
+        item = await asyncio.to_thread(_sync_generated_image, path, item)
         return {'ok':True,'item':_gallery_item(item)}
     except ImageFetchError as exc:
         return JSONResponse({'error':exc.message},status_code=exc.status)
@@ -3529,7 +3643,7 @@ async def gallery_projects_delete(name: str):
 def _batch_zip_sync(items: list[tuple[str, str]]) -> pathlib.Path:
     if len(items) > _MAX_ZIP_ITEMS:
         raise ImageFetchError(400, f'单次最多导出 {_MAX_ZIP_ITEMS} 张图片')
-    current_provider = CFG['runtime_provider']
+    current_provider = _gallery_provider()
     handle = tempfile.NamedTemporaryFile(prefix='koma-gallery-', suffix='.zip', delete=False)
     archive_path = pathlib.Path(handle.name)
     handle.close()
@@ -3563,7 +3677,7 @@ def _batch_zip_sync(items: list[tuple[str, str]]) -> pathlib.Path:
 
 
 def _batch_delete_sync(items: list[tuple[str, str]], delete_cloud: bool) -> dict:
-    current_provider = CFG['runtime_provider']
+    current_provider = _gallery_provider()
     deleted = 0
     skipped = 0
     cloud_urls: list[str] = []
@@ -3596,7 +3710,7 @@ def _batch_cloud_push_sync(items: list[tuple[str, str]]) -> dict:
     # Fail fast when cloud gallery endpoint is not configured.
     if not CLOUD_GALLERY.public_config().get('configured'):
         raise CloudGalleryError(400, '云图床尚未配置端点地址')
-    current_provider = CFG['runtime_provider']
+    current_provider = _gallery_provider()
     results = []
     errors = []
     for provider, name in items:
@@ -3746,14 +3860,14 @@ async def gallery_media_import(req: Request):
             return JSONResponse({'error': '媒体类型与视频内容不匹配'}, status_code=400)
         poster = metadata.get('poster_name')
         if poster:
-            provider = CFG['runtime_provider']
+            provider = _gallery_provider()
             if not GALLERY_LIBRARY.get_item(provider, poster) or GALLERY_LIBRARY.is_deleted(provider, poster):
                 return JSONResponse({'error': '请先将封面 PNG 导入当前图库'}, status_code=400)
             await asyncio.to_thread(IMAGE_CACHE.fetch, None, poster, None)
         declared = req.headers.get('content-length', '').lstrip('0')
         if re.fullmatch(r'[0-9]+', declared) and (len(declared) > 9 or int(declared) > MAX_VIDEO_BYTES):
             return JSONResponse({'error': '视频超过 100 MB 限制'}, status_code=413)
-        name = _allocate_import_name(CFG['runtime_provider'], 'mp4' if mime == 'video/mp4' else 'webm')
+        name = _allocate_import_name(_gallery_provider(), 'mp4' if mime == 'video/mp4' else 'webm')
         with tempfile.NamedTemporaryFile(dir=IMAGE_CACHE.path, prefix='.media-', delete=False) as output:
             temporary = pathlib.Path(output.name)
             temporary.chmod(0o600)
@@ -3811,7 +3925,8 @@ async def gallery_import(req: Request):
                 raw_images = [_decode_json_import_image(entry) for entry in body['images']]
             meta = {k: body[k] for k in ('project', 'prompt', 'basePrompt', 'neg', 'wf', 'tags', 'favorite', 'steps', 'seed', 'artist')
                     if k in body and body[k] is not None}
-        imported = await asyncio.to_thread(_import_images_sync, raw_images, meta)
+        generated = req.headers.get('X-Koma-Generated') == 'external'
+        imported = await asyncio.to_thread(_import_images_sync, raw_images, meta, generated)
         return {'ok': True, 'count': len(imported), 'item': imported[0], 'items': imported}
     except ImageFetchError as exc:
         return JSONResponse({'error': exc.message}, status_code=exc.status)
@@ -3823,7 +3938,7 @@ async def gallery_import(req: Request):
 
 @app.delete('/api/gallery/{provider}/{name}')
 async def gallery_delete(provider: str,name: str):
-    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
+    if provider != _gallery_provider() or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
     try:
         cloud_url = None
@@ -3846,7 +3961,7 @@ async def gallery_delete(provider: str,name: str):
 
 @app.get('/api/gallery/{provider}/{name}/thumbnail')
 async def gallery_thumbnail(provider: str, name: str):
-    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
+    if provider != _gallery_provider() or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
     try:
         data, media_type = await asyncio.to_thread(_fetch_gallery_variant, name, 'thumbnail')
@@ -3866,7 +3981,7 @@ async def gallery_thumbnail(provider: str, name: str):
 
 @app.get('/api/gallery/{provider}/{name}/preview')
 async def gallery_preview(provider: str, name: str):
-    if provider != CFG['runtime_provider'] or not _IMAGE_NAME_RE.fullmatch(name):
+    if provider != _gallery_provider() or not _IMAGE_NAME_RE.fullmatch(name):
         raise HTTPException(status_code=404)
     try:
         data, media_type = await asyncio.to_thread(_fetch_gallery_variant, name, 'preview')
@@ -3925,9 +4040,9 @@ async def cloud_gallery_test(req: Request):
 @app.post('/api/cloud-gallery/push')
 async def cloud_gallery_push(req: Request):
     body = await _read_json(req)
-    provider = body.get('provider', CFG['runtime_provider'])
+    provider = body.get('provider', _gallery_provider())
     name = body.get('name')
-    if provider != CFG['runtime_provider'] or not isinstance(name, str) or not _IMAGE_NAME_RE.fullmatch(name):
+    if provider != _gallery_provider() or not isinstance(name, str) or not _IMAGE_NAME_RE.fullmatch(name):
         return JSONResponse({'error': '图片文件名或来源无效'}, status_code=400)
     if VIDEO_NAME.fullmatch(name):
         return JSONResponse({'error': '当前云图床仅支持 PNG，视频保存在工作台图库'}, status_code=400)
@@ -4013,14 +4128,14 @@ async def proxy_client(req: Request, path: str, body: bytes):
         return client_error(req, "机器还没启动", 503)
     if req.method == "POST" and path not in ("/ai/upscale", "/v1/chat/completions"):
         try:
-            synchronize = WORKFLOW_LIBRARY.observe if CFG.get('runtime_provider') == 'colab' and not COLAB_CONTROL else WORKFLOW_LIBRARY.sync
+            synchronize = WORKFLOW_LIBRARY.sync if _runtime_managed() else WORKFLOW_LIBRARY.observe
             await asyncio.to_thread(synchronize, url)
         except Exception as exc:
             return client_error(req, f"工作流恢复未完成：{exc}", getattr(exc, "status", 502), getattr(exc, "report", None))
     headers = gateway_headers()
     headers["content-type"] = req.headers.get("content-type", "application/json")
     headers["accept"] = req.headers.get("accept", "*/*")
-    if CFG.get('runtime_provider') in {'colab','kaggle'}:
+    if _gallery_provider() in {'colab','kaggle'}:
         # Generated URLs must point back through this authenticated panel.
         # Colab's outer proxy omits the scheme; browser POSTs carry its Origin.
         public = urllib.parse.urlsplit(req.headers.get('origin') or str(req.base_url))

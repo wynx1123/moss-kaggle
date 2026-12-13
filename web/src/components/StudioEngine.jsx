@@ -3,10 +3,14 @@ import { StudioApi } from '../api.js';
 import NodePool from './NodePool.jsx';
 import BackupPanel from './BackupPanel.jsx';
 import { isMmprojFilename, validateServerUrl } from '../studioUtils.js';
-import { providerLabels } from '../notebookChannels.js';
+import { llmTemplates, providerLabels, templateToEngineLlm } from '../notebookChannels.js';
 
 const defaults = {
-  llm: { source: 'hf', repo: '', filename: '', url: '', sha256: '', context_length: 8192, gpu_layers: 99, mode: 'exclusive' },
+  llm: {
+    source: 'hf', repo: '', filename: '', url: '', sha256: '',
+    mmproj_filename: '', mmproj_sha256: '', mmproj_url: '',
+    context_length: 8192, gpu_layers: 99, mode: 'exclusive', model: 'koma-llm', speculative_type: 'none', draft_tokens: 3,
+  },
   cache: { max_gb: 100, low_watermark_gb: 5, sources: [], drive_root: '', prefetch: true },
   budgets: { enabled: false, daily_cu: 20, session_cu: 10, low_remaining_cu: 10, low_remaining_kaggle_hours: 0 },
 };
@@ -285,7 +289,7 @@ function ServerAddresses({ onError }) {
   );
 }
 
-export default function StudioEngine({ onToast, initialTab = 'settings', notebookProvider, onOpenDownload, onOpenProbe }) {
+export default function StudioEngine({ onToast, initialTab = 'settings', notebookProvider, prefillLlmTemplate = null, onOpenDownload, onOpenProbe, onOpenTemplates, onExternalSettings }) {
   const [tab, setTab] = useState(initialTab);
   const [settings, setSettings] = useState(defaults);
   const [sources, setSources] = useState('[]');
@@ -301,6 +305,21 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
   const [cacheHash, setCacheHash] = useState('');
   const [cacheName, setCacheName] = useState('');
   const [cacheSize, setCacheSize] = useState('');
+  const [loadedSettings, setLoadedSettings] = useState(false);
+
+  const applyLlmTemplate = (tpl, { notify = true } = {}) => {
+    if (!tpl) return;
+    const mapped = templateToEngineLlm(tpl);
+    setResolvedGgufs([]);
+    setResolvedMmprojs([]);
+    setSettings(prev => ({
+      ...prev,
+      llm: { ...defaults.llm, ...prev.llm, ...mapped },
+    }));
+    if (notify) {
+      onToast?.(`已从模板库填入 ${tpl.model || tpl.id}${mapped.mmproj_filename ? '（含视觉 mmproj）' : ''}`, 'good');
+    }
+  };
 
   useEffect(() => {
     let live = true;
@@ -313,6 +332,7 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
         budgets: { ...defaults.budgets, ...raw.budgets },
       });
       setSources(JSON.stringify(raw.cache?.sources || [], null, 2));
+      setLoadedSettings(true);
     }).catch(failure => { if (live) setError(failure.message); });
 
     StudioApi.listStudioItems('nodes').then(data => {
@@ -327,6 +347,12 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
     }).catch(() => {});
     return () => { live = false; };
   }, [notebookProvider]);
+
+  useEffect(() => {
+    if (!loadedSettings || !prefillLlmTemplate?._token) return;
+    setTab('settings');
+    applyLlmTemplate(prefillLlmTemplate, { notify: false });
+  }, [loadedSettings, prefillLlmTemplate?._token]);
 
   const selectedNode = useMemo(() => poolNodes.find(n => n.id === targetNodeId) || null, [poolNodes, targetNodeId]);
   const isDomesticTarget = useMemo(() => {
@@ -416,21 +442,22 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
     <section className="ms-card ms-studio-engine">
       <div className="ms-card-head">
         <div>
-          <span className="ms-eyebrow">STUDIO OPERATIONS · 全平台统一管控</span>
-          <h2>工作台管理</h2>
+          <span className="ms-eyebrow">ADVANCED</span>
+          <h2>高级管理</h2>
         </div>
+        <button className="ms-btn ms-btn-sm" type="button" onClick={onExternalSettings}>外部 API 设置</button>
       </div>
 
       <div className="ms-operations-tabs" role="tablist" aria-label="Studio 管理">
         {[
           ['settings', '模型与预算'],
           ['usage', 'CU 账本'],
-          ['nodes', '算力池'],
+          ...(!notebookProvider ? [['nodes', '算力池']] : []),
           ['notifications', '通知'],
           ['backup', '备份迁移'],
           ['servers', '服务器'],
         ].map(([key, label]) => (
-          <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => { setTab(key); setError(''); }}>
+          <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => { setTab(tab === key ? '' : key); setError(''); }}>
             {label}
           </button>
         ))}
@@ -461,7 +488,7 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
                 value={targetNodeId}
                 onChange={e => { setTargetNodeId(e.target.value); setLlm(null); setCacheStatus(null); }}
               >
-                <option value="">当前主引擎（Kaggle / Colab）</option>
+                <option value="">当前主引擎</option>
                 {poolNodes.map(n => (
                   <option key={n.id} value={n.id}>
                     {n.name}（{providerLabels[n.provider] || n.provider}{n.health?.online ? ' · 在线' : ' · 离线'}）
@@ -476,6 +503,27 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
 
           <h3>私有大模型</h3>
           <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <select
+              className="ms-select"
+              style={{ width: 'auto', minWidth: 220 }}
+              value=""
+              onChange={event => {
+                const tpl = llmTemplates.find(item => item.id === event.target.value);
+                if (tpl) applyLlmTemplate(tpl);
+              }}
+            >
+              <option value="">从项目模板库一键填入…</option>
+              {llmTemplates.map(tpl => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.title} · {tpl.mmproj ? '含视觉' : '纯文本'}
+                </option>
+              ))}
+            </select>
+            {onOpenTemplates && (
+              <button type="button" className="ms-btn ms-btn-sm ms-btn-ghost" onClick={onOpenTemplates}>
+                打开完整模板库 →
+              </button>
+            )}
             <button
               type="button"
               className="ms-btn ms-btn-sm"
@@ -555,13 +603,21 @@ export default function StudioEngine({ onToast, initialTab = 'settings', noteboo
           )}
 
           <div className="ms-media-fields">
-            {field('llm', 'repo', 'Hugging Face Repo')}
+            {field('llm', 'model', '模型别名（如 qwen3.5-4b-vl）')}
+            {settings.llm.source === 'r2'
+              ? field('llm', 'url', '模型直链 HTTPS URL（如 ModelScope GGUF）')
+              : field('llm', 'repo', 'Hugging Face Repo')}
             {field('llm', 'filename', 'GGUF 文件名')}
             {field('llm', 'sha256', 'SHA-256 校验摘要', { pattern: '[0-9a-fA-F]{64}' })}
             {field('llm', 'size', '下载大小上限（字节，留空 8 GiB）', { type: 'number', min: 1 })}
             {field('llm', 'mmproj_filename', '视觉投影 mmproj GGUF（可选，支持看图）')}
+            {settings.llm.source === 'r2' && field('llm', 'mmproj_url', 'mmproj 直链 HTTPS URL（可选）')}
             {field('llm', 'mmproj_sha256', 'mmproj SHA-256（可选）', { pattern: '[0-9a-fA-F]{64}' })}
-            {field('llm', 'context_length', '上下文长度', { type: 'number', min: 256, max: 262144 })}
+            {field('llm', 'context_length', '上下文长度', { type: 'number', min: 512, max: 1048576 })}
+            <label>投机解码<select className="ms-select" value={settings.llm.speculative_type || 'none'} onChange={event => patch('llm', 'speculative_type', event.target.value)}>
+              <option value="none">关闭</option><option value="draft-mtp">MTP · 需要模型自带预测头</option>
+            </select></label>
+            {settings.llm.speculative_type === 'draft-mtp' && field('llm', 'draft_tokens', '每次草拟 token 数', { type: 'number', min: 1, max: 8 })}
             {field('llm', 'gpu_layers', 'GPU 层数', { type: 'number', min: 0 })}
             <label>
               显存运行模式

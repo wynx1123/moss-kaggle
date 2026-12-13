@@ -1,4 +1,4 @@
-"""Prepare a Colab VM using the project's existing private Kaggle model dataset."""
+"""Prepare a Notebook with public Hugging Face or private Kaggle weights."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import zipfile
+from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -30,10 +31,10 @@ REPORT_LOCK = threading.Lock()
 def report(**values):
     with REPORT_LOCK:
         path = WORK / 'setup-state.json'
-        previous = json.loads(path.read_text()) if path.exists() else {}
+        previous = {} if values.get('status') == 'preparing' or not path.exists() else json.loads(path.read_text(encoding='utf-8'))
         previous.update(values, updated_at=time.time())
         temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(previous, ensure_ascii=False))
+        temporary.write_text(json.dumps(previous, ensure_ascii=False), encoding='utf-8')
         temporary.replace(path)
     print(json.dumps(values, ensure_ascii=False), flush=True)
 
@@ -41,10 +42,23 @@ def report(**values):
 PROFILE = deployment_profile()
 
 
-def environment():
-    if PROFILE == 'llm-only':
-        report(environment='skipped', deploy_profile=PROFILE)
-        return
+def _huggingface_urls(url: str) -> list[str]:
+    """Return the configured mirror first, then canonical Hugging Face URL."""
+    parsed = urlsplit(url)
+    endpoints = []
+    configured = str(os.environ.get('HF_ENDPOINT', '') or '').strip().rstrip('/')
+    if configured.startswith(('https://', 'http://')):
+        mirror_parts = urlsplit(configured)
+        mirror = urlunsplit((mirror_parts.scheme, mirror_parts.netloc,
+                             parsed.path, parsed.query, ''))
+        if mirror != url:
+            endpoints.append(mirror)
+    endpoints.append(url)
+    return endpoints
+
+
+def ensure_comfy_source():
+    """Finish git clone before the weight installer can create ComfyUI/models."""
     comfy = WORK / 'ComfyUI'
     if not (comfy / 'main.py').exists():
         raw_proxies = os.environ.get('KOMA_GITHUB_PROXY', '')
@@ -60,6 +74,8 @@ def environment():
         candidates.append(direct_url)
         candidates = list(dict.fromkeys(candidates))
         last_error = None
+        if comfy.exists() and any(comfy.iterdir()):
+            raise RuntimeError('ComfyUI directory is incomplete. Preserve your files and choose a new work directory.')
         for index, repo_url in enumerate(candidates):
             try:
                 subprocess.run(['git', '-c', 'http.version=HTTP/1.1', 'clone', '--depth', '1', repo_url, str(comfy)], check=True)
@@ -73,6 +89,13 @@ def environment():
                     print(f'ComfyUI mirror clone failed, falling back to {candidates[index + 1]}', flush=True)
         if last_error is not None:
             raise last_error
+
+
+def environment():
+    if os.environ.get('KOMA_SETUP_SKIP_INSTALL') == '1':
+        report(environment='reused')
+        return
+    comfy = WORK / 'ComfyUI'
     comfy_req = comfy / 'requirements.txt'
     req_file = comfy_req
     if os.environ.get('KOMA_SKIP_COMFY_TEMPLATES') == '1' and comfy_req.exists():
@@ -91,34 +114,118 @@ def environment():
     report(environment='ready', torch=torch.__version__, cuda=torch.cuda.is_available())
 
 
+def _matches_model(path, model):
+    if not path.is_file() or path.stat().st_size != int(model['bytes']):
+        return False
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for block in iter(lambda: source.read(16 * 1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest().lower() == str(model['sha256']).lower()
+
+
+def _install_model(source, model):
+    destination = WORK / 'ComfyUI' / 'models' / str(model['path'])
+    targets = [destination]
+    if str(model['path']).startswith('loras/'):
+        targets.append(destination.parent / 'moss' / destination.name)
+    for target in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists() and not target.is_symlink():
+            target.symlink_to(source)
+        elif target.resolve() != source.resolve() and not _matches_model(target, model):
+            raise RuntimeError(f'ComfyUI model path already exists with different contents: {target.name}')
+
+
 def weights():
-    manifest = json.loads((ROOT / 'colab' / 'model-manifest.json').read_text())
+    model_source = str(os.environ.get('KOMA_MODEL_SOURCE', 'kaggle') or 'kaggle').strip().lower()
+    if model_source not in ('kaggle', 'huggingface'):
+        raise ValueError('KOMA_MODEL_SOURCE must be kaggle or huggingface')
+    manifest_name = 'model-manifest-huggingface.json' if model_source == 'huggingface' else 'model-manifest.json'
+    manifest = json.loads((ROOT / 'colab' / manifest_name).read_text(encoding='utf-8'))
     selected = selected_manifest_entries(manifest, PROFILE)
     if not selected:
         report(models='skipped', deploy_profile=PROFILE, model_count=0)
         return
-    import requests
-    config = json.loads((Path.home() / '.kaggle' / 'kaggle.json').read_text())
     archive = WORK / 'moss-models.zip'
     models = WORK / 'models'
     marker = models / '.verified.json'
     verified = set()
     if marker.exists():
         try:
-            value = json.loads(marker.read_text())
+            value = json.loads(marker.read_text(encoding='utf-8'))
             verified = set(value.get('models', [])) if isinstance(value, dict) else set(value)
         except (OSError, ValueError, TypeError):
             verified = set()
     selected_paths = {str(model['path']) for model in selected}
     cached_models = WORK / 'ComfyUI' / 'models'
-    cached_files_valid = all(
-        (cached_models / str(model['path'])).is_file()
-        and (cached_models / str(model['path'])).stat().st_size == int(model['bytes'])
-        for model in selected
-    )
-    if selected_paths.issubset(verified) and cached_files_valid:
-        report(models='ready', cached=True, deploy_profile=PROFILE, model_count=len(selected_paths))
+    if model_source == 'kaggle' and selected_paths.issubset(verified) and all(
+        _matches_model(cached_models / model['path'], model) for model in selected
+    ):
+        for model in selected:
+            _install_model((cached_models / model['path']).resolve(), model)
+        report(models='ready', source=model_source, cached=True, deploy_profile=PROFILE, model_count=len(selected_paths))
         return
+    if model_source == 'huggingface':
+        from download_utils import download as download_verified
+        from download_utils import download_ranges, PARALLEL_MIN_BYTES
+
+        connections = int(os.environ.get('KOMA_DOWNLOAD_CONNECTIONS', '128'))
+        if not 1 <= connections <= 128:
+            raise ValueError('下载连接数必须在 1–128 之间')
+
+        models.mkdir(parents=True, exist_ok=True)
+
+        def fetch(model):
+            relative = Path(str(model['path']))
+            if relative.is_absolute() or '..' in relative.parts:
+                raise RuntimeError('Invalid Hugging Face model path')
+            url = str(model.get('url') or '')
+            if not url.startswith('https://huggingface.co/'):
+                raise RuntimeError('Hugging Face manifest contains a non-Hugging Face URL')
+            destination = models / relative
+            if _matches_model(destination, model):
+                return model['path']
+            last_error = None
+            for endpoint in _huggingface_urls(url):
+                try:
+                    size, sha = int(model['bytes']), str(model['sha256'])
+                    if connections > 1 and size >= PARALLEL_MIN_BYTES:
+                        download_ranges(endpoint, destination, size, sha, transfers,
+                                        lambda **info: report(downloading_model=model['path'], **info))
+                    else:
+                        transfers.submit(download_verified, endpoint, destination, size, sha).result()
+                    return model['path']
+                except Exception as error:
+                    last_error = error
+                    report(model_retry=model['path'], retry_host=urlsplit(endpoint).hostname, retry_error=type(error).__name__)
+            raise RuntimeError(f'下载源均失败: {type(last_error).__name__}') from None
+
+        report(models='downloading', source='huggingface', model_count=len(selected),
+               expected_bytes=sum(int(model['bytes']) for model in selected), download_connections=connections)
+        errors = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=connections) as transfers, \
+                concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(selected))) as pool:
+            futures = {pool.submit(fetch, model): model for model in selected}
+            installed = []
+            for future in concurrent.futures.as_completed(futures):
+                model = futures[future]
+                try:
+                    installed.append(future.result())
+                    report(downloaded_model=model['path'], downloaded_models=len(installed),
+                           model_count=len(selected))
+                except Exception as error:
+                    errors.append(f"{model['path']}: {type(error).__name__}: {str(error)[:180]}")
+        if errors:
+            raise RuntimeError('Hugging Face model download failed: ' + '; '.join(errors))
+        for model in selected:
+            _install_model(models / str(model['path']), model)
+        marker.write_text(json.dumps({'profile': PROFILE, 'source': model_source,
+                                      'models': sorted(set(installed) | verified)}), encoding='utf-8')
+        report(models='ready', source='huggingface', deploy_profile=PROFILE, model_count=len(installed))
+        return
+    import requests
+    config = json.loads((Path.home() / '.kaggle' / 'kaggle.json').read_text(encoding='utf-8'))
     dataset = os.environ.get('KOMA_COLAB_MODEL_DATASET', 'parklijie/moss-image-6lora-8step-dmd-models')
     if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+', dataset):
         raise RuntimeError('Invalid model dataset name')
@@ -182,15 +289,7 @@ def weights():
         digest = hasher.hexdigest()
         if digest != model['sha256']:
             raise RuntimeError(f'Model checksum mismatch: {model["path"]}')
-        destination = WORK / 'ComfyUI' / 'models' / model['path']
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        if not destination.exists():
-            destination.symlink_to(source)
-        if model['path'].startswith('loras/'):
-            alias = WORK / 'ComfyUI' / 'models' / 'loras' / 'moss' / destination.name
-            alias.parent.mkdir(parents=True, exist_ok=True)
-            if not alias.exists():
-                alias.symlink_to(source)
+        _install_model(source, model)
         installed.append(model['path'])
         report(verified_models=len(installed), model=model['path'])
     marker.write_text(json.dumps({'profile': PROFILE, 'models': sorted(set(installed) | verified)}))
@@ -198,14 +297,15 @@ def weights():
     report(models='ready', deploy_profile=PROFILE, model_count=len(installed))
 
 
-if __name__ == '__main__':
+def main():
     report(status='preparing', deploy_profile=PROFILE)
     try:
         if PROFILE == 'llm-only':
             report(status='ready', deploy_profile=PROFILE, environment='skipped', models='skipped', model_count=0)
-            raise SystemExit(0)
+            return
+        ensure_comfy_source()
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            # Environment installation creates the model tree; download can proceed concurrently.
+            # Only pip installation and model download can safely run in parallel.
             environment_future = pool.submit(environment)
             model_future = pool.submit(weights)
             environment_future.result()
@@ -214,3 +314,7 @@ if __name__ == '__main__':
     except Exception as error:
         report(status='error', error=f'{type(error).__name__}: {str(error)[:300]}')
         raise
+
+
+if __name__ == '__main__':
+    main()

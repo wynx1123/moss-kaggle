@@ -17,7 +17,7 @@ python scripts/setup_server.py
 Linux / macOS 如果解释器命令为 `python3`，将示例中的 `python` 换成 `python3`。向导会依次让你：
 
 1. 选择 Kaggle、Colab 或两者并存。
-2. 填写 `kaggle.json` 文件路径。Colab 初始模型下载也使用 Kaggle 数据集，因此也需要这个文件。
+2. 仅在启用 Kaggle 算力或指定 Kaggle 私有数据集时，填写 `kaggle.json` 文件路径。单独使用 Colab 和默认模型时，向导会跳过这一步。
 3. 选择 Colab 时，填写 Google `authorized_user` JSON 文件路径。
 4. 输入控制台登录密码，输入过程不回显。
 5. 选择 Kaggle 时，填写可从 GPU 访问的服务器公网 HTTP(S) 地址和自己的 `账户/kernel`。
@@ -44,7 +44,9 @@ python scripts/setup_server.py --host 0.0.0.0 --port 8765
 
 ## 凭据文件
 
-Kaggle 文件需要包含 `username`、`key`，账号必须有权限读取所选模型数据集。使用默认九模型时，对应 `parklijie/moss-image-6lora-8step-dmd-models`；另一个数据集应提供相同九个模型，运行时会校验项目的 SHA256 清单。
+Kaggle 文件需要包含 `username`、`key`。Kaggle 和 Colab 默认在 GPU 上从 Hugging Face 下载[四个生图权重](../colab/model-manifest-huggingface.json)，共约 17 GB。请确保运行时可联网并留出依赖安装和模型下载空间。
+
+使用自己的九模型数据集时，启动向导前指定 `python scripts/setup_server.py --model-dataset 用户名/数据集名`。Kaggle 账号需有读取权限，文件需匹配[私有模型清单](../colab/model-manifest.json)。重跑向导会沿用已保存的模型来源。要改回公开模型，使用 `python scripts/setup_server.py --model-dataset huggingface`。
 
 Google 文件必须包含：
 
@@ -63,7 +65,11 @@ OAuth 客户端下载文件和服务账号 JSON 不能直接代替这个文件�
 python scripts/authorize_colab.py --output output/colab-credentials.json
 ```
 
-然后把导出的文件路径交给向导。该脚本只导出凭据，不申请 GPU。文件导入只保留必需字段，不打印内容，也不复制短期 access token。
+然后把导出的文件路径交给向导。该脚本只导出凭据，不申请 GPU。文件导入只保留必需字段，不打印内容，也不复制短期 access token。首次授权由账号本人在 Google 完成，后续开机可复用。授权撤销或失效时，需要重新授权并更新凭据。
+
+## 首次实测
+
+先选一个平台，确认本次账号有可用 GPU 额度。登录后选择内置生图工作流并开机。首次部署包含环境安装和模型下载，网络较慢时可在启动前适当调高开机超时上限。等工作台显示就绪后，生成一张 512 × 512 图片，在图库里确认原图能打开。最后回到工作台关机，等平台确认释放，再刷新图库检查缓存。页面断开或网关离线时仍需到平台核对 GPU 状态。
 
 ## 重跑、更新和备份
 

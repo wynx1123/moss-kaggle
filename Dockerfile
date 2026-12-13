@@ -6,7 +6,8 @@ WORKDIR /build/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
-COPY notebooks/channels.json /build/notebooks/channels.json
+COPY notebooks/*.json /build/notebooks/
+COPY colab/model-manifest*.json /build/colab/
 RUN mkdir -p /build/panel && npm run build
 
 # Stage 2: Minimal Python 3.12 runtime (supports Kaggle + Google Colab + Pillow WebP)

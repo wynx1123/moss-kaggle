@@ -48,6 +48,8 @@ def describe_form(bundle, info, *, name='', locked=None, hidden=None):
                 continue
             data_type = spec[0]
             options = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+            if data_type == 'COMBO' and isinstance(options.get('options'), list):
+                data_type = options['options']
             field_type = ('select' if isinstance(data_type, list) else
                           'number' if data_type in ('INT','FLOAT') else
                           'boolean' if data_type == 'BOOLEAN' else

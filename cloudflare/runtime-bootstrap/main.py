@@ -88,19 +88,17 @@ def start(name, command, directory, work, env, health):
     process._koma_service = name
     (work / (name + '.pid')).write_text(str(process.pid))
     for _ in range(120):
-        try:
-            if request_json(health).get('status') in {'ok', 'ready'}:
-                return process
-        except Exception:
-            # Comfy system_stats has no status field.
-            try:
-                with urllib.request.urlopen(health, timeout=3) as response:
-                    if response.status == 200:
-                        return process
-            except Exception:
-                pass
         if process.poll() is not None:
             raise RuntimeError(name + ' exited')
+        try:
+            info = request_json(health, timeout=3)
+            # ComfyUI's /system_stats has devices and system, but no status.
+            if name == 'comfy' and isinstance(info.get('devices'), list) and info['devices']:
+                return process
+            if name != 'comfy' and info.get('status') in {'ok', 'ready'}:
+                return process
+        except Exception:
+            pass
         time.sleep(2)
     raise RuntimeError(name + ' health timeout')
 
@@ -146,6 +144,25 @@ def kaggle_models(root, comfy):
         report('deploying', 'verifying_models', verified_models=index + 1, model_count=len(manifest))
 
 
+def setup_runtime(root, work):
+    public_models = CONFIG.get('setup_mode') == 'huggingface'
+    if not public_models:
+        credentials = Path.home() / '.kaggle/kaggle.json'
+        credentials.parent.mkdir(parents=True, exist_ok=True)
+        credentials.write_text(json.dumps(CONFIG['kaggle_credentials']))
+        credentials.chmod(0o600)
+    env = dict(os.environ, KOMA_NOTEBOOK_WORK=str(work), KOMA_COLAB_MODEL_DATASET=CONFIG['model_dataset'],
+               KOMA_MODEL_SOURCE='huggingface' if public_models else 'kaggle',
+               KOMA_DEPLOY_PROFILE='image-lite' if public_models else 'hybrid')
+    result = subprocess.run([sys.executable, '-u', str(root / 'colab/runtime_setup.py')], env=env)
+    if result.returncode:
+        state_path = work / 'setup-state.json'
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
+        if not public_models and re.search(r'HTTP (401|403|404)', state.get('error', '')):
+            raise ModelDatasetAccessError('Model dataset inaccessible')
+        raise RuntimeError('Environment or models setup failed')
+
+
 def run():
     # Use the verified request profile for this controller's bot-filter rules.
     # The original VPS/notebook guard keeps its default profile outside this run.
@@ -174,22 +191,11 @@ def run():
                 exit_runtime(0)
     threading.Thread(target=startup_guard, daemon=True).start()
     report('deploying', 'installing_environment')
-    if CONFIG['provider'] == 'colab' and CONFIG.get('setup_mode') != 'workflow':
-        credentials = Path.home() / '.kaggle/kaggle.json'
-        credentials.parent.mkdir(parents=True, exist_ok=True)
-        credentials.write_text(json.dumps(CONFIG['kaggle_credentials']))
-        credentials.chmod(0o600)
-        result = subprocess.run([sys.executable, '-u', str(root / 'colab/runtime_setup.py')],
-                                env=dict(os.environ, KOMA_COLAB_MODEL_DATASET=CONFIG['model_dataset']))
-        if result.returncode:
-            state_path = work / 'setup-state.json'
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
-            if re.search(r'HTTP (401|403|404)', state.get('error', '')):
-                raise ModelDatasetAccessError('Model dataset inaccessible')
-            raise RuntimeError('Colab environment or models setup failed')
-        comfy = work / 'ComfyUI'
+    public_models = CONFIG.get('setup_mode') == 'huggingface'
+    comfy = work / 'ComfyUI'
+    if public_models or (CONFIG['provider'] == 'colab' and CONFIG.get('setup_mode') != 'workflow'):
+        setup_runtime(root, work)
     else:
-        comfy = work / 'ComfyUI'
         if not (comfy / 'main.py').is_file():
             subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/comfyanonymous/ComfyUI.git', str(comfy)], check=True)
         subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', str(comfy / 'requirements.txt'), '-r', str(root / 'requirements.txt')], check=True)
@@ -199,7 +205,7 @@ def run():
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError('Allocated runtime has no CUDA GPU')
-    if CONFIG.get('setup_mode') != 'workflow':
+    if CONFIG.get('setup_mode') not in {'workflow', 'huggingface'}:
         download('https://huggingface.co/axiomofmind/Moss-image-anime-lora/resolve/main/MOSS-Image-Anime-LoRA-ComfyUI.safetensors',
                  comfy / 'models/loras/MOSS-Image-Anime-LoRA-ComfyUI.safetensors')
         download('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth',
@@ -217,6 +223,8 @@ def run():
                KOMA_API_KEY=CONFIG['gateway_key'], KOMA_KERNEL=CONFIG['kernel'], KOMA_INSTANCE_ID=CONFIG['instance'],
                KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
                KOMA_STOP_FILE=str(work / 'STOP'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'))
+    if public_models:
+        env.update(KOMA_UNET='moss_image_sft_int8_convrot.safetensors', KOMA_LORA='', KOMA_UPSCALE='0')
     report('deploying', 'starting_engine')
     start('comfy', [sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
                    '--disable-dynamic-vram', '--disable-async-offload', '--dont-print-server'], comfy, work, env,

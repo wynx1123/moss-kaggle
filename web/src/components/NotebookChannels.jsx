@@ -1,51 +1,60 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check, Copy, Cpu, Sparkles, Terminal, Upload, Zap, ShieldAlert, SlidersHorizontal,
+  Check, Copy, Image, MessageSquare, Sparkles, Terminal, Upload, Zap, ShieldAlert,
 } from 'lucide-react';
 import {
   notebookChannels,
-  channelDraft,
-  importedNode,
+  llmTemplates,
+  imageTemplates,
   notebookChannel,
   decodeConnectionInput,
   buildBootstrapCommand,
 } from '../notebookChannels.js';
 
-const BACKEND_BADGE = {
-  cpu: { label: 'CPU', tone: 'neutral' },
-  cuda: { label: 'CUDA', tone: 'good' },
-  rocm: { label: 'ROCm', tone: 'accent' },
-};
+const gib = bytes => (Number(bytes) / 2 ** 30).toFixed(2) + ' GiB';
 
-export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, onToast, provider }) {
+export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, onToast, provider, nodes = [] }) {
   const file = useRef(null);
   const available = useMemo(
     () => notebookChannels.filter(channel => !provider || channel.provider === provider),
     [provider],
   );
   const [selectedKey, setSelectedKey] = useState(() => {
-    const first = available[0];
+    const first = available.find(c => c.instance_type === 'gpu') || available[0];
     return first ? `${first.provider}:${first.instance_type}` : '';
   });
   const [autoSync, setAutoSync] = useState(true);
-  const [tunnel, setTunnel] = useState(true);
+  const [tunnel, setTunnel] = useState(false);
+  const [withPanel, setWithPanel] = useState(true);
+  const [mode, setMode] = useState('image');
+  const [llmPreset, setLlmPreset] = useState('qwen3-8b');
+  const [smoke, setSmoke] = useState(true);
   const [withLlm, setWithLlm] = useState(false);
-  const [builtinModels, setBuiltinModels] = useState(false);
+  const [showCommand, setShowCommand] = useState(false);
   const [copied, setCopied] = useState(false);
   const [tokenText, setTokenText] = useState('');
+  const [targetId, setTargetId] = useState('');
   const [connecting, setConnecting] = useState(false);
+  const reconnectable = nodes.filter(node => !node.managed && node.provider === provider);
 
   useEffect(() => {
     if (!available.some(item => `${item.provider}:${item.instance_type}` === selectedKey)) {
-      const first = available[0];
+      const first = available.find(c => c.instance_type === 'gpu') || available[0];
       setSelectedKey(first ? `${first.provider}:${first.instance_type}` : '');
     }
   }, [available, selectedKey]);
 
   const activeChannel = available.find(item => `${item.provider}:${item.instance_type}` === selectedKey) || available[0];
-  const command = activeChannel
-    ? buildBootstrapCommand(activeChannel, { autoSync, tunnel, withLlm, builtinModels, printToken: true })
-    : '';
+  const availableModels = llmTemplates.filter(t => t.platforms?.includes(selectedKey));
+  const llm = availableModels.find(t => t.id === llmPreset) || availableModels[0];
+  const image = imageTemplates.find(t => t.id === 'moss-image-int8');
+  const isChat = mode === 'chat';
+  const command = activeChannel && (!isChat || llm) ? buildBootstrapCommand(activeChannel, {
+    autoSync, tunnel, withPanel, withLlm, builtinModels: mode === 'image',
+    smokeImage: mode === 'image' && smoke, noSmoke: !smoke,
+    llmPreset: isChat ? llm.id : '', printToken: tunnel,
+  }) : '';
+  useEffect(() => setCopied(false), [command]);
 
   const copyCommand = async () => {
     if (!command) return;
@@ -55,27 +64,23 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
       onToast?.('启动命令已复制，直接粘贴到 Notebook 终端运行', 'good');
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      onError?.('浏览器未授予剪贴板权限，请手动选中上方命令复制');
+      setShowCommand(true);
+      onError?.('无法写入剪贴板，请手动复制展开的命令');
     }
   };
 
-  const handleQuickConnect = async () => {
+  const handleQuickConnect = async selected => {
+    if (busy || connecting) return;
     onError?.('');
-    let parsed;
-    try {
-      parsed = decodeConnectionInput(tokenText);
-    } catch (error) {
-      onError?.(error.message);
-      return;
-    }
-    if (!onQuickConnect) {
-      onDraft?.(parsed);
-      return;
-    }
     setConnecting(true);
     try {
-      await onQuickConnect(parsed);
+      if (selected?.size > 32768) throw new Error('node.json 文件不能超过 32 KB');
+      const parsed = decodeConnectionInput(selected ? await selected.text() : tokenText);
+      if (onQuickConnect) {
+        if (await onQuickConnect(parsed, targetId) === false) return;
+      } else onDraft?.(parsed);
       setTokenText('');
+      setTargetId('');
     } catch (error) {
       onError?.(error.message);
     } finally {
@@ -86,162 +91,85 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
   const handleFileImport = async event => {
     const selected = event.target.files?.[0];
     event.target.value = '';
-    if (!selected) return;
-    onError?.('');
-    try {
-      if (selected.size > 32768) throw new Error('node.json 文件不能超过 32 KB');
-      const parsed = importedNode(JSON.parse(await selected.text()));
-      if (onQuickConnect) {
-        setConnecting(true);
-        try {
-          await onQuickConnect(parsed);
-        } finally {
-          setConnecting(false);
-        }
-      } else {
-        onDraft?.(parsed);
-      }
-    } catch (error) {
-      onError?.(error.message);
-    }
+    if (selected) await handleQuickConnect(selected);
   };
 
   const disabled = busy || connecting;
 
   return (
-    <section className="ms-card ms-nb-wizard" aria-label="Notebook 算力渠道">
-      <div className="ms-nb-header">
-        <div>
-          <span className="ms-eyebrow">NOTEBOOK CHANNELS · 3 步极速接入</span>
-          <h3>{provider === 'amd' ? 'AMD Radeon Cloud 算力接入' : provider === 'modelscope' ? '魔搭 ModelScope 算力接入' : '魔搭与 AMD 算力接入'}</h3>
-          <p className="ms-hint">无需手动改配置：选规格 → 复制一行命令在实例终端运行 → 粘贴连接码即可自动建节点并测活。</p>
-        </div>
-        <div className="ms-nb-header-actions">
-          <input ref={file} type="file" accept=".json,application/json" hidden onChange={handleFileImport} />
-          <button type="button" className="ms-btn ms-btn-sm" disabled={disabled} onClick={() => file.current?.click()}>
-            <Upload size={14} /> 导入 node.json
-          </button>
-          {activeChannel && (
-            <button type="button" className="ms-btn ms-btn-sm" disabled={disabled} onClick={() => onDraft?.(channelDraft(activeChannel))}>
-              <SlidersHorizontal size={14} /> 手动填写表单
-            </button>
-          )}
-        </div>
+    <section className="ms-card ms-launch" aria-label="Notebook 算力渠道">
+      <div className="ms-launch-line">
+        <h2>部署到 {provider === 'amd' ? 'AMD Radeon Cloud' : '魔搭 ModelScope'}</h2>
+        {available.length > 1 ? (
+          <select className="ms-select" aria-label="实例规格" value={selectedKey} onChange={e => {
+            setSelectedKey(e.target.value);
+            if (e.target.value.endsWith(':cpu')) setMode('chat');
+          }}>
+            {available.map(c => <option key={c.instance_type} value={c.provider + ':' + c.instance_type}>{c.label} · {c.backend.toUpperCase()}</option>)}
+          </select>
+        ) : <span className="ms-tag ms-mono">ROCm · 1 GPU</span>}
       </div>
-
-      {/* Step 1: Select machine spec */}
-      <div className="ms-nb-step">
-        <div className="ms-nb-step-head">
-          <span className="ms-nb-step-num">1</span>
-          <div>
-            <strong>选择实例规格</strong>
-            <small className="ms-hint">按平台实际启动的机器类型点选，自动匹配 CUDA / ROCm / CPU 后端</small>
-          </div>
-        </div>
-        <div className="ms-nb-grid">
-          {available.map(channel => {
-            const key = `${channel.provider}:${channel.instance_type}`;
-            const isSelected = activeChannel && key === `${activeChannel.provider}:${activeChannel.instance_type}`;
-            const badge = BACKEND_BADGE[channel.backend] || { label: channel.backend.toUpperCase(), tone: 'neutral' };
-            return (
-              <button
-                key={key}
-                type="button"
-                className={`ms-nb-card ${isSelected ? 'active' : ''}`}
-                disabled={disabled}
-                onClick={() => setSelectedKey(key)}
-              >
-                <div className="ms-nb-card-top">
-                  <strong>{channel.label}</strong>
-                  <span className={`ms-nb-badge ${badge.tone}`}>{badge.label}</span>
-                </div>
-                <div className="ms-nb-specs">
-                  <span><Cpu size={13} /> {channel.cpu_cores} 核</span>
-                  <span>{channel.ram_gb} GB 内存</span>
-                  <span>{channel.vram_gb > 0 ? `${channel.vram_gb} GB 显存` : channel.backend === 'cpu' ? '纯 CPU' : '连后实测显存'}</span>
-                </div>
-                <small className="ms-hint">{channel.description}</small>
-              </button>
-            );
-          })}
-        </div>
+      <div className="ms-task-select" role="group" aria-label="部署任务">
+        <button type="button" aria-pressed={mode === 'image'} onClick={() => setMode('image')}>
+          <Image size={22} /><strong>生图</strong><span>MOSS Image INT8 · {gib(image.total_bytes)}</span>
+        </button>
+        <button type="button" aria-pressed={isChat} onClick={() => setMode('chat')}>
+          <MessageSquare size={22} /><strong>对话</strong><span>{llm?.model || llm?.id} · {gib(llm?.total_bytes || (llm?.files || []).reduce((sum, f) => sum + f.size, llm?.mmproj?.size || 0))}</span>
+        </button>
       </div>
-
-      {/* Step 2: Copy one-line command */}
-      {activeChannel && (
-        <div className="ms-nb-step">
-          <div className="ms-nb-step-head">
-            <span className="ms-nb-step-num">2</span>
-            <div>
-              <strong>在实例终端运行一键拉取 & 启动命令</strong>
-              <small className="ms-hint">全新实例打开终端直接粘贴即可（自动经国内镜像克隆/更新最新代码并启动，无需手动上传压缩包）</small>
-            </div>
-          </div>
-          <div className="ms-nb-toggles">
-            <label className="ms-nb-pill-toggle">
-              <input type="checkbox" checked={autoSync} onChange={e => setAutoSync(e.target.checked)} />
-              <span>自动拉取 / 更新最新源码（免上传）</span>
-            </label>
-            <label className="ms-nb-pill-toggle">
-              <input type="checkbox" checked={tunnel} onChange={e => setTunnel(e.target.checked)} />
-              <span>开启公网 HTTPS 隧道 (--tunnel)</span>
-            </label>
-            <label className="ms-nb-pill-toggle">
-              <input type="checkbox" checked={withLlm} onChange={e => setWithLlm(e.target.checked)} />
-              <span>同时启用 LLM (--with-llm)</span>
-            </label>
-            <label className="ms-nb-pill-toggle">
-              <input type="checkbox" checked={builtinModels} onChange={e => setBuiltinModels(e.target.checked)} />
-              <span>下载内置 MOSS 模型 (--builtin-models)</span>
-            </label>
-          </div>
-          <div className="ms-nb-cmd-box">
-            <div className="ms-nb-cmd-text">
-              <Terminal size={15} />
-              <code className="ms-mono">{command}</code>
-            </div>
-            <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" onClick={copyCommand}>
-              {copied ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制命令</>}
-            </button>
-          </div>
-          {activeChannel.provider === 'modelscope' && (
-            <div className="ms-nb-notice">
-              <ShieldAlert size={14} />
-              <span>魔搭免费 Notebook 不允许外部远程调用；远程算力池请使用平台允许外部 API 的实例，或仅在同一实例内关闭隧道使用。</span>
-            </div>
-          )}
+      {isChat && <label className="ms-launch-line">对话模型
+        <select className="ms-select" value={llm?.id || ''} onChange={e => setLlmPreset(e.target.value)}>
+          {availableModels.map(t => <option key={t.id} value={t.id}>{t.title || t.id} · 建议 {t.recommended_ram_gb} GB 内存</option>)}
+        </select>
+      </label>}
+      {activeChannel?.backend === 'cpu' && mode === 'image' && <p className="ms-alert warn">CPU 生图耗时较长，建议选择 GPU 实例。</p>}
+      <div className="ms-launch-options">
+        <label><input type="checkbox" checked={tunnel} onChange={e => setTunnel(e.target.checked)} /> 远程接入此工作台（公网隧道与连接码）</label>
+      </div>
+      {tunnel && <p className="ms-alert warn"><ShieldAlert size={16} /> 仅在平台允许外部调用时使用。仅网关会公开到互联网。终端会显示含密钥的连接码，请勿在共享终端或录屏时运行。</p>}
+      <div className="ms-launch-line ms-launch-action">
+        <div><strong>在已开机的实例终端运行一次</strong>
+          <p className="ms-hint">{mode === 'gateway' ? '只安装运行环境并启动网关。' : '自动安装依赖、下载并校验权重' + (smoke ? (isChat ? '，再试答一次。' : '，再生成一张测试图。') : '。')}</p>
         </div>
-      )}
-
-      {/* Step 3: Paste token & auto-connect */}
-      <div className="ms-nb-step">
-        <div className="ms-nb-step-head">
-          <span className="ms-nb-step-num">3</span>
-          <div>
-            <strong>粘贴连接码，一键接入并测活</strong>
-            <small className="ms-hint">支持终端输出的 koma-node://... 连接码或 node.json 全文，系统将自动保存节点并检查在线状态与真实显存</small>
-          </div>
+        <button type="button" className="ms-btn ms-btn-primary" disabled={!command} onClick={copyCommand}>
+          {copied ? <><Check size={16} /> 已复制</> : <><Copy size={16} /> 复制部署命令</>}
+        </button>
+      </div>
+      {tunnel ? <p className="ms-hint">等待终端显示就绪，复制以 koma-node:// 开头的整行到下方验证。使用结束后请在平台释放算力。</p>
+        : withPanel && <p className="ms-hint">完成后在实例内预览端口 <b>8081</b>。登录信息保存在终端提示的 panel-access.json 中。使用结束后请在平台释放算力。</p>}
+      <details className="ms-fold" open={showCommand} onToggle={e => setShowCommand(e.currentTarget.open)}>
+        <summary><Terminal size={15} /> 启动选项与完整命令</summary>
+        <div className="ms-launch-options">
+          <label><input type="checkbox" checked={autoSync} onChange={e => setAutoSync(e.target.checked)} /> 自动获取项目源码</label>
+          <label><input type="checkbox" checked={withPanel} onChange={e => setWithPanel(e.target.checked)} /> 实例内工作台</label>
+          <label><input type="checkbox" disabled={mode === 'gateway'} checked={smoke && mode !== 'gateway'} onChange={e => setSmoke(e.target.checked)} /> 推理自检</label>
+          {!isChat && <>
+            <label><input type="checkbox" checked={mode === 'gateway'} onChange={e => setMode(e.target.checked ? 'gateway' : 'image')} /> 仅部署服务，不下载权重</label>
+            <label><input type="checkbox" checked={withLlm} onChange={e => setWithLlm(e.target.checked)} /> 同时准备 LLM 运行环境</label>
+          </>}
         </div>
+        {!autoSync && <p className="ms-hint">请在已上传的项目根目录运行。</p>}
+        <pre className="ms-launch-code">{command}</pre>
+      </details>
+      <details className="ms-fold" open={tunnel}>
+        <summary><Zap size={15} /> 接入已有网关</summary>
+        <p className="ms-hint">粘贴连接码或导入实例中的 node.json。隧道地址变更后，选择原节点重新接入即可沿用原来的调度设置。</p>
+        {(reconnectable.length > 0 || targetId) && <label className="ms-launch-line">接入方式
+          <select className="ms-select" value={targetId} disabled={disabled} onChange={e => setTargetId(e.target.value)}>
+            <option value="">新增节点或复用同一地址</option>
+            {targetId && !reconnectable.some(node => node.id === targetId) && <option value={targetId} disabled>原节点已移除</option>}
+            {reconnectable.map(node => <option key={node.id} value={node.id}>重新接入 · {node.name}（{node.id.slice(-6)}）</option>)}
+          </select>
+        </label>}
         <div className="ms-nb-connect-row">
-          <input
-            type="text"
-            className="ms-input ms-mono"
-            value={tokenText}
-            disabled={disabled}
-            onChange={e => setTokenText(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter' && tokenText.trim()) { e.preventDefault(); void handleQuickConnect(); } }}
-            placeholder="粘贴 koma-node://... 连接码（或 node.json 内容）"
-          />
-          <button
-            type="button"
-            className="ms-btn ms-btn-primary"
-            disabled={disabled || !tokenText.trim()}
-            onClick={() => void handleQuickConnect()}
-          >
-            <Zap size={14} /> {connecting ? '接入测活中…' : '一键接入'}
-          </button>
+          <input type="password" autoComplete="off" aria-label="节点连接码" className="ms-input ms-mono" value={tokenText} disabled={disabled}
+            onChange={e => setTokenText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && tokenText.trim()) { e.preventDefault(); void handleQuickConnect(); } }}
+            placeholder="粘贴连接码或节点 JSON" />
+          <button type="button" className="ms-btn ms-btn-primary" disabled={disabled || !tokenText.trim()} onClick={() => handleQuickConnect()}>{connecting ? '验证中…' : '验证并接入'}</button>
+          <input ref={file} type="file" accept=".json,application/json" hidden onChange={handleFileImport} />
+          <button type="button" className="ms-btn" disabled={disabled} onClick={() => file.current?.click()}><Upload size={14} /> 导入 node.json</button>
         </div>
-      </div>
+      </details>
     </section>
   );
 }
@@ -249,7 +177,7 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
 export function NotebookChannelHelp({ node }) {
   const channel = notebookChannel(node);
   if (!channel) return null;
-  const command = buildBootstrapCommand(channel, { autoSync: true, tunnel: true, printToken: true });
+  const command = buildBootstrapCommand(channel, { autoSync: true, withPanel: true, printToken: false });
   return (
     <div className="ms-alert info ms-stack">
       <div className="ms-row" style={{ justifyContent: 'space-between' }}>
@@ -260,7 +188,7 @@ export function NotebookChannelHelp({ node }) {
       {channel.provider === 'modelscope' && (
         <p>魔搭免费 Notebook 页面提示不应远程调用；远程接入请使用平台明确允许提供外部 API 的实例或服务。</p>
       )}
-      <p>在实例终端进入项目目录运行：</p>
+      <p>在实例终端启动本地服务，跨机器接入请在部署页选择公网隧道。</p>
       <code className="ms-mono" style={{ overflowWrap: 'anywhere' }}>{command}</code>
       <p className="ms-hint">保存节点后系统会自动保留原有密钥（编辑时留空 API Key 即可）。实例销毁后重新运行并粘贴新连接码更新。</p>
     </div>

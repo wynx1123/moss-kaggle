@@ -313,6 +313,8 @@ def inspect_workflow(bundle, info=None):
             opt = fields.get(key)
             choices = opt[0] if isinstance(opt, (list, tuple)) and opt and isinstance(opt[0], list) else None
             kind = opt[0] if isinstance(opt, (list, tuple)) and opt and isinstance(opt[0], str) else None
+            if kind == 'COMBO' and len(opt) > 1 and isinstance(opt[1], dict) and isinstance(opt[1].get('options'), list):
+                choices = opt[1]['options']
             placeholder = isinstance(val, str) and val in PLACEHOLDERS
             if not isinstance(val, list) and not placeholder:
                 valid_types = {"INT": type(val) is int, "FLOAT": type(val) in (int, float),

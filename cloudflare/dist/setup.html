@@ -5,13 +5,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>配置创作引擎 · Koma Studio</title>
-  <link rel="stylesheet" href="studio.css?v=5bde093f146a">
-  <script src="studio.js?v=5bde093f146a"></script>
-  <link rel="stylesheet" href="setup.css?v=5bde093f146a">
-  <script defer src="setup.js?v=5bde093f146a"></script>
-<link rel="stylesheet" href="cloudflare.css?v=5bde093f146a">
-<script src="cloudflare-routes.js?v=5bde093f146a"></script>
-<script defer src="cloudflare.js?v=5bde093f146a"></script>
+  <link rel="stylesheet" href="studio.css?v=e4c8040f942c">
+  <script src="studio.js?v=e4c8040f942c"></script>
+  <link rel="stylesheet" href="setup.css?v=e4c8040f942c">
+  <script defer src="setup.js?v=e4c8040f942c"></script>
+<link rel="stylesheet" href="cloudflare.css?v=e4c8040f942c">
+<script src="cloudflare-routes.js?v=e4c8040f942c"></script>
+<script defer src="cloudflare.js?v=e4c8040f942c"></script>
 </head>
 <body class="koma-setup">
   <header class="setup-header"><a href="./" class="setup-brand">K<span>KOMA STUDIO</span></a><nav aria-label="面板导航"><a href="./">工作台</a><a href="admin">引擎管理</a><a href="cloudflare">连接状态</a><a href="logout">退出</a></nav></header>
@@ -27,9 +27,30 @@
           <div class="setup-oauth-box">
             <div class="setup-oauth-head"><strong>网页直接授权（OAuth2 PKCE）</strong><span id="colabOAuthClientState" class="setup-mini-tag">检测中</span></div>
             <details id="colabClientDetails">
-              <summary>自定义 / 注入 OAuth Client JSON（若未配置 Worker Secret）</summary>
-              <textarea id="colabClientJson" rows="3" placeholder='粘贴 google-colab-cli 的 oauth_config.json（{"installed":{"client_id":"...","client_secret":"..."}}）'></textarea>
+              <summary>配置 Colab OAuth Client JSON</summary>
+              <p>生成链接需要 Google Colab CLI 随包提供的 OAuth Client JSON。这里需要的是 <code>oauth_config.json</code>，不是授权后导出的 <code>colab-credentials.json</code>。</p>
+              <details class="setup-help-details">
+                <summary>如何获取正确的 OAuth Client JSON</summary>
+                <p>此授权流程使用 Google Colab CLI 的官方 OAuth Client 和 Google SDK 回调。自行新建 Google Cloud OAuth Client 会因回调地址不匹配而出现 <code>redirect_uri_mismatch</code>。</p>
+                <p>Windows PowerShell 中运行以下命令安装 CLI、复制随包提供的 JSON，然后把它粘贴到下方输入框：</p>
+                <pre class="setup-command"><code>uv tool install google-colab-cli==0.8.0
+$cli = Join-Path (uv tool dir) 'google-colab-cli'
+$json = Get-ChildItem -LiteralPath $cli -Filter oauth_config.json -Recurse | Select-Object -First 1
+if (-not $json) { throw '找不到 colab_cli/oauth_config.json' }
+Get-Content -Raw -LiteralPath $json.FullName | Set-Clipboard</code></pre>
+                <p>粘贴的 JSON 应包含 <code>installed.client_id</code> 和 <code>installed.client_secret</code>。Client JSON 含客户端密钥，请勿公开分享。</p>
+              </details>
+              <textarea id="colabClientJson" rows="3" placeholder='粘贴 google-colab-cli 的 oauth_config.json（含 installed.client_id 和 installed.client_secret）'></textarea>
               <label class="setup-inline-check"><input id="colabSaveClient" type="checkbox" checked> 加密保存 Client 配置以供后续一键生成链接</label>
+              <details class="setup-help-details">
+                <summary>如何用 Wrangler 配置 KOMA_COLAB_OAUTH_CLIENT（可选）</summary>
+                <ol>
+                  <li>在项目的 <code>cloudflare</code> 目录打开终端，并确认已运行过 <code>npm run setup</code>，目录中存在部署配置 <code>wrangler.deploy.jsonc</code>。</li>
+                  <li>运行下方命令。Wrangler 提示输入 Secret 值时，粘贴上一步复制的 OAuth Client JSON 全文并按 Enter。</li>
+                </ol>
+                <pre class="setup-command"><code>npx wrangler secret put KOMA_COLAB_OAUTH_CLIENT --config wrangler.deploy.jsonc</code></pre>
+                <p>Secret 会保存在 Cloudflare Worker，不必写入仓库或提交 Git。Worker Secret 优先于页面保存的配置，可覆盖此前保存的错误 Client。命令完成后刷新本页，清空输入框后即可生成授权链接，页面状态应显示“Client 已就绪”。也可保持默认勾选，将输入框内 Client 配置加密保存到 Worker。</p>
+              </details>
             </details>
             <div class="setup-btn-row">
               <button type="button" id="colabOAuthStart" class="setup-btn-secondary">1. 生成 Google 授权链接</button>
@@ -37,7 +58,7 @@
             </div>
             <div id="colabOAuthStep2" hidden>
               <label class="setup-field">账号备注（可选，例如 Pro主号 / 备用号）<input id="colabOAuthLabel" placeholder="留空则自动使用 Google 邮箱" autocomplete="off"></label>
-              <label class="setup-field">2. 粘贴 Google 返回的授权码（支持完整链接或 Code）<input id="colabOAuthCode" placeholder="4/0A... 或 https://sdk.cloud.google.com/..." autocomplete="off"></label>
+              <label class="setup-field">2. 粘贴 Google 页面显示的授权码（支持完整链接或 Code）<input id="colabOAuthCode" placeholder="4/0A... 或 Google 返回的链接" autocomplete="off"></label>
               <div class="setup-btn-row">
                 <button type="button" id="colabOAuthExchange" class="setup-btn-primary">完成授权并保存</button>
                 <button type="button" id="colabOAuthDownload" class="setup-btn-secondary" hidden>下载便携 colab-credentials.json</button>
@@ -95,7 +116,13 @@
 
         <section class="setup-card" aria-labelledby="kaggleTitle"><div class="setup-card-heading"><h2 id="kaggleTitle">Kaggle</h2><span id="kaggleState" class="setup-state">读取中</span></div><p>使用你的 Kaggle GPU 额度；也用于读取你授权访问的模型数据集。</p><label class="setup-file">导入 kaggle.json<input id="kaggleFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="kaggleFileStatus" role="status">尚未选择文件</p><label class="setup-field">用于运行的项目名<input id="kaggleKernel" placeholder="用户名/koma-cloudflare" autocomplete="off"></label><details><summary>如何获取凭据？</summary><p>打开 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a>，在 API 中创建 API Token（KGAT_...）或下载 <code>kaggle.json</code>。先在 Kaggle 完成手机验证并确认可用 GPU 额度。</p><p>项目名默认使用“你的用户名/koma-cloudflare”。请给此部署独立的名字，避免覆盖其他运行中的项目。</p></details></section>
       </div>
-      <section class="setup-models"><div><h2>模型来源</h2><p>内置流程需要授权访问模型数据集，也可填写自己的“用户名/数据集名”。使用自定义工作流时，可选择只下载流程需要的模型。模型在 GPU 上运行，图片保存在 Cloudflare。</p></div><div><label class="setup-field">Kaggle 模型数据集<input id="modelDataset" placeholder="用户名/数据集名" autocomplete="off"></label><label class="setup-field"><input id="workflowModels" type="checkbox"> 只下载当前工作流的依赖</label></div></section>
+      <section class="setup-models">
+        <div><h2>模型来源</h2><p>默认从 Hugging Face 下载 MOSS 生图所需的 4 个文件，约 15.83 GiB。使用 Colab 时只需 Google 授权。已有兼容的 Kaggle 数据集时，可填入“用户名/数据集名”。</p></div>
+        <div>
+          <label class="setup-field">Kaggle 数据集（可选）<input id="modelDataset" placeholder="留空使用公开 MOSS 模型" autocomplete="off"></label>
+          <label class="setup-field"><input id="workflowModels" type="checkbox"> 只下载当前工作流的依赖</label>
+        </div>
+      </section>
       <div class="setup-save"><button type="submit" id="saveSetup">保存配置</button><a href="./">返回工作台 ↗</a><span id="setupMessage" role="status" aria-live="polite"></span></div>
       <p class="setup-note">凭据加密保存，页面只显示配置状态。重新导入或网页重新授权可更新凭据；本页保存不会自动申请 GPU。</p>
     </form>

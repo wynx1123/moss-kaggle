@@ -503,6 +503,47 @@ def test_cloud_gallery_config_rejects_unsafe_urls_and_masks_password(phase3_env,
     assert 'error' in r_bad.json()
 
 
+def test_parallel_generated_import_auto_sync_and_recovery(phase3_env):
+    from concurrent.futures import ThreadPoolExecutor
+    env = phase3_env
+    remote = {}
+    uploads = []
+
+    def upload(request):
+        name, png = _parse_multipart_request(request)['file'][0]
+        uploads.append(name)
+        url = 'https://img.example.com/file/' + name
+        remote[url] = png
+        return httpx.Response(200, json={'data': url})
+
+    env.cloud_responses.append(upload)
+    config = {'enabled': True, 'endpoint': 'https://img.example.com', 'auto_sync': True}
+    assert env.client.put('/api/cloud-gallery/config', json=config).status_code == 200
+
+    def generate(index):
+        return env.client.post('/api/gallery/import', headers={'X-Koma-Generated': 'external'},
+                               files={'file': ('external.png', make_png(12 + index, 8), 'image/png')}).json()['item']
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        items = list(workers.map(generate, range(4)))
+    assert len(remote) == 4
+    for index, item in enumerate(items):
+        with Image.open(io.BytesIO(remote[item['cloud_url']])) as image:
+            assert image.size == (12 + index, 8)
+        assert env.client.post('/api/gallery', json={'name': item['name']}).status_code == 200
+    assert env.client.post('/api/gallery/import', files={'file': ('local.png', SMALL_PNG, 'image/png')}).status_code == 200
+    assert len(uploads) == 4
+    env.cloud_responses[0] = lambda request: httpx.Response(503)
+    failed = generate(5)
+    assert failed['cloud_sync_failed'] and not failed.get('cloud_url')
+    env.cloud_responses[0] = upload
+    retry = env.client.post('/api/cloud-gallery/push', json={'name': failed['name'], 'provider': failed['provider']})
+    assert retry.json()['cloud_url'] in remote
+    assert env.client.put('/api/cloud-gallery/config', json={'auto_sync': False}).status_code == 200
+    assert not generate(6).get('cloud_url')
+    assert len(uploads) == 5
+
+
 def test_cloud_gallery_config_test_push_and_delete_remote(phase3_env):
     env = phase3_env
     endpoint = 'https://jsimg.example.com'

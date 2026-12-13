@@ -31,6 +31,32 @@ def configure(tmp_path, credentials, **values):
                                 build=False, **values)
 
 
+def test_colab_only_install_and_reinstall_need_only_google_for_public_models(tmp_path, credentials):
+    data = tmp_path / 'data'
+    path, initial = setup.prepare_config(data, ('colab',), google_file=credentials[1], password='example')
+    assert initial['model_dataset'] == 'huggingface'
+    assert initial['providers']['colab']['env']['KOMA_COLAB_MODEL_DATASET'] == 'huggingface'
+    assert not (data / 'credentials/kaggle.json').exists()
+    assert setup.prepare_config(data, ('colab',))[1] == initial
+    before = path.read_bytes()
+    with pytest.raises(setup.SetupError, match='kaggle.json'):
+        setup.prepare_config(data, ('colab',), dataset='example/private')
+    assert path.read_bytes() == before
+
+
+def test_public_notebook_embeds_verified_models_without_dataset_mount(tmp_path):
+    directory = tmp_path / 'batch'
+    setup.prepare_batch(setup.ROOT, directory, 'example/my-kernel', 'huggingface',
+                        'https://server.example/koma', 'unique-topic')
+    notebook = setup.read_json(directory / 'koma_batch.ipynb')
+    source = '\n'.join(''.join(c['source']) for c in notebook['cells'])
+    assert "DATASET_MOUNT = ''" in source
+    assert '%%writefile /kaggle/working/download_utils.py' in source
+    for item in json.loads((setup.ROOT / 'colab/model-manifest-huggingface.json').read_text(encoding='utf-8')):
+        assert item['sha256'] in source and item['url'] in source
+    assert setup.read_json(directory / 'kernel-metadata.json')['dataset_sources'] == []
+
+
 def test_provider_credentials_gateway_keys_and_persistent_settings(tmp_path, credentials):
     path, config = configure(tmp_path, credentials)
     kaggle, colab = (config['providers'][p]['env'] for p in ('kaggle', 'colab'))

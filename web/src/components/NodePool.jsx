@@ -49,7 +49,27 @@ function nodeSubtitle(node, accounts) {
   return [platform, modeLabel, node.enabled ? '已启用' : '已停用'].filter(Boolean).join(' · ');
 }
 
-export default function NodePool({ onToast, notebookProvider, onOpenDownload, onOpenProbe }) {
+function requireVerifiedGateway(health) {
+  if (health?.auth_status === 'rejected') throw new Error('授权失败，请重新导入本次开机生成的连接码。');
+  if (health?.auth_status !== 'verified') throw new Error('无法验证网关，请确认本控制台能访问该地址。');
+  if (!health.online) throw new Error('授权成功，服务尚未就绪。请等待启动完成后重试。');
+}
+
+function isOnline(node) {
+  return Boolean(node.health?.online) && (!notebookChannel(node) || node.health.auth_status === 'verified');
+}
+
+async function checkPendingJobs(id) {
+  const { items, stats } = await StudioApi.listQueue(200);
+  if (!Array.isArray(items)) throw new Error('无法核实待处理任务，请稍后重试。');
+  const active = items.filter(job => ['queued', 'running'].includes(job.status));
+  if (active.length < (stats?.queued || 0) + (stats?.running || 0)
+      || active.some(job => [job.snapshot?.route_requirements?.node_id, job.snapshot?.assigned_node_id, job.progress?.node_id].includes(id))) {
+    throw new Error('原节点可能仍有排队或运行中的任务，请等待任务结束后重新接入。');
+  }
+}
+
+export default function NodePool({ onToast, onCreate, notebookProvider, onOpenDownload, onOpenProbe, onOpenTemplates }) {
   const [items, setItems] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -62,7 +82,20 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
   const [showAllNodes, setShowAllNodes] = useState(false);
 
   const load = async () => {
-    setItems((await StudioApi.listStudioItems('nodes')).items || []);
+    const { items: current = [] } = await StudioApi.listStudioItems('nodes');
+    setItems(current);
+    return current;
+  };
+
+  const refreshNodes = async (force = false) => {
+    const current = await load();
+    if (!notebookProvider) return;
+    const due = current.filter(node => node.enabled && node.provider === notebookProvider && !node.managed
+      && (force || !node.health?.checked_at || Date.now() - node.health.checked_at > 30000));
+    if (!due.length) return;
+    const checks = await Promise.allSettled(due.map(node => StudioApi.studioAction('nodes', node.id, 'health')));
+    await load();
+    if (checks.some(check => check.status === 'rejected')) throw new Error('部分节点未能刷新，请重新检查健康状态。');
   };
 
   const run = async task => {
@@ -79,8 +112,8 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
 
   useEffect(() => {
     void run(async () => {
-      await load();
-      const data = await StudioApi.listColabAccounts();
+      await refreshNodes();
+      const data = await StudioApi.listColabAccounts().catch(() => ({}));
       setAccounts(data.accounts || data.items || []);
     });
   }, []);
@@ -122,7 +155,7 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
 
   const channelSummary = useMemo(() => {
     const scoped = notebookProvider ? items.filter(node => node.provider === notebookProvider) : items;
-    const online = scoped.filter(node => node.health?.online);
+    const online = scoped.filter(node => node.enabled && isOnline(node));
     const totalVram = online.reduce((sum, n) => sum + Number(n.health?.vram_total_gb ?? n.health?.vram_gb ?? n.vram_gb ?? 0), 0);
     return { count: scoped.length, onlineCount: online.length, totalVram };
   }, [items, notebookProvider]);
@@ -160,62 +193,76 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
     await load();
   });
 
-  const quickConnect = async parsed => {
+  const quickConnect = async (parsed, targetId) => {
     setError('');
-    const created = await StudioApi.createStudioItem('nodes', parsed);
-    const nodeId = created?.item?.id || created?.id;
-    let healthResult = null;
-    if (nodeId) {
+    if (notebookProvider && parsed.provider !== notebookProvider) throw new Error('连接码与当前平台不匹配，请先切换平台。');
+    setBusy(true);
+    try {
+      const existing = await load();
+      const eligible = node => !node.managed && node.provider === parsed.provider;
+      const sameUrl = node => node.url?.replace(/\/+$/, '') === parsed.url;
+      let match = targetId ? existing.find(node => node.id === targetId && eligible(node))
+        : existing.find(node => eligible(node) && sameUrl(node));
+      if (targetId && !match) throw new Error('原节点已移除或已切换平台，请重新选择。');
+      if (existing.some(node => sameUrl(node) && node.id !== match?.id)) throw new Error('该地址已绑定其他节点，请先核对接入方式。');
+      // Health checks need a stored credential. Keep the candidate out of routing until verified.
+      const { item: candidate } = await StudioApi.createStudioItem('nodes', { ...parsed, enabled: false });
+      if (!candidate?.id) throw new Error('未收到节点编号，请刷新节点列表。');
+      let removeCandidate = true;
       try {
-        healthResult = await StudioApi.studioAction('nodes', nodeId, 'health');
-      } catch {
-        /* health status will still be reflected after reload */
+        const probe = await StudioApi.studioAction('nodes', candidate.id, 'health');
+        if (!probe.item || !eligible(probe.item) || !sameUrl(probe.item) || probe.item.enabled !== false) {
+          removeCandidate = false;
+          throw new Error('候选节点信息已变更，请重新验证。');
+        }
+        requireVerifiedGateway(probe.health);
+        if (match && !targetId) {
+          const result = await StudioApi.studioAction('nodes', match.id, 'health');
+          if (!result.item || !eligible(result.item) || !sameUrl(result.item)) throw new Error('原节点已变更，请刷新后重新接入。');
+          match = result.item;
+          if (result.health?.online && result.health.auth_status === 'verified') {
+            onToast?.(match.enabled ? '此网关已接入并通过授权检查' : '此网关已接入，节点仍为停用状态', 'good');
+            return;
+          }
+        }
+        if (match) {
+          if (!window.confirm('使用新连接码重新接入「' + match.name + '」？将更新网关地址与密钥，保留节点编号及调度设置。')) return false;
+          await checkPendingJobs(match.id);
+        }
+        const { items: latest } = await StudioApi.listStudioItems('nodes');
+        const current = latest.find(node => node.id === match?.id);
+        const pending = latest.find(node => node.id === candidate.id);
+        if (!pending || pending.updated_at !== probe.item.updated_at || pending.enabled !== false) {
+          removeCandidate = false;
+          throw new Error('候选节点已变更，请刷新后核对。');
+        }
+        if ((match && (!current || !eligible(current) || current.url !== match.url || current.updated_at !== match.updated_at))
+          || latest.some(node => node.id !== candidate.id && node.id !== match?.id && sameUrl(node))) {
+          throw new Error('节点信息已变更，请刷新后重新接入。');
+        }
+        if (match) {
+          const { url, api_key, capabilities, instance_type, vram_gb } = parsed;
+          await StudioApi.updateStudioItem('nodes', match.id, { url, api_key, capabilities, instance_type, vram_gb });
+        } else {
+          await StudioApi.updateStudioItem('nodes', candidate.id, { enabled: true });
+          removeCandidate = false;
+        }
+      } finally {
+        if (removeCandidate) await StudioApi.deleteStudioItem('nodes', candidate.id);
       }
+      const { health } = await StudioApi.studioAction('nodes', match?.id || candidate.id, 'health');
+      requireVerifiedGateway(health);
+      onToast?.(match?.enabled === false ? '已更新连接，节点仍为停用状态' : (match?.name || parsed.name) + ' 已接入并通过授权检查', 'good');
+    } finally {
+      try { await load(); } finally { setBusy(false); }
     }
-    await load();
-    const online = healthResult?.item?.health?.online ?? healthResult?.health?.online ?? healthResult?.online;
-    const vram = healthResult?.item?.health?.vram_gb ?? healthResult?.health?.vram_gb ?? parsed.vram_gb;
-    if (online) onToast?.(`已接入 ${parsed.name} 并通过健康检查（显存 ${vram ?? 0} GB）`, 'good');
-    else onToast?.(`已保存 ${parsed.name}，但暂未连上健康检查，请确认隧道或网关地址可达`, 'warn');
   };
 
   return (
     <div className="ms-stack">
       {error && <div className="ms-alert bad" role="alert">{error}</div>}
-
-      {notebookProvider && (
-        <div className="ms-card ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div className="ms-row" style={{ gap: 10, flexWrap: 'wrap' }}>
-            <span className={`ms-dot ${channelSummary.onlineCount > 0 ? 'ready' : 'off'}`} />
-            <strong>{providerLabels[notebookProvider] || notebookProvider}</strong>
-            <span className={`ms-tag ${channelSummary.onlineCount > 0 ? 'good' : ''}`}>
-              在线 {channelSummary.onlineCount} / {channelSummary.count}
-            </span>
-            {channelSummary.totalVram > 0 && (
-              <span className="ms-tag ms-mono">可用显存 {channelSummary.totalVram.toFixed(1)} GB</span>
-            )}
-          </div>
-          <div className="ms-row" style={{ gap: 6 }}>
-            {onOpenProbe && (
-              <button type="button" className="ms-btn ms-btn-sm" onClick={onOpenProbe}>
-                <Activity size={13} /> 实时负载探针
-              </button>
-            )}
-            <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => run(load)}>
-              <RefreshCw size={13} /> 刷新节点
-            </button>
-          </div>
-        </div>
-      )}
-
-      <NotebookChannelPicker
-        provider={notebookProvider}
-        busy={busy}
-        onDraft={setDraft}
-        onQuickConnect={quickConnect}
-        onError={setError}
-        onToast={onToast}
-      />
+      {notebookProvider && <NotebookChannelPicker provider={notebookProvider} busy={busy} nodes={items}
+        onDraft={setDraft} onQuickConnect={quickConnect} onError={setError} onToast={onToast} />}
 
       <div className="ms-card ms-stack" style={{ gap: 10 }}>
         <div className="ms-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
@@ -225,7 +272,7 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
                 ? `${providerLabels[notebookProvider] || notebookProvider} 已接入节点（${visibleItems.length}）`
                 : `全部算力池节点（${visibleItems.length}）`}
             </h3>
-            {notebookProvider && items.length > visibleItems.length && (
+            {notebookProvider && items.length > channelSummary.count && (
               <button
                 type="button"
                 className="ms-btn ms-btn-ghost ms-btn-sm"
@@ -236,17 +283,18 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
             )}
           </div>
           <div className="ms-row" style={{ gap: 6 }}>
+            {notebookProvider && onOpenProbe && channelSummary.count > 0 && <button type="button" className="ms-btn ms-btn-sm" onClick={onOpenProbe}><Activity size={13} /> 负载</button>}
             <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => setDraft(createDefaultDraft())}>
-              <Plus size={13} /> 手动新增节点
+              <Plus size={13} /> 新增节点
             </button>
-            <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => run(load)}>
+            <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => run(() => refreshNodes(true))}>
               <RefreshCw size={13} /> 刷新
             </button>
           </div>
         </div>
 
         {visibleItems.map(node => {
-          const online = Boolean(node.health?.online);
+          const online = isOnline(node);
           const vramTotal = node.health?.vram_total_gb ?? node.health?.vram_gb ?? node.vram_gb ?? 0;
           const vramUsed = node.health?.vram_used_gb;
           const latency = node.health?.latency_ms;
@@ -271,17 +319,21 @@ export default function NodePool({ onToast, notebookProvider, onOpenDownload, on
                     : online
                       ? '在线'
                       : node.health
-                        ? '离线 / 不可达'
+                        ? node.health.auth_status === 'rejected' ? '授权失败' : '服务未就绪'
                         : '未检查'}
                 </small>
               </div>
               <div className="ms-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                {onCreate && online && node.enabled && node.health?.auth_status === 'verified' && <>
+                  {node.health.capabilities?.includes('image') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('image', node.id)}>开始生图</button>}
+                  {node.health.capabilities?.includes('llm') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('chat', node.id)}>开始对话</button>}
+                </>}
                 {onOpenDownload && (
                   <button
                     type="button"
                     className="ms-btn ms-btn-sm ms-btn-primary"
-                    disabled={busy || !online}
-                    title={online ? '向该节点后台下发模型下载' : '节点在线后可下发模型下载'}
+                    disabled={busy || !online || !node.enabled}
+                    title={online && node.enabled ? '向该节点后台下发模型下载' : '节点启用并在线后可下发模型下载'}
                     onClick={() => onOpenDownload(node)}
                   >
                     <Download size={13} /> 模型下载

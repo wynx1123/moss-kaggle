@@ -18,6 +18,24 @@ import { validateMediaSnapshot } from '../src/standalone/media-jobs.js';
 
 const origin = 'https://studio.test', bindings = { KOMA_SECRET: 'studio-fixture-secret', KOMA_API_KEY: 'studio-fixture-api-key' };
 
+test('Studio persists million-token context and rejects out-of-range settings', async t => {
+  const { req, data } = await fixture(t);
+  for (const context of [262144, 524288, 1048576]) {
+    await data('/api/studio/settings', 'PUT', { llm: { context_length: context } });
+    assert.equal((await data('/api/studio/settings')).settings.llm.context_length, context);
+  }
+  for (const context of [1048577, 511, true]) {
+    assert.equal((await req('/api/studio/settings', 'PUT', { llm: { context_length: context } })).status, 400);
+  }
+  assert.equal((await data('/api/studio/settings')).settings.llm.context_length, 1048576);
+  await data('/api/studio/settings', 'PUT', {llm:{context_length:524288,speculative_type:'draft-mtp',draft_tokens:3}});
+  const llm = (await data('/api/studio/settings')).settings.llm;
+  assert.equal(llm.speculative_type,'draft-mtp'); assert.equal(llm.draft_tokens,3);
+  for (const patch of [{speculative_type:'draft-simple'},{draft_tokens:0},{draft_tokens:9},{draft_tokens:true}]) {
+    assert.equal((await req('/api/studio/settings','PUT',{llm:patch})).status,400);
+  }
+});
+
 test('private R2 model persistence streams verified GPU weights and restores them to the cache', async () => {
   const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
   const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', payload)), value => value.toString(16).padStart(2, '0')).join('');
@@ -299,6 +317,7 @@ test('Notebook channels validate presets and dispatch authenticated jobs without
     calls.push(request.method + ' ' + url.host + url.pathname);
     assert.equal(request.headers.get('authorization'), 'Bearer ' + keys.get(url.host));
     if (url.pathname === '/health') return Response.json({status:'ok', comfy_ready:true, vram_total_gb:31.5, capabilities:['image','video']});
+    if (url.pathname === '/v1/models') return Response.json({data:[{id:'moss-image'}]});
     if (url.pathname === '/koma-jobs' && request.method === 'POST') {
       const body = await request.json();
       return Response.json({id:body.id, phase:'running'});
@@ -322,6 +341,8 @@ test('Notebook channels validate presets and dispatch authenticated jobs without
     assert.ok(!(await kv.get('studio-secret:v1:nodes:' + item.id)).includes(key));
     const health = await data('/api/studio/nodes/' + item.id + '/health', 'POST', {});
     assert.equal(health.item.health.vram_gb, 31.5);
+    assert.equal(health.item.health.auth_status, 'verified');
+    assert.deepEqual(calls.slice(-2), ['GET ' + host + '/health', 'GET ' + host + '/v1/models']);
     assert.equal((await req('/api/studio/nodes/' + item.id + '/power', 'POST', {action:'on'})).status, 400);
   }
   for (const patch of [{provider:'amd',instance_type:'cpu'}, {provider:'modelscope',instance_type:'invalid'}, {provider:'amd',managed:true}]) {
@@ -340,6 +361,30 @@ test('Notebook channels validate presets and dispatch authenticated jobs without
   }
 });
 
+test('Notebook public health alone never enables routing', async t => {
+  let modelStatus;
+  const { data, req } = await fixture(t, async request => {
+    const path = new URL(request.url).pathname;
+    assert.equal(request.headers.get('authorization'), 'Bearer private-test-key');
+    if (path === '/health') return Response.json({status:'ok', capabilities:['image']});
+    assert.equal(path, '/v1/models');
+    return Response.json({error:'private-test-key'}, {status:modelStatus});
+  });
+  for (const provider of ['amd', 'modelscope']) {
+    const node = (await data('/api/studio/nodes', 'POST', {name:provider, provider, instance_type:'gpu',
+      url:'https://' + provider + '.example.com', api_key:'private-test-key', capabilities:['image']})).item;
+    for (const [status, expected] of [[401,'rejected'], [403,'rejected'], [502,'unverified'], [200,'unverified']]) {
+      modelStatus = status;
+      const result = await data('/api/studio/nodes/' + node.id + '/health', 'POST', {});
+      assert.equal(result.item.health.auth_status, expected);
+      assert.equal(result.item.health.online, false);
+      assert.deepEqual(result.item.health.capabilities, []);
+      assert.ok(!JSON.stringify(result).includes('private-test-key'));
+      assert.equal((await req('/api/studio/nodes/route', 'POST', {mode:'image'})).status, 409);
+    }
+  }
+});
+
 test('Studio external node routes by capability, VRAM, cost and load and dispatches queue receipts', async t => {
   const calls = []; const jobs = new Map(); let completed = false;
   const { data, req, mf } = await fixture(t, async request => {
@@ -354,6 +399,7 @@ test('Studio external node routes by capability, VRAM, cost and load and dispatc
   const create = (name, cost, capabilities) => data('/api/studio/nodes', 'POST', { name, provider: 'external', url: 'https://' + name + '.example.com', api_key: 'fixture-node-key', vram_gb: 24, capabilities, cost_per_hour: cost, max_concurrency: 1 });
   const cheap = (await create('cheap', 0.1, ['image','video'])).item; await create('expensive', 2, ['image','video']);
   assert.equal((await data('/api/studio/nodes/route', 'POST', { min_vram: 24, needs_video: true })).item.id, cheap.id);
+  assert.ok(!calls.some(call => call.endsWith('/v1/models')));
   assert.equal((await req('/api/studio/nodes/route', 'POST', { min_vram: 80 })).status, 409);
   const first = await data('/api/queue', 'POST', { snapshot: { prompt: 'hello', route_requirements: { min_vram: 24 } } });
   assert.equal(first.queue.items[0].status, 'running');

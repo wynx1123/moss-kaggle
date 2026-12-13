@@ -19,6 +19,7 @@ import venv
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA = ROOT / 'server-data'
 SLUG = re.compile(r'[A-Za-z0-9_-]+/[A-Za-z0-9_-]+')
+PUBLIC_MODELS = 'huggingface'
 
 
 class SetupError(ValueError):
@@ -123,15 +124,17 @@ def public_url(value, required=False):
 def prepare_batch(root, directory, kernel, dataset, control_url, topic):
     """Build from current sources in isolation; never alter the checked-in notebook."""
     validate_text(kernel, 'Kernel')
-    if not SLUG.fullmatch(kernel) or not SLUG.fullmatch(dataset):
-        raise SetupError('Kernel 和模型数据集必须采用 账户/名称 格式')
+    if not SLUG.fullmatch(kernel) or (dataset != PUBLIC_MODELS and not SLUG.fullmatch(dataset)):
+        raise SetupError('Kernel 需采用 账户/名称 格式，模型来源可用 huggingface 或 账户/数据集名')
     with tempfile.TemporaryDirectory(prefix='koma-server-build-') as stage:
         stage = Path(stage)
-        for name in ('build_batch.py', 'koma_api.py', 'gateway_jobs.py', 'media_runtime.py', 'video_support.py', 'model_cache.py', 'llm_runtime.py', 'workflow_forms.py', 'koma_security.py', 'workflow_support.py',
+        for name in ('build_batch.py', 'download_utils.py', 'koma_api.py', 'gateway_jobs.py', 'media_runtime.py', 'video_support.py', 'model_cache.py', 'llm_runtime.py', 'workflow_forms.py', 'koma_security.py', 'workflow_support.py',
                      'workflow_install.py', 'koma_cleanup_guard.py', 'koma_progress.py', 'koma_power.py'):
             shutil.copy2(root / name, stage / name)
         (stage / 'panel').mkdir()
         shutil.copy2(root / 'panel/video_constraints.py', stage / 'panel/video_constraints.py')
+        (stage / 'colab').mkdir()
+        shutil.copy2(root / 'colab/model-manifest-huggingface.json', stage / 'colab/model-manifest-huggingface.json')
         checked([sys.executable, stage / 'build_batch.py'], stage)
         notebook = read_json(stage / 'batch/koma_batch.ipynb')
         found = 0
@@ -139,7 +142,7 @@ def prepare_batch(root, directory, kernel, dataset, control_url, topic):
             source = ''.join(cell.get('source', []))
             if source.startswith('# ===== 配置 =====') or '\n# ===== 配置 =====' in source:
                 replacements = {'KERNEL_ID': kernel, 'NTFY_TOPIC': topic, 'DATASET_SLUG': dataset,
-                                'DATASET_MOUNT': dataset.split('/')[1]}
+                                'DATASET_MOUNT': '' if dataset == PUBLIC_MODELS else dataset.split('/')[1]}
                 for name, value in replacements.items():
                     source, count = re.subn(r'^' + name + r' = .+$', name + ' = ' + repr(value), source,
                                            count=1, flags=re.M)
@@ -154,7 +157,8 @@ def prepare_batch(root, directory, kernel, dataset, control_url, topic):
         if found != 1:
             raise SetupError('Notebook 缺少唯一的配置代码格')
         metadata = read_json(stage / 'batch/kernel-metadata.json')
-        metadata.update(id=kernel, title=kernel.split('/')[1], dataset_sources=[dataset], is_private=True)
+        metadata.update(id=kernel, title=kernel.split('/')[1],
+                        dataset_sources=[] if dataset == PUBLIC_MODELS else [dataset], is_private=True)
         write_json(directory / 'koma_batch.ipynb', notebook)
         write_json(directory / 'kernel-metadata.json', metadata)
 
@@ -172,7 +176,13 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
     previous = old.get('providers', {})
     kaggle_target = data_dir / 'credentials/kaggle.json'
     google_target = data_dir / 'credentials/google-authorized-user.json'
-    kaggle = credential_values(kaggle_file or kaggle_target, 'kaggle')
+    dataset = dataset or old.get('model_dataset') or PUBLIC_MODELS
+    if dataset != PUBLIC_MODELS and not SLUG.fullmatch(dataset):
+        raise SetupError('模型来源可用 huggingface 或 账户/数据集名')
+    needs_kaggle = 'kaggle' in providers or dataset != PUBLIC_MODELS
+    if needs_kaggle and not kaggle_file and not kaggle_target.is_file():
+        raise SetupError('Kaggle 引擎或私有数据集需要 kaggle.json，单独使用 Colab 可选择 huggingface')
+    kaggle = credential_values(kaggle_file or kaggle_target, 'kaggle') if needs_kaggle else None
     google = credential_values(google_file or google_target, 'google') if 'colab' in providers else None
     shared = dict(old.get('shared', {}))
     if password is not None:
@@ -189,10 +199,10 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
     shared['KOMA_PROVIDER_LINKS'] = json.dumps({p: '/koma/' if p == 'kaggle' else '/koma-colab/'
                                              for p in providers}, separators=(',', ':'))
     url = public_url(old.get('public_url', '') if url is None else url, 'kaggle' in providers)
-    kernel = kernel or previous.get('kaggle', {}).get('env', {}).get('KOMA_KERNEL') or kaggle['username'] + '/koma-studio'
-    dataset = dataset or old.get('model_dataset') or 'parklijie/moss-image-6lora-8step-dmd-models'
-    if not SLUG.fullmatch(kernel) or not SLUG.fullmatch(dataset):
-        raise SetupError('Kernel 和模型数据集必须采用 账户/名称 格式')
+    if 'kaggle' in providers:
+        kernel = kernel or previous.get('kaggle', {}).get('env', {}).get('KOMA_KERNEL') or kaggle['username'] + '/koma-studio'
+        if not SLUG.fullmatch(kernel):
+            raise SetupError('Kernel 必须采用 账户/名称 格式')
     host = validate_text(host if host is not None else old.get('host', '127.0.0.1'), '监听地址')
     port = port if port is not None else old.get('port', 8765)
     if type(port) is not int or not 1 <= port <= 65535:
@@ -205,6 +215,7 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
         env = dict(entries.get(provider, {}).get('env', {}))
         env.setdefault('KOMA_GATEWAY_KEY', secrets.token_urlsafe(32))
         env.update(KOMA_RUNTIME_PROVIDER=provider, KOMA_BASE_PATH='/koma' if provider == 'kaggle' else '/koma-colab',
+                   KOMA_MODEL_DATASET=dataset,
                    KOMA_POWER_STATE_FILE=str(private / 'power.json'), KOMA_WORKFLOW_LIBRARY=str(private / 'library.json'),
                    KOMA_IMAGE_CACHE=str(private / 'images'), KAGGLE_CONFIG_DIR=str(kaggle_target.parent))
         if provider == 'kaggle':
@@ -245,7 +256,8 @@ def prepare_config(data_dir, providers, *, password=None, kaggle_file=None, goog
     if build and 'kaggle' in providers:
         env = entries['kaggle']['env']
         prepare_batch(root, data_dir / 'kaggle/batch', kernel, dataset, url + '/koma', env['KOMA_NTFY'])
-    write_json(kaggle_target, kaggle)
+    if kaggle is not None:
+        write_json(kaggle_target, kaggle)
     if google is not None:
         write_json(google_target, google)
     if access_to_save:
@@ -309,7 +321,7 @@ def main(argv=None):
     parser.add_argument('--google-json', type=Path)
     parser.add_argument('--password-file', type=Path, help='Read password from a private file; never pass it in argv')
     parser.add_argument('--kernel')
-    parser.add_argument('--model-dataset')
+    parser.add_argument('--model-dataset', help='huggingface (default for new installs) or Kaggle owner/dataset')
     parser.add_argument('--public-url')
     parser.add_argument('--host')
     parser.add_argument('--port', type=int)
@@ -323,9 +335,10 @@ def main(argv=None):
         choice = args.providers or ask('引擎 kaggle / colab / both', ','.join(old.get('enabled', [])) if len(old.get('enabled', [])) == 1 else 'both')
         providers = ['kaggle', 'colab'] if choice == 'both' else [choice]
         kaggle_file, google_file = args.kaggle_json, args.google_json
-        if interactive and not kaggle_file:
+        model_source = args.model_dataset or old.get('model_dataset') or PUBLIC_MODELS
+        if interactive and not kaggle_file and ('kaggle' in providers or model_source != PUBLIC_MODELS):
             default = args.data_dir.resolve() / 'credentials/kaggle.json'
-            kaggle_file = Path(ask('Kaggle JSON 文件路径（Colab 下载模型也需要）', str(default) if default.exists() else ''))
+            kaggle_file = Path(ask('Kaggle JSON 文件路径', str(default) if default.exists() else ''))
         if interactive and 'colab' in providers and not google_file:
             default = args.data_dir.resolve() / 'credentials/google-authorized-user.json'
             google_file = Path(ask('Google authorized_user JSON 文件路径', str(default) if default.exists() else ''))

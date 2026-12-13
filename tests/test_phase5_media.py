@@ -247,6 +247,35 @@ def test_media_queue_normalizes_snapshot_and_rejects_missing_inputs(tmp_path):
     assert store.list_jobs()['items'] == []
 
 
+@pytest.mark.parametrize('artist', [None, {'id': 'a1', 'name': 'Ink', 'prompt': 'ink, fine lines'}])
+def test_image_queue_preserves_artist_and_base_prompt_in_gallery(media_env, monkeypatch, artist):
+    panel, client = media_env
+    monkeypatch.setitem(panel.STATE, 'url', 'https://owned.example')
+    monkeypatch.setattr(panel.STUDIO, 'emit', lambda *args: None)
+    prompt = 'sunrise, ink, fine lines' if artist else 'sunrise'
+    loras = [{'lora_name': 'detail.safetensors', 'strength_model': 0.6}]
+
+    def handler(request):
+        if request.url.path == '/generate-stream':
+            body = json.loads(request.content)
+            assert body['prompt'] == prompt and body['loras'] == loras
+            return httpx.Response(200, text='event: final\ndata: ' + json.dumps({'name': PNG_NAME}) + '\n\n')
+        assert request.url.path == '/files/' + PNG_NAME
+        return httpx.Response(200, content=PNG, headers={'content-type': 'image/png'})
+
+    mock_http(monkeypatch, handler)
+    queued = client.post('/api/queue', json={'basePrompt': 'sunrise', 'prompt': prompt, 'artist': artist, 'loras': loras})
+    assert queued.status_code == 200, queued.text
+    job = panel.QUEUE_STORE.claim_next()
+    panel._execute_queue_job_sync(job, threading.Event())
+    completed = panel.QUEUE_STORE.get_job(job['id'])
+    assert completed['status'] == 'done', completed
+    item, = client.get('/api/gallery').json()['items']
+    assert item['prompt'] == completed['result']['prompt'] == prompt
+    assert item['basePrompt'] == completed['result']['basePrompt'] == 'sunrise'
+    assert item.get('artist') == completed['result']['artist'] == artist
+
+
 def test_media_queue_execution_stages_inputs_uses_frozen_workflow_and_caches_result(media_env, monkeypatch):
     panel, client = media_env
     remember_png(panel)

@@ -15,6 +15,16 @@ panel/workflow_data/
 workflow_data/
 output/
 koma-notebook-runtime/
+koma-local-llm/
+koma-sync.zip
+*.gguf
+*.safetensors
+node.token
+panel-access.json
+colab-credentials.json
+.colab-panel.env
+docs/CONTINUE_PROMPT.md
+docs/HANDOFF_PENDING_WORK.md
 
 # Local credentials and Python environments
 kaggle.json

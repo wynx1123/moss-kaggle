@@ -23,6 +23,13 @@ IMAGE_LITE_PATHS = (
     'loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
 )
 
+IMAGE_LITE_HUGGINGFACE_PATHS = (
+    'diffusion_models/moss_image_sft_int8_convrot.safetensors',
+    'text_encoders/qwen3.5_9b_int8_convrot.safetensors',
+    'vae/flux2-vae_small.safetensors',
+    'loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors',
+)
+
 
 def deployment_profile(environ: Mapping[str, str] | None = None) -> str:
     """Return and validate the selected deployment profile."""
@@ -90,7 +97,9 @@ def selected_manifest_entries(
     elif selected_profile == 'hybrid':
         paths = set(by_path)
     elif selected_profile == 'image-lite':
-        paths = set(IMAGE_LITE_PATHS)
+        paths = set(IMAGE_LITE_HUGGINGFACE_PATHS if
+                    str(values.get('KOMA_MODEL_SOURCE', '')).strip().lower() == 'huggingface'
+                    else IMAGE_LITE_PATHS)
     else:
         paths = set()
     unknown_defaults = paths.difference(by_path)

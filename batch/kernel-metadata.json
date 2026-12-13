@@ -1,6 +1,6 @@
 {
-  "id": "parklijie/moss-anime-api2",
-  "title": "moss-anime-api2",
+  "id": "your-username/koma-studio",
+  "title": "koma-studio",
   "code_file": "koma_batch.ipynb",
   "language": "python",
   "kernel_type": "notebook",
@@ -9,9 +9,7 @@
   "enable_tpu": false,
   "enable_internet": true,
   "keywords": [],
-  "dataset_sources": [
-    "parklijie/moss-image-6lora-8step-dmd-models"
-  ],
+  "dataset_sources": [],
   "kernel_sources": [],
   "competition_sources": [],
   "model_sources": []

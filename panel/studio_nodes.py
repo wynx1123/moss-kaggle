@@ -112,18 +112,24 @@ class StudioNodes:
             if not access_path.exists():
                 _write_private_json(access_path, {'password': secrets.token_urlsafe(24),
                     'api_key': secret['api_key'], 'session_secret': secrets.token_urlsafe(32)})
-            deploy_profile = node.get('deploy_profile') or 'hybrid'
+            dataset = (node.get('model_dataset') or self.panel.ENGINE_SETUP.load_state().get('model_dataset')
+                       or os.environ.get('KOMA_MODEL_DATASET') or DEFAULT_MODEL_DATASET)
+            public_models = dataset == DEFAULT_MODEL_DATASET
+            deploy_profile = node.get('deploy_profile') or ('image-lite' if public_models else 'hybrid')
+            needs_kaggle = not public_models and (deploy_profile not in ('llm-only', 'video') or bool(os.environ.get('KOMA_DEPLOY_MODELS')))
             kaggle = self.panel.ENGINE_SETUP.creds_dir / 'kaggle.json'
             if not kaggle.is_file():
                 kaggle = Path(self.panel.CFG['kaggle_cfg']) / 'kaggle.json'
-            if not kaggle.is_file() and create and deploy_profile != 'llm-only' and node.get('model_dataset') != 'none':
-                raise StudioError(409, '请先配置用于下载模型的 Kaggle 凭据（纯 LLM 节点无需 Kaggle 凭据）')
+            if create and needs_kaggle and not kaggle.is_file():
+                raise StudioError(409, '私有模型数据集需要 Kaggle 凭据，可切换为公开模型')
+            if create and deploy_profile == 'llm-only' and not Path(os.environ.get('KOMA_COLAB_LLM_CONFIG', '')).is_file():
+                raise StudioError(409, '纯 LLM 节点需要先设置 KOMA_COLAB_LLM_CONFIG')
             env = dict(os.environ)
             env.update(GOOGLE_APPLICATION_CREDENTIALS=str(credentials_path),
                 KOMA_COLAB_STATE=str(state), KOMA_POWER_STATE_FILE=str(power_path),
                 KOMA_COLAB_SESSION='koma-node-' + node['id'], KOMA_COLAB_CLI_CONFIG=str(directory / 'sessions.json'),
                 KOMA_COLAB_OUTPUT_DIR=str(directory / 'deployment'), KOMA_COLAB_ACCESS_FILE=str(access_path),
-                KOMA_COLAB_KAGGLE_CONFIG=str(kaggle), KOMA_COLAB_CLI=cli, KOMA_COLAB_AUTH='adc',
+                KOMA_COLAB_KAGGLE_CONFIG=str(kaggle) if needs_kaggle else '', KOMA_COLAB_CLI=cli, KOMA_COLAB_AUTH='adc',
                 KOMA_GATEWAY_KEY=secret['api_key'], KOMA_COLAB_ACCELERATOR=node.get('accelerator', 'T4'),
                 KOMA_COLAB_HIGH_RAM='1' if node.get('high_ram') else '0',
                 KOMA_COLAB_AUTO_QUEUE='1' if node.get('auto_queue') else '0',
@@ -133,7 +139,7 @@ class StudioNodes:
                 KOMA_DEPLOY_MODELS=os.environ.get('KOMA_DEPLOY_MODELS', ''),
                 KOMA_DEPLOY_ASSETS=os.environ.get('KOMA_DEPLOY_ASSETS', ''),
                 KOMA_COLAB_LLM_CONFIG=os.environ.get('KOMA_COLAB_LLM_CONFIG', ''),
-                KOMA_COLAB_MODEL_DATASET=node.get('model_dataset') or self.panel.ENGINE_SETUP.load_state().get('model_dataset') or DEFAULT_MODEL_DATASET)
+                KOMA_COLAB_MODEL_DATASET=dataset)
             env['KOMA_COLAB_EXIT_WHEN_OFF'] = '1'
             control = ColabControl(state, python, Path(__file__).resolve().parents[1], power, env=env)
             self.controls[node['id']] = control

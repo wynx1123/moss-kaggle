@@ -16,6 +16,9 @@ size: 1024x1024, steps: 8`;
 export default function BatchParserModal({ open, defaults, initialText = '', onClose, onEnqueueBatch }) {
   const [rawText, setRawText] = useState('');
   const [items, setItems] = useState([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  useEffect(() => { if (open) setSubmitError(''); }, [open]);
   useEffect(() => { if (open && initialText) { setRawText(initialText); setItems(parseBatchPrompts(initialText, defaults)); } }, [open, initialText]);
 
   if (!open) return null;
@@ -35,10 +38,18 @@ export default function BatchParserModal({ open, defaults, initialText = '', onC
 
   const enabledItems = items.filter((it) => it.enabled && it.prompt.trim());
 
-  const handleSubmit = () => {
-    if (!enabledItems.length) return;
-    onEnqueueBatch(enabledItems);
-    onClose();
+  const handleSubmit = async () => {
+    if (submitting || !enabledItems.length) return;
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      await onEnqueueBatch(enabledItems);
+      onClose();
+    } catch (error) {
+      setSubmitError(error.message || '分镜入队失败，请稍后重试');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -151,11 +162,13 @@ export default function BatchParserModal({ open, defaults, initialText = '', onC
         </div>
 
         <div className="ms-modal-foot">
-          <span className="ms-hint" style={{ margin: 0 }}>每条分镜将独立冻结为任务快照，按序排队执行。</span>
+          {submitError
+            ? <span role="alert" style={{ color: 'var(--ms-danger)', overflowWrap: 'anywhere' }}>{submitError}</span>
+            : <span className="ms-hint" style={{ margin: 0 }}>每条分镜将独立冻结为任务快照，按序排队执行。</span>}
           <div className="ms-row">
             <button type="button" className="ms-btn" onClick={onClose}>关闭</button>
-            <button type="button" className="ms-btn ms-btn-primary" disabled={!enabledItems.length} onClick={handleSubmit}>
-              <ListPlus size={15} /> 一键入队 {enabledItems.length} 条分镜
+            <button type="button" className="ms-btn ms-btn-primary" disabled={submitting || !enabledItems.length} onClick={handleSubmit}>
+              <ListPlus size={15} /> {submitting ? '正在提交分镜…' : `一键入队 ${enabledItems.length} 条分镜`}
             </button>
           </div>
         </div>

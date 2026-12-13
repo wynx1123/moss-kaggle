@@ -171,6 +171,8 @@ def test_panel_probe_endpoint_records_latency_and_metrics(services, monkeypatch)
     original_client = httpx.Client
 
     def fake_handler(request: httpx.Request):
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'moss-image'}]})
         assert request.url.path == '/health'
         return httpx.Response(200, json={
             'status': 'ok',
@@ -199,6 +201,7 @@ def test_panel_probe_endpoint_records_latency_and_metrics(services, monkeypatch)
     probed = next(n for n in body['nodes'] if n['id'] == node_id)
     h = probed['health']
     assert h['online'] is True
+    assert h['auth_status'] == 'verified'
     assert h['latency_ms'] >= 0
     assert h['gpu_name'] == 'Radeon PRO W7900D'
     assert h['vram_used_gb'] == 10.5
@@ -357,6 +360,8 @@ def test_multi_platform_coexistence_routes_image_to_amd_and_llm_to_modelscope(se
     original_client = httpx.Client
 
     def fake_health(request: httpx.Request):
+        if request.url.path == '/v1/models':
+            return httpx.Response(200, json={'data': [{'id': 'test-model'}]})
         host = request.url.host
         if 'radeon.firstdg.ai' in host:
             return httpx.Response(200, json={'status': 'ok', 'comfy_ready': True, 'capabilities': ['image', 'video'], 'vram_total_gb': 48})

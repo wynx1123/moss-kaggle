@@ -13,6 +13,7 @@ import {
 import { cleanTextConflictsFromNegative } from '../mossLayout.js';
 import { applyArtistPrompt } from '../promptTools.js';
 import ModelSwitcherBar from '../components/ModelSwitcherBar.jsx';
+import CivitaiLoraDrawer from '../components/CivitaiLoraDrawer.jsx';
 
 export default function DrawPage({
   form,
@@ -23,6 +24,10 @@ export default function DrawPage({
   setMaskImage,
   loraSlots,
   setLoraSlots,
+  nodeId,
+  nodeName,
+  onUseLoraWorkflow,
+  onWorkflowAdded,
   profileId,
   onSelectProfile,
   tier,
@@ -49,6 +54,7 @@ export default function DrawPage({
   onToast,
 }) {
   const [mobileParamsOpen, setMobileParamsOpen] = useState(false);
+  const [loraOpen, setLoraOpen] = useState(false);
   const [modelSwitcherBusy, setModelSwitcherBusy] = useState(false);
   const selectedArtist = artistEntries.find((a) => a.id === selectedArtistId) || null;
   const effectivePrompt = useMemo(() => applyArtistPrompt(form.prompt, selectedArtist), [form.prompt, selectedArtist]);
@@ -130,6 +136,18 @@ export default function DrawPage({
 
   return (
     <div className="ms-stack">
+      {loraOpen && <CivitaiLoraDrawer
+        key={JSON.stringify([nodeId, workflowState.active, workflowState.workflow_hash])}
+        nodeId={nodeId} nodeName={nodeName} workflow={workflowState.active} steps={Number(form.steps) || 8}
+        names={workflowState.names || []} onUseLoraWorkflow={onUseLoraWorkflow} onWorkflowAdded={onWorkflowAdded}
+        prompt={form.prompt} setForm={setForm} slots={loraSlots} setSlots={setLoraSlots}
+        onClose={() => setLoraOpen(false)}
+        onFocusSlot={slot => {
+          setLoraOpen(false);
+          setMobileParamsOpen(true);
+          requestAnimationFrame(() => document.getElementById(`draw-lora-${loraSlots.indexOf(slot)}`)?.focus());
+        }}
+      />}
       <div className="ms-page-head">
         <div className="ms-row">
           <div className="ms-seg" role="tablist" aria-label="生成模式">
@@ -172,18 +190,21 @@ export default function DrawPage({
         <button type="button" className="ms-chip" onClick={() => onGoTab('workflows')}>
           <Layers size={13} />
           {workflowState.active || '内置 MOSS'}
-          {workflowState.active && (
+          {workflowState.draft ? <span className="ms-tag">本次绘图</span> : workflowState.active && (
             <span className={`ms-tag ${workflowState.runtime_verified ? 'good' : 'warn'}`} style={{ marginLeft: 2 }}>
               {workflowState.runtime_verified ? '已生效' : '待恢复'}
             </span>
           )}
         </button>
-        <ModelSwitcherBar
+        {workflowState.draft ? <button type="button" className="ms-btn ms-btn-sm" onClick={() => onUseLoraWorkflow(null)}>
+          恢复原工作流与槽位
+        </button> : <ModelSwitcherBar
           kind="media"
+          nodeId={nodeId}
           workflowName={workflowState?.active || ''}
           onBusyChange={setModelSwitcherBusy}
           onToast={onToast}
-        />
+        />}
       </div>
 
       <div className="ms-draw-grid">
@@ -201,6 +222,9 @@ export default function DrawPage({
                 </button>
                 <button type="button" className="ms-btn ms-btn-sm" onClick={onOpenPrompts}>
                   <BookOpen size={13} /> 动漫词库
+                </button>
+                <button type="button" className="ms-btn ms-btn-sm" onClick={() => setLoraOpen(true)}>
+                  <Layers size={13} /> 找 LoRA
                 </button>
               </div>
             </div>
@@ -538,6 +562,9 @@ export default function DrawPage({
             <div className="ms-stack" style={{ paddingTop: 10, borderTop: '1px solid var(--ms-border)', gap: 8 }}>
               <div className="ms-row" style={{ justifyContent: 'space-between' }}>
                 <strong style={{ fontSize: '0.86rem' }}>多 LoRA 独立槽位与动态串接（{loraSlots.length}）</strong>
+                <button type="button" className="ms-btn ms-btn-sm" onClick={() => setLoraOpen(true)}>
+                  <Layers size={13} /> 找 LoRA
+                </button>
                 <button type="button" className="ms-btn ms-btn-sm" onClick={addExtraLora}>
                   <Plus size={13} /> 追加动态 LoRA
                 </button>
@@ -548,7 +575,7 @@ export default function DrawPage({
                 </p>
               ) : (
                 loraSlots.map((slot, idx) => (
-                  <div key={slot.node_id || slot.id || idx} className="ms-card" style={{ padding: 10, background: 'var(--ms-surface-2)' }}>
+                  <div key={slot.node_id || slot.id || idx} id={`draw-lora-${idx}`} tabIndex={-1} className="ms-card civ-slot" style={{ padding: 10, background: 'var(--ms-surface-2)' }}>
                     <div className="ms-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
                       <label className="ms-row" style={{ cursor: 'pointer', fontSize: '0.82rem', fontWeight: 600 }}>
                         <input
@@ -556,7 +583,7 @@ export default function DrawPage({
                           checked={slot.enabled !== false}
                           onChange={(e) => updateLoraSlot(idx, { enabled: e.target.checked })}
                         />
-                        {slot.node_id ? `节点 #${slot.node_id} · ${slot.class_type || 'LoRA'}` : '动态尾链 LoRA'}
+                        {slot.node_id ? `节点 #${slot.node_id} · ${slot.class_type || 'LoRA'}` : slot.civitai ? `${slot.civitai.name} · ${slot.civitai.version}` : '动态尾链 LoRA'}
                       </label>
                       {!slot.node_id && (
                         <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => removeLoraSlot(idx)}>
@@ -564,7 +591,17 @@ export default function DrawPage({
                         </button>
                       )}
                     </div>
-                    <div className="ms-grid-3">
+                    {slot.civitai ? <div className="civ-weights">
+                      <span className="ms-hint civ-workflow-name">{slot.civitai.wf || '内置 MOSS'} · {slot.civitai.base_name}</span>
+                      <input className="ms-input ms-mono" aria-label="已核验文件" readOnly value={slot.lora_name} />
+                      {['strength_model', 'strength_clip'].map(key => slot[key] !== null && (
+                        <label key={key}>{key === 'strength_model' ? 'MODEL' : 'CLIP'}
+                          <input type="number" className="ms-input ms-mono" min={-4} max={4} step={0.05} value={slot[key]} disabled={!slot.enabled} onChange={event => updateLoraSlot(idx, { [key]: Number(event.target.value) })} />
+                        </label>
+                      ))}
+                      {slot.strength_clip === null && <span className="ms-hint">当前链路仅支持 MODEL</span>}
+                      {slot.enabled && !slot.strength_model && <span className="civ-warning">请设非零权重或取消勾选</span>}
+                    </div> : <div className="ms-grid-3">
                       <input
                         className="ms-input ms-mono"
                         style={{ gridColumn: 'span 2' }}
@@ -584,7 +621,7 @@ export default function DrawPage({
                         title="模型权重"
                         onChange={(e) => updateLoraSlot(idx, { strength_model: Number(e.target.value) })}
                       />
-                    </div>
+                    </div>}
                   </div>
                 ))
               )}

@@ -18,6 +18,108 @@ def torch_stub(backend='rocm', available=True, vram=31.5):
             get_device_properties=lambda _: SimpleNamespace(name='Test GPU', total_memory=vram * 1024**3)))
 
 
+@pytest.mark.parametrize('extra', [
+    ['--smoke-image'], ['--smoke-image', '--builtin-models', '--no-smoke'],
+    ['--smoke-image', '--builtin-models', '--workflow', 'test.json'],
+    ['--llm-only', '--builtin-models'], ['--llm-preset', 'qwen3-8b', '--workflow', 'test.json'],
+    ['--with-panel', '--panel-port', '8000'], ['--with-panel', '--panel-port', '65536'],
+    ['--download-connections', '0'], ['--download-connections', '129'],
+])
+def test_invalid_bootstrap_options_fail_before_creating_workspace(extra, tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        bootstrap.main(['--provider', 'amd', '--work', str(tmp_path / 'work'), *extra])
+    assert exc.value.code == 2 and not (tmp_path / 'work').exists()
+
+
+@pytest.mark.parametrize('panel,fail', [(False, False), (True, False), (True, True)])
+def test_image_smoke_checks_before_publishing_credentials(tmp_path, monkeypatch, capsys, panel, fail):
+    from scripts import verify_deployment
+
+    class Probe:
+        def __enter__(self): return SimpleNamespace(connect_ex=lambda _: 1)
+        def __exit__(self, *args): pass
+
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub())
+    monkeypatch.setattr(bootstrap.socket, 'socket', Probe)
+    monkeypatch.setattr(bootstrap.subprocess, 'run', lambda *a, **k: None)
+    started, stopped = [], []
+
+    def start(name, cmd, cwd, env, url, **options):
+        if name == 'panel':
+            assert url == 'http://127.0.0.1:8081/healthz'
+            assert env['KOMA_KERNEL'] == 'amd:gpu' and env['KOMA_RUNTIME_PROVIDER'] == 'amd'
+        started.append(name)
+        return name
+
+    def verify(url, key, **options):
+        assert started == ['comfy', 'gateway']
+        assert not (tmp_path / 'node.json').exists() and not (tmp_path / 'node.token').exists()
+        assert url == 'http://127.0.0.1:8000' and key == bootstrap.access_for(tmp_path)['api_key']
+        assert options['mode'] == 'image' and options['timeout'] == 1800
+        if fail:
+            raise RuntimeError('empty output')
+        return {'ok': True, 'mode': 'image'}
+
+    monkeypatch.setattr(verify_deployment, 'verify_gateway', verify)
+    monkeypatch.setattr(start_services, 'start', start)
+    monkeypatch.setattr(start_services, 'stop_process', stopped.append)
+    (tmp_path / 'node.token').write_text('old token', encoding='utf-8')
+    argv = ['--provider', 'amd', '--work', str(tmp_path), '--builtin-models', '--smoke-image']
+    if panel:
+        argv.append('--with-panel')
+    if fail:
+        with pytest.raises(RuntimeError, match='empty output'):
+            bootstrap.main(argv)
+        assert stopped == ['gateway', 'comfy']
+        assert not (tmp_path / 'node.json').exists() and not (tmp_path / 'node.token').exists()
+    else:
+        bootstrap.main(argv)
+        assert (tmp_path / 'node.json').exists() and (tmp_path / 'node.token').exists()
+        assert ('panel' in started) is panel and not stopped
+    state = json.loads((tmp_path / 'image-smoke.json').read_text(encoding='utf-8'))
+    assert state['phase'] == ('failed' if fail else 'ready')
+    assert bootstrap.access_for(tmp_path)['api_key'] not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('provider', ['amd', 'modelscope', 'local', 'colab'])
+def test_direct_panel_distinguishes_llm_from_comfy_and_does_not_manage_power(services, monkeypatch, provider):
+    import asyncio
+    from unittest.mock import Mock
+
+    _, panel = services
+    url = 'http://127.0.0.1:8000'
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', provider)
+    monkeypatch.setitem(panel.CFG, 'force_url', url)
+    monkeypatch.setattr(panel, 'COLAB_CONTROL', None)
+    monkeypatch.setattr(panel, 'kaggle_status', lambda: pytest.fail('unexpected call to Kaggle'))
+    observe = Mock()
+    monkeypatch.setattr(panel.WORKFLOW_LIBRARY, 'observe', observe)
+    state = {'status': 'ok', 'comfy_ready': False, 'llm_ready': True, 'loaded_llm': 'test-model', 'capabilities': ['llm']}
+    monkeypatch.setattr(panel, 'health', lambda _: state)
+    poll = panel.poll_colab if provider == 'colab' else panel.poll_direct_runtime
+    poll()
+    status = panel.api_status()
+    assert status['runtime_provider'] == provider and not status['runtime_managed']
+    assert status['phase'] == 'ready' and status['llm_ready'] and not status['comfy_proxy_available']
+    assert status['loaded_llm'] == 'test-model'
+    probe = panel.STUDIO.probe_primary(refresh=False)
+    assert probe['provider'] == provider and 'Kaggle' not in probe['name']
+    assert not probe['managed'] and probe['capabilities'] == ['llm']
+    observe.assert_not_called()
+    if provider != 'colab':
+        assert not status['single_panel_switch'] and status['kaggle_url'] == ''
+        assert asyncio.run(panel._handle_power('on')).status_code == 409
+        assert asyncio.run(panel._handle_power('off')).status_code == 409
+    state.update(llm_ready=False, comfy_ready=True, instance='instance-id', capabilities=['image', 'video'])
+    poll()
+    assert panel.api_status()['comfy_proxy_available']
+    observe.assert_called_once_with(url, 'instance-id')
+    monkeypatch.setattr(panel, 'health', lambda _: None)
+    poll()
+    assert panel.api_status()['phase'] != 'ready' and not panel.api_status()['llm_ready']
+
+
 def test_specs_distinguish_ram_from_vram_and_reject_invalid_channels():
     assert len(CHANNELS) == 4
     assert channel_for('amd')['ram_gb'] == 55
@@ -62,12 +164,13 @@ def test_private_access_is_stable_and_corruption_is_not_silently_replaced(tmp_pa
     (tmp_path / 'access.json').write_text('{}')
     with pytest.raises(RuntimeError, match='access.json'):
         bootstrap.access_for(tmp_path)
-    assert (tmp_path / 'access.json').read_text() == '{}'
+    assert (tmp_path / 'access.json').read_text(encoding='utf-8') == '{}'
 
 
+@pytest.mark.parametrize('builtin_models', [False, True])
 @pytest.mark.parametrize('provider,instance,backend', [('modelscope','cpu','cpu'), ('modelscope','gpu','cuda'),
     ('modelscope','amd','rocm'), ('amd','gpu','rocm')])
-def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_path, monkeypatch, capsys, provider, instance, backend):
+def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_path, monkeypatch, capsys, provider, instance, backend, builtin_models):
     monkeypatch.setattr(sys, 'platform', 'linux')
     monkeypatch.setitem(sys.modules, 'torch', torch_stub(backend))
     probe = SimpleNamespace(connect_ex=lambda _: 1)
@@ -83,8 +186,9 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     monkeypatch.delenv('HF_ENDPOINT', raising=False)
     monkeypatch.delenv('PIP_INDEX_URL', raising=False)
     monkeypatch.setattr(bootstrap, '_has_configured_pip_index', lambda env: False)
-    bootstrap.main(['--provider', provider, '--instance-type', instance, '--work', str(tmp_path)])
-    receipt = json.loads((tmp_path / 'node.json').read_text())
+    bootstrap.main(['--provider', provider, '--instance-type', instance, '--work', str(tmp_path),
+                    *(['--builtin-models'] if builtin_models else [])])
+    receipt = json.loads((tmp_path / 'node.json').read_text(encoding='utf-8'))
     assert receipt['provider'] == provider and receipt['instance_type'] == instance
     assert receipt['vram_gb'] == (0 if backend == 'cpu' else 31.5)
     assert receipt['managed'] is False
@@ -95,8 +199,10 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     assert token_text == bootstrap.encode_connection_token(receipt)
     env = setup[0][1]['env']
     assert env['PIP_CONSTRAINT'] == str(tmp_path / 'torch-constraints.txt')
-    assert 'torch==2.10.0+rocm7.2' in (tmp_path / 'torch-constraints.txt').read_text()
-    assert env['KOMA_DEPLOY_PROFILE'] == 'video'
+    assert 'torch==2.10.0+rocm7.2' in (tmp_path / 'torch-constraints.txt').read_text(encoding='utf-8')
+    assert env['KOMA_DEPLOY_PROFILE'] == ('image-lite' if builtin_models else 'video')
+    assert env['KOMA_MODEL_SOURCE'] == ('huggingface' if builtin_models else 'kaggle')
+    assert env['KOMA_DOWNLOAD_CONNECTIONS'] == '128'
     assert env['KOMA_GITHUB_PROXY'] == 'https://ghfast.top,https://gh-proxy.org'
     assert env['HF_ENDPOINT'] == 'https://hf-mirror.com'
     assert env['PIP_INDEX_URL'] == 'https://pypi.tuna.tsinghua.edu.cn/simple'
@@ -104,9 +210,74 @@ def test_bootstrap_preserves_platform_torch_and_emits_private_connection(tmp_pat
     assert env['GIT_HTTP_LOW_SPEED_TIME'] == '15'
     command = services[0][0][1]
     assert ('--cpu' in command) == (backend == 'cpu')
+    assert ('--disable-dynamic-vram' in command) == (backend == 'rocm')
     assert services[0][1]['work'] == tmp_path
     assert services[1][0][3]['KOMA_ENABLE_JOBS'] == '1'
     assert services[1][0][3]['KOMA_API_KEY'] == receipt['api_key']
+    if builtin_models:
+        gateway_env = services[1][0][3]
+        assert gateway_env['KOMA_UNET'] == 'moss_image_sft_int8_convrot.safetensors'
+        assert gateway_env['KOMA_CLIP'] == 'qwen3.5_9b_int8_convrot.safetensors'
+        assert gateway_env['KOMA_VAE'] == 'flux2-vae_small.safetensors'
+        assert gateway_env['KOMA_TURBO_LORA'] == 'MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors'
+        assert gateway_env['KOMA_DEFAULT_STEPS'] == '8'
+        assert gateway_env['KOMA_DEFAULT_CFG'] == '1'
+
+
+@pytest.mark.parametrize('panel_port, expected_port, connections', [(8081, 8189, 1), (8189, 8190, 64)])
+def test_bootstrap_avoids_foreign_comfy_and_reserved_panel_port(tmp_path, monkeypatch, panel_port, expected_port, connections):
+    class Probe:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def connect_ex(self, address): return 0 if address == ('127.0.0.1', 8188) else 1
+
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub())
+    monkeypatch.setattr(bootstrap.socket, 'socket', Probe)
+    setup, services = [], {}
+    def run(command, **kwargs):
+        setup.append(kwargs['env']['KOMA_DOWNLOAD_CONNECTIONS'])
+    def start(name, cmd, cwd, env, url, **options):
+        services[name] = (cmd, env, url)
+    monkeypatch.setattr(bootstrap.subprocess, 'run', run)
+    monkeypatch.setattr(start_services, 'start', start)
+    bootstrap.main(['--provider', 'amd', '--work', str(tmp_path), '--builtin-models',
+                    '--with-panel', '--panel-port', str(panel_port), '--download-connections', str(connections)])
+
+    assert setup == [str(connections)]
+    assert (tmp_path / 'comfy.port').read_text(encoding='ascii') == str(expected_port)
+    cmd, _, health = services['comfy']
+    assert cmd[cmd.index('--port') + 1] == str(expected_port)
+    url = f'http://127.0.0.1:{expected_port}'
+    assert health == url + '/system_stats'
+    gateway_env = services['gateway'][1]
+    assert gateway_env['COMFY_URL'] == gateway_env['COMFY_URLS'] == url
+    assert services['panel'][2] == f'http://127.0.0.1:{panel_port}/healthz'
+
+
+def test_bootstrap_can_explicitly_select_legacy_kaggle_models(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setitem(sys.modules, 'torch', torch_stub('rocm'))
+    class Probe:
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return None
+        def connect_ex(self, _):
+            return 1
+    monkeypatch.setattr(bootstrap.socket, 'socket', lambda: Probe())
+    monkeypatch.setattr(bootstrap.importlib.metadata, 'version', lambda _: '2.10.0+rocm7.2')
+    setup, services = [], []
+    monkeypatch.setattr(bootstrap.subprocess, 'run', lambda command, **kwargs: setup.append((command, kwargs)))
+    monkeypatch.setattr(start_services, 'start', lambda *args, **kwargs: services.append((args, kwargs)))
+    monkeypatch.delenv('KOMA_GITHUB_PROXY', raising=False)
+    monkeypatch.delenv('HF_ENDPOINT', raising=False)
+    monkeypatch.delenv('PIP_INDEX_URL', raising=False)
+    monkeypatch.setattr(bootstrap, '_has_configured_pip_index', lambda env: False)
+    bootstrap.main(['--provider', 'amd', '--instance-type', 'gpu', '--work', str(tmp_path),
+                    '--builtin-models', '--model-source', 'kaggle'])
+    assert setup[0][1]['env']['KOMA_MODEL_SOURCE'] == 'kaggle'
+    assert services[1][0][3]['KOMA_UNET'] == 'Moss-大师pornmasterMoss_v1_int8_convrot.safetensors'
 
 
 def test_startup_timeout_stops_owned_process_and_removes_pid(tmp_path, monkeypatch):
@@ -184,13 +355,14 @@ def test_rc_tunnel_reuses_active_port_8000_without_restarting(tmp_path, monkeypa
     assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '9876'
 
 
-def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypatch):
+@pytest.mark.parametrize('code, status', [(0, 'Status: inactive'), (1, 'rc-tunnel: no active tunnel')])
+def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypatch, code, status):
     calls = []
     monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
     def fake_run(cmd, output_path, **kwargs):
         calls.append(cmd)
         if cmd[1] == 'status':
-            return 0, 'Status: inactive', None
+            return code, status, None
         if cmd[1] == 'expose':
             out = chr(10).join([
                 'Tunnel started!',
@@ -211,29 +383,78 @@ def test_rc_tunnel_exposes_new_port_8000_and_records_frpc_pid(tmp_path, monkeypa
     assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '5544'
 
 
-def test_rc_tunnel_stops_wrong_port_before_exposing_8000(tmp_path, monkeypatch):
+@pytest.mark.parametrize('code, status', [
+    (0, 'Status: active\nLocal port: 8888\nPublic URL: https://rc-old.radeon.firstdg.ai'),
+    (0, 'Status: active\nPublic URL: https://rc-old.radeon.firstdg.ai'),
+    (0, 'Status: active\nLocal port: 8000'),
+    (0, 'Status: active\nLocal port: 8000\nlocalhost:8888\nhttps://rc-old.radeon.firstdg.ai'),
+    (0, 'Status: active\nLocal port: 8000\nhttps://rc-old.radeon.firstdg.ai\nhttps://rc-new.radeon.firstdg.ai'),
+    (0, 'Status: inactive\nStatus: active\nLocal port: 8000\nhttps://rc-old.radeon.firstdg.ai'),
+    (0, 'Status: inactive\nPublic URL: https://rc-old.radeon.firstdg.ai'),
+    (0, 'Status: active\nLocal port: 8000\nhttps://rc-old.radeon.firstdg.ai.invalid'),
+    (1, 'Status: active\nLocal port: 8000\nhttps://rc-old.radeon.firstdg.ai'),
+    (1, 'status unavailable'),
+    (1, 'No tunnel status available'),
+    (1, 'Not running as root'),
+    (None, 'not running'),
+])
+def test_rc_tunnel_preserves_unconfirmed_or_foreign_tunnel(tmp_path, monkeypatch, code, status):
     calls = []
-    monkeypatch.setattr(start_tunnel.shutil, 'which', lambda name: '/usr/local/bin/rc-tunnel' if name == 'rc-tunnel' else None)
+    monkeypatch.setattr(start_tunnel, '_ensure_rc_tunnel', lambda _: 'rc-tunnel')
     def fake_run(cmd, output_path, **kwargs):
         calls.append(cmd)
+        return code, status, None
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
+    receipt, pid = tmp_path / 'tunnel.json', tmp_path / 'tunnel.pid'
+    receipt.write_text('existing')
+    pid.write_text('1111')
+    with pytest.raises(RuntimeError, match='rc-tunnel'):
+        start_tunnel.start_tunnel(tmp_path)
+    assert calls == [['rc-tunnel', 'status']]
+    assert receipt.read_text() == 'existing' and pid.read_text() == '1111'
+
+
+@pytest.mark.parametrize('code, output, status', [
+    (1, 'already running', 'Status: active\nhttps://rc-race.radeon.firstdg.ai'),
+    (0, 'already running: https://rc-race.radeon.firstdg.ai', 'Status: active\nLocal port: 8888'),
+    (1, 'expose failed', 'Status: inactive'),
+    (0, 'started', 'Status: active\nLocal port: 8888\nhttps://rc-race.radeon.firstdg.ai'),
+    (None, 'timed out', 'Status: inactive'),
+])
+def test_rc_tunnel_never_resets_or_retries_ambiguous_expose(tmp_path, monkeypatch, code, output, status):
+    calls = []
+    monkeypatch.setattr(start_tunnel, '_ensure_rc_tunnel', lambda _: 'rc-tunnel')
+    monkeypatch.setattr(start_tunnel.time, 'sleep', lambda _: None)
+    def fake_run(cmd, output_path, **kwargs):
+        calls.append(cmd[1])
         if cmd[1] == 'status':
-            out = chr(10).join([
-                'Status: active',
-                'Local port: 8888',
-                'Public URL: https://rc-old.radeon.firstdg.ai',
-                'FRPC PID: 1111',
-            ])
-            return 0, out, None
-        if cmd[1] == 'stop':
-            return 0, 'Stopped', None
+            return 0, 'Status: inactive' if len(calls) == 1 else status, None
+        assert cmd[1:] == ['expose', '--port', '8000']
+        return code, output + ' private-diagnostic', None
+    monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
+    with pytest.raises(RuntimeError, match='rc-tunnel') as exc:
+        start_tunnel.start_tunnel(tmp_path)
+    assert 'private-diagnostic' not in str(exc.value)
+    assert calls[:3] == ['status', 'expose', 'status'] and calls.count('expose') == 1
+    assert not (tmp_path / 'tunnel.json').exists()
+
+
+def test_rc_tunnel_accepts_delayed_port_confirmed_status(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(start_tunnel, '_ensure_rc_tunnel', lambda _: 'rc-tunnel')
+    monkeypatch.setattr(start_tunnel.time, 'sleep', lambda _: None)
+    def fake_run(cmd, output_path, **kwargs):
+        calls.append(cmd[1])
         if cmd[1] == 'expose':
-            return 0, 'Exposed: https://rc-8000.radeon.firstdg.ai (FRPC PID: 2222)', None
-        raise AssertionError(f'unexpected command {cmd}')
+            return 0, 'starting', None
+        assert cmd[1] == 'status'
+        if len(calls) < 4:
+            return 0, 'No active tunnel', None
+        return 0, 'Status: online\n127.0.0.1:8000\nhttps://rc-new.radeon.firstdg.ai', None
     monkeypatch.setattr(start_tunnel, '_run_rc_command', fake_run)
     assert start_tunnel.start_tunnel(tmp_path) is None
-    assert [c[1] for c in calls] == ['status', 'stop', 'expose']
-    assert json.loads((tmp_path / 'tunnel.json').read_text(encoding='utf-8'))['url'] == 'https://rc-8000.radeon.firstdg.ai'
-    assert (tmp_path / 'tunnel.pid').read_text(encoding='utf-8') == '2222'
+    assert calls == ['status', 'expose', 'status', 'status']
+    assert json.loads((tmp_path / 'tunnel.json').read_text())['url'] == 'https://rc-new.radeon.firstdg.ai'
 
 
 def test_rc_tunnel_recovers_when_expose_reports_already_running(tmp_path, monkeypatch):
@@ -316,7 +537,8 @@ def test_run_rc_command_handles_foreground_process_printing_url(tmp_path):
             start_services.stop_process(live_proc)
 
 
-def test_bootstrap_reuses_healthy_managed_services_and_rejects_foreign_ports(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('saved_port', [None, 8189])
+def test_bootstrap_reuses_healthy_managed_services_and_rejects_foreign_ports(tmp_path, monkeypatch, capsys, saved_port):
     monkeypatch.setattr(sys, 'platform', 'linux')
     monkeypatch.setitem(sys.modules, 'torch', torch_stub('rocm'))
     class BusyProbe:
@@ -330,20 +552,29 @@ def test_bootstrap_reuses_healthy_managed_services_and_rejects_foreign_ports(tmp
         bootstrap.main(['--provider', 'amd', '--instance-type', 'gpu', '--work', str(tmp_path)])
 
     # When our own managed comfy + gateway are alive and healthy, re-running succeeds without setup rerun.
+    if saved_port:
+        (tmp_path / 'comfy.port').write_text(str(saved_port), encoding='ascii')
     (tmp_path / 'comfy.pid').write_text(str(os.getpid()), encoding='utf-8')
     (tmp_path / 'gateway.pid').write_text(str(os.getpid()), encoding='utf-8')
     (tmp_path / 'access.json').write_text(json.dumps({'api_key': 'k' * 32}), encoding='utf-8')
     (tmp_path / 'setup-state.json').write_text(json.dumps({'status': 'ready'}), encoding='utf-8')
-    monkeypatch.setattr(start_services, 'healthy', lambda _: True)
+    expected_port = saved_port or 8188
+    expected_health = {'http://127.0.0.1:8000/health', f'http://127.0.0.1:{expected_port}/system_stats'}
+    monkeypatch.setattr(start_services, 'healthy', lambda url: url in expected_health)
     setup_calls = []
     monkeypatch.setattr(bootstrap.subprocess, 'run', lambda *a, **k: setup_calls.append(a))
     monkeypatch.setattr(start_services, 'start', lambda *a, **k: None)
     monkeypatch.setattr(start_tunnel, 'start_tunnel', lambda w: (w / 'tunnel.json').write_text(json.dumps({'url': 'https://rc-reused.radeon.firstdg.ai'})) and None)
     bootstrap.main(['--provider', 'amd', '--instance-type', 'gpu', '--work', str(tmp_path), '--tunnel', '--print-token'])
     assert setup_calls == []
+    assert (tmp_path / 'comfy.port').read_text(encoding='ascii') == str(expected_port)
     out = capsys.readouterr().out
     assert 'koma-node://' in out
-    assert json.loads((tmp_path / 'node.json').read_text())['url'] == 'https://rc-reused.radeon.firstdg.ai'
+    assert json.loads((tmp_path / 'node.json').read_text(encoding='utf-8'))['url'] == 'https://rc-reused.radeon.firstdg.ai'
+    monkeypatch.setattr(bootstrap, 'request_json', lambda *args: {'comfy_ready': True, 'unet': 'old-model'})
+    with pytest.raises(RuntimeError, match='内置模型'):
+        bootstrap.main(['--provider', 'amd', '--work', str(tmp_path), '--builtin-models'])
+    assert not setup_calls and (tmp_path / 'node.token').exists()
 
 
 @pytest.mark.parametrize('ui', [False, True])
@@ -377,7 +608,7 @@ def test_llama_build_selects_gpu_backend_and_separate_cache(tmp_path, monkeypatc
     cmake = next(command for command in commands if command[:2] == ['cmake', '-S'])
     assert '-DGGML_HIP=' + ('ON' if backend == 'rocm' else 'OFF') in cmake
     assert '-DGGML_CUDA=' + ('ON' if backend == 'cuda' else 'OFF') in cmake
-    assert (source / '.koma-revision').read_text().endswith('-' + backend)
+    assert (source / '.koma-revision').read_text(encoding='utf-8').endswith('-' + backend)
 
 
 def test_llama_clone_uses_github_proxy_only_when_configured(tmp_path, monkeypatch):

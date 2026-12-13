@@ -129,6 +129,19 @@ def test_offline_save_export_and_collision_do_not_switch_active(tmp_path):
     assert error.value.status == 503
 
 
+def test_save_lora_template_without_installing_on_default_gateway(tmp_path, monkeypatch):
+    library = WorkflowLibrary(tmp_path / "library.json", Gateway())
+    installs = []
+    monkeypatch.setattr(library, "_automatic_install", lambda *args: installs.append(args) or True)
+    body = {"name": "preview", "workflow": GRAPH, "auto_install": False}
+    saved = library.upload(body, "http://first")
+    assert not saved["report"]["ok"] and saved["active"] is None and not installs
+    with pytest.raises(LibraryError):
+        library.upload({**body, "name": "invalid", "auto_install": "false"}, "http://first")
+    library.upload({"name": "default", "workflow": GRAPH}, "http://first")
+    assert len(installs) == 1
+
+
 def test_explicit_mapping_and_restart_restore(tmp_path):
     gateway = Gateway()
     path = tmp_path / "library.json"

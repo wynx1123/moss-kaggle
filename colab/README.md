@@ -1,8 +1,8 @@
 # Colab 部署与本地 CLI
 
-Colab 可以由 [服务器控制台](../docs/DEPLOYMENT.md) 或 [独立 Cloudflare 控制台](../cloudflare/README.md) 自动申请、部署和关机，两种方式都与 Kaggle 并存。新安装优先使用对应向导，配置自己的 Google 凭据和可访问的模型数据集；两个部署的数据独立，需要分别导入工作流和画师串。
+Colab 可以由 [服务器控制台](../docs/DEPLOYMENT.md)、[Docker 控制台](../docs/DOCKER.md) 或 [独立 Cloudflare 控制台](../cloudflare/README.md) 自动申请、部署和关机。新安装可单独使用 Colab。首次由本人完成 Google 授权，之后在工作台开机即可复用授权。只有选择 Kaggle 私有模型数据集时才需要额外提供 Kaggle 凭据。
 
-下面的本地 CLI 方式用于已有浏览器运行时。它把源码、ComfyUI、鉴权网关和观察面板部署到该 VM，复用 Kaggle 模型数据集并逐个核对 `colab/model-manifest.json` 中的九个 SHA256；另下载 Anime LoRA 和 RealESRGAN 放大模型。使用自己的数据集副本时，目录、文件和校验值应与模型清单匹配。
+下面的本地 CLI 方式用于已有浏览器运行时。它把源码、ComfyUI、鉴权网关和观察面板部署到该 VM。默认从 Hugging Face 拉取四个核心权重，共约 17 GB，按[模型清单](model-manifest-huggingface.json)逐个核对 SHA256。默认 `image-lite` 配置使用 8 步 DMD，关闭额外的 Anime LoRA 和 RealESRGAN 放大。
 
 ## 接入已有浏览器运行时
 
@@ -19,11 +19,18 @@ colab sessions
 $colabPython = Join-Path (uv tool dir) 'google-colab-cli/Scripts/python.exe'
 & $colabPython colab/adopt_session.py
 colab status -s koma-colab
+python colab/deploy.py --verify
+```
+
+命令中的 `--verify` 会在当前 GPU 运行真实出图验证并下载结果，消耗平台额度。只想部署时可以去掉此参数。使用自己的九模型数据集时，在上面的部署步骤改用下面这组命令。
+
+```powershell
+$env:KOMA_COLAB_MODEL_DATASET = '你的账户/你的数据集'
 $kaggleConfig = Join-Path $env:USERPROFILE '.kaggle/kaggle.json'
 python colab/deploy.py --kaggle-config $kaggleConfig --verify
 ```
 
-Kaggle 凭据必须能读取配置的模型数据集。指定自己的副本时，在部署前设置 `$env:KOMA_COLAB_MODEL_DATASET='你的账户/你的数据集'`；未设置时使用项目代码中的默认数据集。部署归档只包含源码与公共示例，不包含凭据、权重、部署 secrets、私有运行数据或本地输出；凭据单独上传到当前 VM 的 `~/.kaggle/kaggle.json`，权限为 600。
+要恢复公开模型，设置 `$env:KOMA_COLAB_MODEL_DATASET = 'huggingface'`。私有数据集需要相应的读取权限。部署归档只包含源码与公共示例，私有数据集所需的 Kaggle 凭据会单独上传到当前 VM 的 `~/.kaggle/kaggle.json`。
 
 在同一 notebook 的代码格运行：
 
@@ -42,7 +49,7 @@ colab stop -s koma-colab
 
 `colab stop` 释放当前 Colab 运行时。`/content` 是临时磁盘，删除运行时会清空源码、模型和服务；下次连接后重新部署。下载的作品、配置和验证回执保留在本地 `output/colab/`。
 
-默认使用项目的 int8 模型、8 步 DMD、Anime LoRA 和默认显存模式（让文本编码器在 T4 上运行）。`smoke_test.py` 通过真实 HTTP 验证控制台登录、网关鉴权、Colab 电源操作隔离，以及 OpenAI PNG 和 NovelAI ZIP 图片的尺寸与完整性，不使用模拟 ComfyUI。
+`smoke_test.py` 通过真实 HTTP 验证控制台登录、网关鉴权、Colab 电源操作隔离，以及 OpenAI PNG 和 NovelAI ZIP 图片的尺寸与完整性。验证结果保存在 `output/colab/smoke-receipt.json`。验证完成或出现异常后，请及时停止本次测试的运行时并在平台确认已释放。
 
 ## 服务器自动开关机模式
 
@@ -62,16 +69,18 @@ KOMA_COLAB_PYTHON=/srv/koma/colab-venv/bin/python
 KOMA_COLAB_CLI=/srv/koma/colab-venv/bin/colab
 KOMA_COLAB_AUTH=adc
 GOOGLE_APPLICATION_CREDENTIALS=/srv/koma/colab-private/oauth-adc.json
-KOMA_COLAB_KAGGLE_CONFIG=/srv/koma/kaggle-private/kaggle.json
+KOMA_COLAB_MODEL_DATASET=huggingface
+# 选择私有模型数据集时，改填 用户名/数据集名 并启用下一行
+# KOMA_COLAB_KAGGLE_CONFIG=/srv/koma/kaggle-private/kaggle.json
 KOMA_COLAB_ACCESS_FILE=/srv/koma/colab-private/access.json
 ```
 
 私有目录权限 700，OAuth ADC、会话、运行时密钥及环境文件权限 600。`access.json` 与本地 CLI 部署格式相同，服务器的 `KOMA_GATEWAY_KEY` 使用其中 `api_key`。`colab/manager.py` 自动恢复具名会话，持久保存分配 UUID 和拥有的 endpoint，只有核实对应运行时消失才显示关机；状态查询失联不会释放用户运行中的 GPU。
 
-开机下载并校验配置数据集中的九个模型、启动 ComfyUI 和鉴权网关，再建立 HTTPS 隧道。Colab 保留 ComfyUI 默认显存策略和 RAM pressure cache；`koma_cleanup_guard.py` 保护 Easy-Use 的清理节点，原工作流节点、连接及 hash 保持不变。缺失工作流依赖使用已保存来源和访问令牌补齐；新节点在任务空闲后加载。作品经 `/koma-colab/files/` 鉴权下载，服务器缓存可在关机后读取。`/content` 随 GPU 释放清空，服务器保存的工作流、画师串和访问配置供下一次开机恢复。
+开机后，运行时会下载并校验所选模型，启动 ComfyUI 和鉴权网关，再建立 HTTPS 隧道。Colab 保留 ComfyUI 默认显存策略和 RAM pressure cache。`koma_cleanup_guard.py` 保护 Easy-Use 的清理节点，原工作流节点、连接及 hash 保持不变。缺失工作流依赖使用已保存来源和访问令牌补齐，新节点在任务空闲后加载。作品经 `/koma-colab/files/` 鉴权下载，服务器缓存可在关机后读取。`/content` 随 GPU 释放清空，服务器保存的工作流、画师串和访问配置供下一次开机恢复。
 
 ## 独立 Cloudflare 自动开关机模式
 
-在 `cloudflare/` 运行 `npm run setup`，完成 Worker 与 D1/KV/R2 部署，在「配置引擎」导入 Google authorized_user 凭据和模型数据集权限。此模式不依赖上述服务器或本机 CLI 常驻；Durable Object 管理运行时、开关机与生成任务，工作流和图库元数据保存到 D1，图片保存到 R2，凭据加密保存到 KV。关机后继续保留已保存图片与工作流。
+在 `cloudflare/` 运行 `npm run setup`，完成 Worker 与 D1/KV/R2 部署，在「配置引擎」完成 Google 授权或导入 `authorized_user` 凭据。此模式不依赖上述服务器或本机 CLI 常驻。Durable Object 管理运行时、开关机与生成任务，工作流和图库元数据保存到 D1，图片保存到 R2，凭据加密保存到 KV。关机后继续保留已保存图片与工作流。
 
 本地 CLI 登记的 `koma-colab` 与独立 Worker 分配的运行时分别管理。已有运行时的观察面板不应代替管理控制台修改电源意图。工作流格式和生图协议通用，迁移时导出、导入 JSON，访问凭据另行配置；完整差异见 [API 指南](../docs/API_COMPATIBILITY.md)。

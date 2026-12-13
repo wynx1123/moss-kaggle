@@ -1,4 +1,4 @@
-import { ACCELERATOR_VRAM_GB, ColabClient, KaggleClient, RuntimeApiError, jsonFetch, kaggleCredentials, safeRuntimeError } from './runtime-providers.js';
+import { ACCELERATOR_VRAM_GB, ColabClient, KaggleClient, PUBLIC_MODELS, RuntimeApiError, jsonFetch, kaggleCredentials, safeRuntimeError } from './runtime-providers.js';
 import { WorkflowError } from './workflows.js';
 
 const utf8 = new TextEncoder();
@@ -179,8 +179,10 @@ export class RuntimeController {
     if (state.node_id) {
       const node = await (await import('./studio-store.js')).getRecord(this.env, 'nodes', state.node_id);
       if (!node?.managed || node.provider !== 'colab' || node.account_id !== state.account_id) throw new RuntimeApiError('managed node binding changed', 409);
+      if (node.deploy_profile === 'llm-only') throw new RuntimeApiError('Cloudflare 托管节点暂不支持纯 LLM 部署，请使用本地控制台托管 Colab 或连接外部 LLM 网关', 409);
       const credentials = await (await import('./colab-oauth.js')).getColabAccountCredentials(this.env, node.account_id);
       Object.assign(configured, { KOMA_COLAB_OAUTH: JSON.stringify(credentials), KOMA_COLAB_ACCELERATOR: node.accelerator || 'T4', KOMA_COLAB_HIGH_RAM: node.high_ram ? '1' : '0', KOMA_COLAB_AUTO_QUEUE: node.auto_queue ? '1' : '0', KOMA_COLAB_MIN_VRAM_GB: String(node.min_vram_gb || 0), KOMA_DUAL_PORT: node.dual_port ? '1' : '0', ...(node.model_dataset ? { KOMA_MODEL_DATASET: node.model_dataset } : {}) });
+      if (node.deploy_profile === 'video') configured.KOMA_MODEL_DATASET = '';
     }
     const keys = ['KOMA_COLAB_OAUTH', 'KOMA_KAGGLE_CREDENTIALS', 'KOMA_KAGGLE_USERNAME', 'KOMA_KAGGLE_KEY', 'KOMA_KAGGLE_API_TOKEN',
       'KOMA_KAGGLE_KERNEL', 'KOMA_MODEL_DATASET', 'KOMA_COLAB_ACCELERATOR', 'KOMA_COLAB_HIGH_RAM', 'KOMA_COLAB_AUTO_QUEUE',
@@ -196,13 +198,18 @@ export class RuntimeController {
     }
     if (!/^https:\/\//.test(config.KOMA_RUNTIME_SOURCE_URL || '') || !/^[a-f0-9]{64}$/.test(config.KOMA_RUNTIME_SOURCE_SHA256 || ''))
       throw new RuntimeApiError('runtime source is not published', 503);
-    const credentials = kaggleCredentials(config);
+    config.KOMA_MODEL_DATASET ??= PUBLIC_MODELS;
     const workflowMode = config.KOMA_MODEL_DATASET === '';
+    const publicModels = config.KOMA_MODEL_DATASET === PUBLIC_MODELS;
     // Dataset models do not include every custom node/model in the selected
     // workflow. Freeze that selection in both modes so bootstrap installs it.
     const active = await this.workflowLoader(provider);
     if (workflowMode && !active) throw new RuntimeApiError('请先导入并选择工作流，或在配置页指定模型数据集', 409);
-    if ((!workflowMode || provider === 'kaggle') && (!credentials.username || !credentials.key)) throw new RuntimeApiError('模型数据集不可访问，请授权或在配置页更换', 401);
+    if (provider === 'kaggle' || (!workflowMode && !publicModels)) {
+      const credentials = kaggleCredentials(config);
+      if (!credentials.username || !credentials.key) throw new RuntimeApiError(provider === 'kaggle' ? '请先配置 Kaggle 凭据' : '私有模型数据集需要 Kaggle 凭据，可切换为公开模型', 401);
+      if (provider === 'kaggle') config.KOMA_KAGGLE_KERNEL = new KaggleClient(config).ref();
+    }
     if (provider === 'colab' && !config.KOMA_COLAB_OAUTH) throw new RuntimeApiError('Colab OAuth configuration required', 401);
     const source = new URL(origin);
     if (source.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(source.hostname)) throw new RuntimeApiError('HTTPS controller required', 400);
@@ -216,7 +223,7 @@ export class RuntimeController {
       submit_uncertain: false, kaggle_version: null, kaggle_session_id: null, kaggle_owned_latest: false,
       kernel_id: '', assignment: null, activity: null, provider_checked_at: 0,
       queue_attempt: 0, next_retry_at: 0, gpu_accelerator: null, gpu_vram_gb: null, max_concurrency: config.KOMA_DUAL_PORT === '1' ? 2 : 1,
-      setup_mode: workflowMode ? 'workflow' : 'dataset', boot_workflow: active ? { name: active.name, workflow_hash: active.workflow_hash } : null };
+      setup_mode: workflowMode ? 'workflow' : publicModels ? 'huggingface' : 'dataset', boot_workflow: active ? { name: active.name, workflow_hash: active.workflow_hash } : null };
     const applied = await this.ctx.storage.transaction(async storage => {
       const current = await storage.get('runtime');
       if ((current.intent_revision || 0) !== (state.intent_revision || 0) || !['off', 'error'].includes(current.phase) || current.endpoint || current.pending_allocation || current.submit_uncertain) return false;
@@ -258,10 +265,10 @@ export class RuntimeController {
     return { provider: state.provider, request_id: state.request_id, instance: state.instance, kernel: state.provider === 'colab' ? 'colab:koma-cloudflare' : new KaggleClient(config).ref(),
       control_url: state.control_url, gateway_key: state.gateway_key, policy: state.policy,
       source_url: sourceUrl.href, source_sha256: config.KOMA_RUNTIME_SOURCE_SHA256,
-      model_dataset: config.KOMA_MODEL_DATASET ?? 'parklijie/moss-image-6lora-8step-dmd-models',
+      model_dataset: config.KOMA_MODEL_DATASET ?? PUBLIC_MODELS,
       setup_mode: state.setup_mode || 'dataset', workflow_bundle: workflow?.bundle,
       download_credentials: downloadCredentials,
-      kaggle_credentials: state.provider === 'colab' && state.setup_mode !== 'workflow' ? kaggleCredentials(config) : undefined };
+      kaggle_credentials: state.provider === 'colab' && state.setup_mode === 'dataset' ? kaggleCredentials(config) : undefined };
   }
   async checkSourceTicket(token, requestId) {
     const state = await this.read();

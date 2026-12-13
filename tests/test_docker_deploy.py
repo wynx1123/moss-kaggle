@@ -158,7 +158,6 @@ def test_auto_mode_with_credentials_generates_dual_provider_config_and_preserves
 def test_auto_mode_colab_only_when_no_public_url(tmp_path):
     data_dir = tmp_path / "data"
     creds_dir = tmp_path / "creds"
-    _write_json(creds_dir / "kaggle.json", {"username": "artist", "key": "kg-secret-1"})
     _write_json(
         creds_dir / "colab-credentials.json",
         {
@@ -178,6 +177,8 @@ def test_auto_mode_colab_only_when_no_public_url(tmp_path):
     assert mode == "managed"
     saved = json.loads((data_dir / "server.json").read_text(encoding="utf-8"))
     assert saved["enabled"] == ["colab"]
+    assert saved["model_dataset"] == "huggingface"
+    assert not (data_dir / "credentials/kaggle.json").exists()
 
 
 def test_existing_server_json_from_wizard_repairs_container_executables(tmp_path):

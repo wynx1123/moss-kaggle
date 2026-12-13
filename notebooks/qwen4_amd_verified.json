@@ -1,0 +1,32 @@
+{
+  "id": "qwen4-amd-verified",
+  "title": "千问无审查 · AMD 48G · 512K + MTP 一键部署",
+  "description": "已在 AMD gfx1100 / 48 GiB 显存验证：128 路续传下载双分片、SHA256 校验、ROCm 编译、512K 上下文、MTP 投机解码和自动自检。",
+  "recommended_ram_gb": 64,
+  "recommended_vram_gb": 48,
+  "capabilities": ["chat", "coding", "uncensored"],
+  "platforms": ["amd:gpu"],
+  "notes": "文本推理模板，512K 单槽 + MTP 3；实测长输入到 128K。请使用约 48 GiB 显存的已有 AMD 实例。自动校验草拟接受计数，保留模型与断点；首次完整下载和编译需要时间。",
+  "source": "hf-mirror",
+  "sources": ["hf-mirror"],
+  "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+  "model": "qwen4-35b-a3b-uncensored",
+  "context_length": 524288,
+  "speculative_type": "draft-mtp",
+  "draft_tokens": 3,
+  "gpu_layers": 999,
+  "files": [
+    {
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "size": 24496398624,
+      "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+    },
+    {
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+      "size": 14080315584,
+      "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651"
+    }
+  ],
+  "smoke_tests": ["chinese", "math", "coding"]
+}

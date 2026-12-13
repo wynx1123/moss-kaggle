@@ -22,15 +22,23 @@ docker compose up -d --build
 
 启动后访问：`http://127.0.0.1:8765/`
 
-### 方式 B：Kaggle / Colab 全托管双引擎部署
+### 方式 B　通过文件托管 Kaggle 或 Colab
+
+按实际使用的平台准备下表中的文件。新安装默认由 GPU 下载并校验约 17 GB 的公开权重。只用 Colab 时不需要配置 Kaggle 或公网回连地址。
+
+| 要启用的平台 | 放入 `credentials/` 的文件 | 需要的环境变量 |
+|---|---|---|
+| Colab | `colab-credentials.json` | `KOMA_PANEL_PASSWORD` |
+| Kaggle | `kaggle.json` | `KOMA_PANEL_PASSWORD`、`KOMA_PUBLIC_URL` |
+| 两者 | 上述两个文件 | `KOMA_PANEL_PASSWORD`、`KOMA_PUBLIC_URL` |
 
 1. 准备本地凭据目录（已在 `.gitignore` 与 `.dockerignore` 排除，不会进入镜像或 Git）：
 
 ```bash
 mkdir -p credentials
-# 放入 Kaggle Legacy API Key（Kaggle 与 Colab 下载默认数据集均需要）
+# 使用 Kaggle 算力或私有模型数据集时，放入 Kaggle Legacy API Key
 cp /path/to/kaggle.json credentials/kaggle.json
-# 如需托管 Colab，额外放入 Google authorized_user JSON（可用 scripts/authorize_colab.py 导出）
+# 使用 Colab 时，放入 Google authorized_user JSON（可用 scripts/authorize_colab.py 导出）
 cp /path/to/colab-credentials.json credentials/colab-credentials.json
 ```
 
@@ -48,10 +56,10 @@ cp /path/to/colab-credentials.json credentials/colab-credentials.json
 
 ```dotenv
 KOMA_PANEL_PASSWORD=你的强密码
-KOMA_PROVIDERS=both                  # 可选：kaggle | colab | both | auto
-KOMA_PUBLIC_URL=https://你的域名     # 启用 Kaggle 自动开机时必填（不要带 /koma 后缀）
-KOMA_KERNEL=你的kaggle用户名/koma-studio
-KOMA_API_KEY=可选的客户端Bearer密钥
+KOMA_PROVIDERS=auto
+KOMA_MODEL_DATASET=huggingface
+# 仅在启用 Kaggle 自动开机时填写，不带 /koma 后缀
+# KOMA_PUBLIC_URL=https://studio.example.com
 ```
 
 4. 构建并启动：
@@ -61,10 +69,12 @@ docker compose up -d --build
 docker compose logs -f koma
 ```
 
-启动后统一端口 `8765` 同时提供：
+容器会在端口 `8765` 提供已启用的工作台。默认仅绑定宿主机回环地址，远程使用请先配置反向代理。
 - 首页自动跳转到已启用的第一个引擎
-- Kaggle 工作台：`http://你的地址:8765/koma/`（OpenAI Base URL：`/koma/v1`）
-- Colab 工作台：`http://你的地址:8765/koma-colab/`（OpenAI Base URL：`/koma-colab/v1`）
+- Kaggle 工作台 `http://127.0.0.1:8765/koma/`，OpenAI 入口为 `/koma/v1`
+- Colab 工作台 `http://127.0.0.1:8765/koma-colab/`，OpenAI 入口为 `/koma-colab/v1`
+
+登录后在工作台开机才会申请 GPU。实测时先用内置流程生成一张图，确认图库已保存原图，再关机并核实平台已释放 GPU。若已有私有模型数据集，把 `KOMA_MODEL_DATASET` 改成自己的 `用户名/数据集名`，确保已挂载可读取该数据集的 `kaggle.json`。
 
 ---
 

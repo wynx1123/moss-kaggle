@@ -1,9 +1,14 @@
 """Resumable downloads that never append an HTTP 200 body to a partial file."""
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
+import http.client
+import json
 import pathlib
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -19,6 +24,124 @@ def _digest(path: pathlib.Path) -> str:
 def _complete(path: pathlib.Path, size: int, sha: str) -> bool:
     return (bool(size) and path.is_file() and path.stat().st_size == size
             and (not sha or _digest(path) == sha.upper()))
+
+
+RANGE_BYTES = 8 * 1024**2
+PARALLEL_MIN_BYTES = 64 * 1024**2
+
+
+class _RangeIgnored(Exception):
+    pass
+
+
+def download_ranges(url, dest, size, sha, pool, progress=None):
+    """Fetch a pinned public weight using a pool shared by all manifest files."""
+    if not size or not re.fullmatch('[a-fA-F0-9]{64}', sha):
+        raise ValueError('Parallel downloads require an expected size and SHA256')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    partial = dest.with_name(dest.name + '.ranges.part')
+    state = dest.with_name(dest.name + '.ranges.json')
+    identity = [size, sha.lower(), RANGE_BYTES]
+    starts = range(0, size, RANGE_BYTES)
+    done = set()
+    if partial.is_file() and partial.stat().st_size == size and state.is_file():
+        try:
+            meta, offsets = json.loads(state.read_text(encoding='ascii'))
+            if meta == identity and isinstance(offsets, list):
+                done = {n for n in offsets if type(n) is int and n in starts}
+        except (ValueError, OSError, TypeError):
+            pass
+    if not done:
+        state.unlink(missing_ok=True)
+        with partial.open('wb') as stream:
+            stream.truncate(size)
+
+    lock = threading.Lock()
+    stopped = threading.Event()
+    active = peak = retries = 0
+    resumed = sum(min(RANGE_BYTES, size - start) for start in done)
+    received = resumed
+    last_report = started = time.monotonic()
+
+    def transfer(start):
+        nonlocal active, peak, retries, received, last_report
+        end = min(start + RANGE_BYTES, size) - 1
+        offset = start
+        for attempt in range(5):
+            if stopped.is_set():
+                return
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                retries += int(attempt > 0)
+            try:
+                request = urllib.request.Request(url, headers={
+                    'Range': f'bytes={offset}-{end}', 'Accept-Encoding': 'identity'})
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    if response.status == 200:
+                        raise _RangeIgnored()
+                    if (response.status != 206 or response.headers.get('Content-Range') !=
+                            f'bytes {offset}-{end}/{size}'):
+                        raise ValueError('Unexpected range or remote model size')
+                    with partial.open('r+b') as output:
+                        output.seek(offset)
+                        for block in iter(lambda: response.read(256 * 1024), b''):
+                            if stopped.is_set():
+                                return
+                            if offset + len(block) > end + 1:
+                                raise ValueError('Oversized range')
+                            output.write(block)
+                            offset += len(block)
+                        if offset != end + 1:
+                            raise EOFError('Incomplete range')
+                break
+            except (OSError, EOFError, http.client.HTTPException) as error:
+                if (attempt == 4 or offset > end or
+                        isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 404)):
+                    raise
+            finally:
+                with lock:
+                    active -= 1
+            stopped.wait(attempt + 1)
+        with lock:
+            done.add(start)
+            received += end - start + 1
+            tmp = state.with_suffix('.tmp')
+            tmp.write_text(json.dumps([identity, sorted(done)]), encoding='ascii')
+            tmp.replace(state)
+            now = time.monotonic()
+            if progress and (now - last_report >= 5 or received == size):
+                progress(downloaded_bytes=received, model_bytes=size, resumed_bytes=resumed,
+                         peak_connections=peak, retries=retries, elapsed_s=round(now - started, 2))
+                last_report = now
+
+    pending = [start for start in starts if start not in done]
+    if pending:
+        # A single real chunk probes Range support before opening the rest.
+        try:
+            pool.submit(transfer, pending[0]).result()
+            futures = [pool.submit(transfer, start) for start in pending[1:]]
+            try:
+                for result in concurrent.futures.as_completed(futures):
+                    result.result()
+            except BaseException:
+                stopped.set()
+                for result in futures:
+                    result.cancel()
+                concurrent.futures.wait(futures)
+                raise
+        except _RangeIgnored:
+            partial.unlink(missing_ok=True)
+            state.unlink(missing_ok=True)
+            if progress:
+                progress(peak_connections=peak, fallback_connections=1)
+            return pool.submit(download, url, dest, size, sha).result()
+    if not _complete(partial, size, sha):
+        state.unlink(missing_ok=True)
+        partial.unlink(missing_ok=True)
+        raise ValueError('SHA256 mismatch; discarded corrupt parallel download')
+    partial.replace(dest)
+    state.unlink(missing_ok=True)
 
 
 def download(url: str, dest: pathlib.Path, expected_size: int = 0,

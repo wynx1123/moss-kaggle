@@ -39,7 +39,9 @@ def test_build_archive_handles_staged_moves_and_excludes_runtime_data(tmp_path, 
                ".colab-panel.env", "colab/colab-private/oauth-adc.json", "kaggle-private/session.json", "server-data/gallery.sqlite",
                "colab/.kaggle/credentials.txt", "cloudflare/runtime-source.tar.gz", "cloudflare/runtime-source-manifest.json",
                "dataset/moss-models/loras/style.safetensors", "colab/model.safetensors",
-               "koma-notebook-runtime/access.json", "koma-notebook-runtime/node.json"]
+               "koma-notebook-runtime/access.json", "koma-notebook-runtime/node.json",
+               "koma-local-llm/llm-config.json", "other-work/panel-access.json", "other-work/access.json",
+               "other-work/node.token", "other-work/node.json", "other-work/.panel-secret", "cache/model.gguf"]
     for name in private:
         write(tmp_path, name, "private")
     candidates += private + ["../outside", str(tmp_path / "koma_api.py"), "cloudflare/.dev.vars.example"]

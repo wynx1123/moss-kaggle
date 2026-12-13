@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -14,6 +16,29 @@ def _authed_client(panel) -> TestClient:
     client = TestClient(panel.app)
     client.cookies.set('koma_session', panel.make_session_token())
     return client
+
+
+def test_fresh_colab_control_prepares_access_before_first_start(services, monkeypatch, tmp_path):
+    _, panel = services
+    store = EngineSetupStore(tmp_path)
+    google = tmp_path / 'fake-authorized-user.json'
+    google.write_text('{}')
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', store)
+    monkeypatch.setattr(store, 'google_json_path', lambda: google)
+    monkeypatch.setattr(store, 'find_colab_cli', lambda: 'test-cli')
+    monkeypatch.setattr(panel, 'COLAB_CONTROL', None)
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items() if not k.startswith('KOMA_')})
+    assert panel._activate_colab_control() is True
+    assert os.environ['KOMA_COLAB_AUTH'] == 'adc'
+    assert os.environ['KOMA_COLAB_MODEL_DATASET'] == 'huggingface'
+    assert 'KOMA_COLAB_KAGGLE_CONFIG' not in os.environ
+    access = Path(os.environ['KOMA_COLAB_ACCESS_FILE'])
+    assert access == tmp_path / 'colab/access.json'
+    before = access.read_bytes()
+    data = json.loads(before)
+    assert data['api_key'] == panel.GATEWAY_KEY
+    assert data['password'] and data['session_secret']
+    assert store.prepare_colab_access(panel.GATEWAY_KEY).read_bytes() == before
 
 
 def test_engine_setup_requires_session_cookie_and_blocks_cross_origin(services, monkeypatch, tmp_path):
@@ -37,6 +62,33 @@ def test_engine_setup_requires_session_cookie_and_blocks_cross_origin(services, 
         headers={'Origin': 'https://evil.example'},
     )
     assert cross.status_code == 403
+
+
+def test_private_colab_can_import_kaggle_credentials_after_google(services, monkeypatch, tmp_path):
+    _, panel = services
+    store = EngineSetupStore(tmp_path)
+    google = tmp_path / 'fake-authorized-user.json'
+    google.write_text('{}')
+    store.save_state({'model_dataset': 'example/private'})
+    monkeypatch.setattr(panel, 'ENGINE_SETUP', store)
+    monkeypatch.setattr(store, 'google_json_path', lambda: google)
+    monkeypatch.setattr(store, 'find_colab_cli', lambda: 'test-cli')
+    monkeypatch.setattr(panel, 'COLAB_CONTROL', None)
+    monkeypatch.setattr(panel, 'poll_colab', lambda: None)
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items() if not k.startswith(('KOMA_', 'KAGGLE_'))})
+    monkeypatch.setitem(panel.CFG, 'kaggle_cfg', str(tmp_path / 'missing'))
+    monkeypatch.setitem(panel.CFG, 'kernel', '')
+    monkeypatch.setitem(panel.CFG, 'runtime_provider', 'colab')
+    monkeypatch.setitem(panel.STATE, 'phase', 'off')
+    assert panel._activate_colab_control()
+    assert not os.environ['KOMA_COLAB_KAGGLE_CONFIG']
+    client = _authed_client(panel)
+    result = client.put('/api/engine-setup', json={'kaggle_username': 'demo', 'kaggle_key': 'fake-key-for-test'})
+    assert result.status_code == 200, result.text
+    assert Path(os.environ['KOMA_COLAB_KAGGLE_CONFIG']) == store.creds_dir / 'kaggle.json'
+    assert client.put('/api/engine-setup', json={'clear_kaggle_creds': True}).status_code == 200
+    assert not os.environ['KOMA_COLAB_KAGGLE_CONFIG']
 
 
 def test_single_panel_provider_switch_roundtrip_and_guards(services, monkeypatch, tmp_path):
