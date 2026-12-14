@@ -107,8 +107,10 @@ def test_release_hashes_payload_config_and_never_copies_secrets(tmp_path, source
     expected = {key: manifest['default_parameters'][key] for key in ('width', 'height', 'frames', 'fps', 'steps')}
     assert config == {'format': 'koma-video-config', 'version': 1,
                       'settings': {**expected, 'profile': 'minimax-h3', 'mode': 't2v'}}
+    preview = json.loads((destination / 'koma-minimax-h3-preview.video.json').read_text(encoding='utf-8'))
+    assert preview == {**config, 'settings': {**config['settings'], 'height': 640, 'frames': 73, 'steps': 12}}
     payload_files = {release.ZIP_NAME, release.NOTEBOOK, release.WORKFLOW, release.MANIFEST,
-                     'koma-minimax-h3.video.json', 'README.txt', *release.CONNECTORS,
+                     'koma-minimax-h3.video.json', 'koma-minimax-h3-preview.video.json', 'README.txt', *release.CONNECTORS,
                      'scripts/__init__.py', 'notebooks/__init__.py', 'colab/__init__.py'}
     payload_files.update(name for name in BASE_FILES if name != '__main__.py' and not name.startswith('tests/'))
     sums = (destination / 'SHA256SUMS').read_text(encoding='ascii').splitlines()

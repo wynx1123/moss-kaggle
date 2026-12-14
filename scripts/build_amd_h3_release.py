@@ -34,7 +34,11 @@ GUIDE = '''Koma Studio · AMD MiniMax H3 FL2VA 自托管模板
 
 1. 核对分享包的 SHA256，解压到本机私人目录。在 Linux 下可执行 sha256sum -c SHA256SUMS 核验文件。
 2. 在已启动的 AMD 实例私人 JupyterLab 目录上传 koma-amd-h3.ipynb，选择带 ROCm 版 PyTorch 的 Python 3.11+ 内核。确认平台允许公网调用后点击 Run All。首次下载约 51.5 GB 权重，支持最多 128 路并发和断点续传。每次运行默认使用 GPU 生成 256×256、22 帧、24 fps、2 步的短片，解码检查画面和音轨，验证公网网关身份及访问限制。
-3. 成功后私下下载 /workspace/koma-h3/node.json。首次本地接入时在解压目录运行 python -m pip install -r requirements.txt。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd。也可以运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。工作台默认监听本机 127.0.0.1:8767，登录文件在 output/amd-h3/private/studio/panel-access.json。打开“视频”页面，输入提示词生成视频。
+3. 成功后私下下载 /workspace/koma-h3/node.json。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd。其他平台可在解压目录安装依赖 python -m pip install -r requirements.txt，再运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。工作台默认监听本机 127.0.0.1:8767，登录文件在 output/amd-h3/private/studio/panel-access.json。打开“视频”页面，输入提示词生成视频。
+
+内核需预装匹配的 torch、torchvision 和 torchaudio。首次部署请在没有同名 ZIP 的私人目录运行。升级时请使用新目录，保持 WORK 不变以复用权重。正在运行的服务会继续使用原版本。
+
+在视频页可切换两组实测参数，或导入同名配置文件。快速预览使用 koma-minimax-h3-preview.video.json，默认画质使用 koma-minimax-h3.video.json。参数文件不含提示词、随机种子、节点地址或密钥。
 
 部分云实例无法回连自己的公网地址。此时 node.json 中 public_verified 为 false，公网接入待本机验证。连接器会校验网关身份、匿名拒绝和授权访问，只有验证成功才启动本机工作台。
 
@@ -176,9 +180,7 @@ def build_h3_bundle(output=None, *, root=ROOT, web_dist=None):
             'launch_command': f'python {destination.name} --download-connections 128 --tunnel'}
 
 
-def _video_config(manifest_bytes: bytes) -> dict:
-    manifest = json.loads(manifest_bytes)
-    defaults = manifest['default_parameters']
+def _video_config(defaults: dict) -> dict:
     settings = {'profile': 'minimax-h3', 'mode': 't2v'}
     for key in ('width', 'height', 'frames', 'fps', 'steps'):
         settings[key] = defaults[key]
@@ -346,8 +348,9 @@ def build_release(output_dir, *, root=ROOT, web_dist=None):
                     files[name] = package.read(name)
     files.update(connectors)
     manifest = json.loads(files[MANIFEST])
-    video_config = _json_bytes(_video_config(files[MANIFEST]))
-    files['koma-minimax-h3.video.json'] = video_config
+    files['koma-minimax-h3.video.json'] = _json_bytes(_video_config(manifest['default_parameters']))
+    preview = manifest['model_profiles']['int8_convrot_candidate']['runtime_check']['preview_render']
+    files['koma-minimax-h3-preview.video.json'] = _json_bytes(_video_config(preview))
     files['README.txt'] = GUIDE.format(status=manifest['status']).encode('utf-8')
     files['SHA256SUMS'] = ''.join(f'{_sha(data)}  {name}\n' for name, data in sorted(files.items())).encode('ascii')
     files[SHARE] = _share_zip(files)
