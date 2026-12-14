@@ -24,6 +24,7 @@ test('the AMD public Qwen recipe preserves Q6 / Q5, embeds the manifest and enab
   const platform = platformTemplates.find(p => p.id === 'amd:gpu');
   const channel = notebookChannels.find(c => c.provider === 'amd');
   const recipe = platform.recipes.find(r => r.id === 'amd-qwen35-35b-a3b');
+  assert.equal(recipe.verified, true);
   assert.equal(recipeExposesGateway(platform, recipe), true);
   assert.equal(recipeExposesGateway(platform, platform.recipes.find(r => r.id === 'amd-qwen4-512k-mtp')), false);
   assert.equal(recipeExposesGateway(platform, { kind: 'llm' }), false);

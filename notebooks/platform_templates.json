@@ -174,11 +174,11 @@
           "id": "amd-qwen35-35b-a3b",
           "title": "AMD 48G · Qwen3.5-35B-A3B 无审查 · Q5 速度优先 · 公网接入",
           "kind": "llm",
-          "verified": false,
+          "verified": true,
           "default_preset": "qwen35-35b-a3b-uncensored-q5",
           "summary": "HauhauCS Aggressive 在 AMD 实测 Q5_K_M 约 94 tokens/s，Q6_K 约 89 tokens/s。两档均通过 6/6 基础检查。64K 上下文、128 路下载，自检后生成带鉴权的 HTTPS 节点连接码。",
           "entrypoint": "notebooks/bootstrap.py",
-          "notes": "在已有实例上运行。默认 Q5_K_M 速度优先，可在模型预设中选择 Q6_K 精度优先。真机测速受实例负载影响。请只分享模型模板，连接码和节点文件含私钥。",
+          "notes": "默认 Q5_K_M 已通过公网验证。未授权请求返回 401，授权后可查询模型并完成推理。可切换 Q6_K 以保留更高量化精度。请只分享模型模板，连接码和节点文件含密钥。",
           "default_options": {
             "autoSync": true,
             "tunnel": true,
