@@ -13,7 +13,17 @@ test('H3 deployment uses the independent AMD package and pinned INT8 weights', (
   assert.deepEqual(entry.files, h3.model_profiles.int8_convrot_candidate.files);
   assert.equal(entry.command, 'python koma-amd-h3.zip --download-connections 128 --tunnel');
   assert.equal(entry.notebook, 'koma-amd-h3.ipynb');
-  if (h3.status === 'candidate-not-runtime-tested') assert.equal(entry.verified, false);
+  assert.equal(entry.verified, true);
+  const { int8_convrot_candidate: int8, bf16_precision_candidate: bf16 } = h3.model_profiles;
+  assert.equal(int8.status, h3.status);
+  assert.deepEqual(int8.verified_platforms, ['amd:gpu']);
+  assert.equal(bf16.verified_platforms?.includes('amd:gpu') ?? false, false);
+  const render = int8.runtime_check.default_render;
+  for (const field of ['width', 'height', 'frames', 'fps', 'steps']) {
+    assert.equal(render[field], entry.config.settings[field]);
+  }
+  assert.equal(render.video_codec, 'h264');
+  assert.equal(render.audio_codec, 'aac');
 });
 
 test('H3 catalog download is a portable VideoPage config with manifest defaults', () => {

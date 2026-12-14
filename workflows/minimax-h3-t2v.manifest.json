@@ -2,7 +2,7 @@
   "schema": "koma-video-template/v1",
   "id": "minimax-h3-t2v",
   "title": "MiniMax H3 Text-to-Video with audio",
-  "status": "candidate-not-runtime-tested",
+  "status": "runtime-verified-amd-int8",
   "derived_from": {
     "workflow_repository": "Comfy-Org/workflow_templates",
     "workflow_file": "templates/video_minimax_h3_t2v.json",
@@ -29,7 +29,21 @@
   "model_profiles": {
     "int8_convrot_candidate": {
       "recommended_for_initial_amd_check": true,
-      "status": "candidate-not-runtime-tested",
+      "status": "runtime-verified-amd-int8",
+      "verified_platforms": ["amd:gpu"],
+      "runtime_check": {
+        "date": "2026-12-14",
+        "gpu_arch": "gfx1100",
+        "vram_mib": 49136,
+        "rocm": "7.2.4",
+        "pytorch": "2.10.0",
+        "text_encoder": "gpu",
+        "reserve_vram_gb": 4,
+        "default_render": {
+          "width": 512, "height": 896, "frames": 124, "fps": 24, "steps": 20,
+          "comfyui_seconds": 637, "video_codec": "h264", "audio_codec": "aac"
+        }
+      },
       "weight_bytes_total": 51528041760,
       "files": [
         {"folder": "diffusion_models", "filename": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "bytes": 20970379616, "sha256": "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a", "url": "https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/4b53a35191437de05370da548e59aeabe2a5a09a/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors"},
@@ -52,7 +66,7 @@
   },
   "notes": [
     "Weight byte totals exclude runtime allocations, work buffers and video decoding overhead. They are not GPU-memory requirements.",
-    "AMD execution compatibility and generated quality/speed have not been measured on a target instance. Check ComfyUI node availability and perform an explicit smoke render before marking this template verified.",
+    "Only FL2VA INT8 ConvRot was tested on AMD. Timing covers one ComfyUI render, excluding setup, weight downloads and transfer to Studio. Run the included smoke test on each new machine.",
     "The upstream model repository declares license metadata as 'other'; review upstream terms before redistribution."
   ]
 }
