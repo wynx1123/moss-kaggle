@@ -121,6 +121,7 @@ export default function App() {
   const [engineSetup, setEngineSetup] = useState(null);
   const [notebookEntry, setNotebookEntry] = useState(null);
   const [poolNodes, setPoolNodes] = useState([]);
+  const [poolKnown, setPoolKnown] = useState(false);
   const [mediaNodeId, setMediaNodeId] = useState(() => {
     try { return localStorage.getItem(MEDIA_NODE_KEY) || ''; } catch { return ''; }
   });
@@ -213,6 +214,7 @@ export default function App() {
       ]);
       setStatus(st);
       if (pw) setPowerData(pw);
+      setPoolKnown(Array.isArray(nd?.items));
       if (Array.isArray(nd?.items)) setPoolNodes(nd.items);
     } catch {}
   }, []);
@@ -1454,7 +1456,7 @@ export default function App() {
         {tab === 'draw' && creationMode !== 'chat' && !routes[creationMode] && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
         {tab === 'draw' && creationMode === 'chat' && <div className={externalChat ? 'ms-external-chat' : ''}>
           {externalChat && <p className="ms-alert info">本次对话的历史和附件会发送至 {externalChat.base_url} · {externalChat.model}</p>}
-          <ChatPage external={externalChat} llmNodeId={llmNodeId} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
+          <ChatPage external={externalChat} llmNodeId={llmNodeId} status={status} llmNodes={poolKnown ? llmSelectableNodes : undefined} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
         </div>}
         <ExternalImages visible={tab === 'draw' && creationMode === 'image' && Boolean(externalImage)} config={external?.image}
           form={form} setForm={setForm} onCount={setExternalCount} onCloud={() => setCloudModalOpen(true)} cloud={cloudGalleryConfig}

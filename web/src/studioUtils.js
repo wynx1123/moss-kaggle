@@ -78,6 +78,23 @@ export function parseSSEEvent(block, protocol) {
   if(!protocol && value.error) throw new Error(typeof value.error==='string'?value.error:value.error.message || '对话失败');
   return chatEvent(protocol, value);
 }
+const thinkingModels = new Set(['qwen3.5-35b-a3b-uncensored-q5', 'qwen3.5-35b-a3b-uncensored-q6']);
+
+// With automatic routing, Studio uses the LLM pool if configured. A typed model ID
+// alone does not tell us which chat template is loaded on the gateway.
+export function qwenChatOptions({status, nodes, nodeId, model, external, thinking = false}) {
+  if (external || (!nodeId && !Array.isArray(nodes))) return undefined;
+  let loaded;
+  if (nodeId === 'primary' || (!nodeId && !nodes.length)) {
+    if (status?.phase === 'ready' && status.llm_ready) loaded = status.loaded_llm;
+  } else {
+    const target = nodeId ? nodes?.find(node => node.id === nodeId) : nodes.length === 1 ? nodes[0] : null;
+    if (target?.health?.online) loaded = target.health.loaded_llm;
+  }
+  if (!thinkingModels.has(loaded) || (model?.trim() && model.trim() !== loaded)) return undefined;
+  return {enable_thinking: thinking === true};
+}
+
 export async function streamChat(payload,{signal,onText,fetcher=fetch,external}={}) {
   const path = external ? 'api/studio/external/chat' : 'api/studio/chat';
   const request = external ? { revision: external.revision, payload: chatPayload(external.protocol, payload.messages) } : { ...payload, stream:true };

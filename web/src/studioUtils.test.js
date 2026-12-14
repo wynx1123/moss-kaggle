@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildUserMessageContent,creativePrompt,isMmprojFilename,markdownBlocks,messageImages,messageText,normalizeWorkflowForm,parseSSEEvent,streamChat,stripSecrets,validateServerUrl,workflowFormWarning} from './studioUtils.js';
+import {buildUserMessageContent,creativePrompt,isMmprojFilename,markdownBlocks,messageImages,messageText,normalizeWorkflowForm,parseSSEEvent,qwenChatOptions,streamChat,stripSecrets,validateServerUrl,workflowFormWarning} from './studioUtils.js';
 import {createDemoFetch,createDemoState,demoImageUrl} from './demoMock.js';
 test('SSE consumes split UTF-8 chunks, CRLF blocks, heartbeats and DONE',async()=>{
   const encoder=new TextEncoder(),bytes=encoder.encode(': heartbeat\r\n\r\ndata: {"choices":[{"delta":{"content":"山间"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"的风"}}]}\n\ndata: [DONE]\n\n'),chunks=[];
@@ -64,4 +64,38 @@ test('multimodal chat helpers extract text, images and recognize mmproj GGUF fil
   const fetcher=createDemoFetch();
   const reply=await streamChat({messages:[{role:'user',content:parts}]},{fetcher});
   assert.match(reply,/参考图片/);
+});
+
+const primaryQ5 = {phase:'ready', llm_ready:true, loaded_llm:'qwen3.5-35b-a3b-uncensored-q5'};
+const pooledQ6 = {id:'gpu1', health:{online:true, loaded_llm:'qwen3.5-35b-a3b-uncensored-q6'}};
+
+test('Qwen fast mode is default and deep mode forwards a boolean on the selected route', async () => {
+  const ctx = {status:primaryQ5, nodes:[]};
+  assert.deepEqual(qwenChatOptions(ctx), {enable_thinking:false});
+  assert.deepEqual(qwenChatOptions({...ctx, nodeId:'primary', nodes:[pooledQ6], thinking:true}), {enable_thinking:true});
+  assert.deepEqual(qwenChatOptions({nodes:[pooledQ6], model:pooledQ6.health.loaded_llm}), {enable_thinking:false});
+  const nodes = [pooledQ6, {id:'other'}];
+  for (const thinking of [false,true]) {
+    const options = qwenChatOptions({nodes, nodeId:'gpu1', thinking});
+    let request;
+    await streamChat({messages:[],chat_template_kwargs:options}, {fetcher:async (_, init)=>{
+      request=JSON.parse(init.body);
+      return new Response(JSON.stringify({content:'ok'}));
+    }});
+    assert.deepEqual(request.chat_template_kwargs, {enable_thinking:thinking});
+    assert.equal(request.stream,true);
+  }
+});
+
+test('unknown routes, external APIs, other models and offline nodes keep existing defaults', () => {
+  for (const override of [
+    {external:{model:'third-party'}}, {model:'another-model'}, {nodes:undefined},
+    {status:{...primaryQ5,llm_ready:false}}, {status:{...primaryQ5,phase:'off'}},
+    {status:{...primaryQ5,loaded_llm:'qwen3.5-4b-vision'}}, {nodeId:'missing'},
+    {nodes:[pooledQ6,{id:'other'}]}, {nodes:[{id:'gpu1',health:{...pooledQ6.health,online:false}}]},
+    {nodes:[pooledQ6],model:primaryQ5.loaded_llm},
+  ]) {
+    const options=qwenChatOptions({status:primaryQ5,nodes:[],...override});
+    assert.equal(JSON.stringify({chat_template_kwargs:options}), '{}');
+  }
 });
