@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportVideoConfig, importVideoConfig, matchingVideoWorkflows, reuseVideoSettings, textToVideoDefaults } from './videoConfig.js';
+import { exportVideoConfig, importVideoConfig, matchingVideoWorkflows, onlyH3Workflow, reuseVideoSettings, textToVideoDefaults, videoProbeStatus } from './videoConfig.js';
 
 const form = {
   job_type: 'video', mode: 'ref2v', profile: 'minimax-h3', wf: 'video-workflow',
@@ -43,6 +43,26 @@ test('H3 reuse restores gallery dimensions and frame count without stale workflo
   assert.equal(legacy.width, 512);assert.equal(legacy.height, 896);
   assert.equal(legacy.frames, 124);assert.equal(legacy.seed, '0');
   assert.equal(reuseVideoSettings(form), form);
+});
+
+test('only an unambiguous, ready text-only H3 node defaults to text-to-video', () => {
+  const workflow = { name:'h3', ready:true, profiles:['minimax-h3'], modes:['t2v'], job_types:['video'] };
+  const other = { ...workflow, name:'other', modes:['ref2v'] };
+  assert.equal(onlyH3Workflow({media_workflows:[workflow, {...other,ready:false}]}), workflow);
+  assert.equal(onlyH3Workflow({media_workflows:[workflow, {...other,job_types:['seedvr2']}]}), workflow);
+  for (const media_workflows of [[],[other],[workflow,other],[{...workflow,ready:false}],[{...workflow,modes:['t2v','ref2v']}],[{...workflow,profiles:['wan']}]]) {
+    assert.equal(onlyH3Workflow({media_workflows}), null);
+  }
+  assert.equal(onlyH3Workflow({available:false,media_workflows:[workflow]}), null);
+});
+
+test('FFmpeg probing fallback is usable and suppresses an unnecessary install hint', () => {
+  const fallback={ffmpeg:true,ffprobe:false,probe_fallback:true,install_hint:'install tools'};
+  assert.deepEqual(videoProbeStatus(fallback),{ready:true,label:'已启用 FFmpeg 回退',hint:''});
+  assert.deepEqual(videoProbeStatus({...fallback,ffprobe:true}),{ready:true,label:'ffprobe ✓',hint:''});
+  for (const missing of [{ffmpeg:false},{probe_fallback:false}]) {
+    assert.deepEqual(videoProbeStatus({...fallback,...missing}),{ready:false,label:'ffprobe 缺失',hint:'install tools'});
+  }
 });
 
 test('video config import rejects invalid envelopes, unknown private fields and unsupported model values', () => {

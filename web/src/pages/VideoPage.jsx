@@ -5,7 +5,7 @@ import ModelSwitcherBar from '../components/ModelSwitcherBar.jsx';
 import { getVideoCapabilities, snap32, snapFrameCount, framesToSeconds, secondsToFrames, validateVideoRequest } from '../videoUtils.js';
 import { buildMediaSnapshot } from '../mediaJobs.js';
 import { formatDuration, isVideoMedia, mediaReference } from '../mediaUtils.js';
-import { H3_INPUTS, exportVideoConfig, importVideoConfig, matchingVideoWorkflows, textToVideoDefaults } from '../videoConfig.js';
+import { H3_INPUTS, exportVideoConfig, importVideoConfig, matchingVideoWorkflows, onlyH3Workflow, textToVideoDefaults, videoProbeStatus } from '../videoConfig.js';
 
 const RULES = getVideoCapabilities();
 const DEFAULT = { job_type:'video', mode:'ref2v', profile:'minimax-h3', width:512, height:896, frames:124, fps:24, prompt:'', negative_prompt:'', motion_strength:0.5, tail_frames:5, overlap_frames:5, vae_tiling:true, offload:true, vram_gb:'', wf:'', bindings:'', seed:'', steps:20, cfg_scale:3, scale:2, target_mode:'scale', target_short_edge:2048, denoise:0, color_correction:'wavelet', tile_size:512, batch_size:5, keyframe_prompts:[] };
@@ -33,6 +33,7 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
   const configUploadRef = useRef(null);
   const awaitingDefaults = useRef(false);
   const capabilityRequest = useRef(0);
+  const modeChosenFor = useRef(null);
   const [capabilitiesNodeId, setCapabilitiesNodeId] = useState(null);
   const textToVideo = form.job_type==='video' && form.mode==='t2v';
   const patch = (key, value) => {
@@ -80,11 +81,20 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
   };
   useEffect(() => { void refreshCapabilities(); }, [status?.phase, mediaNodeId]);
   const activeCapabilities=capabilitiesNodeId===mediaNodeId?capabilities:null;
+  const probe=videoProbeStatus(activeCapabilities);
   const h3Workflows = useMemo(() => matchingVideoWorkflows(activeCapabilities?.media_workflows, 't2v', 'minimax-h3'), [activeCapabilities]);
   const workflows = useMemo(() => textToVideo ? h3Workflows.map(item=>item.name) :
     [...new Set([...(workflowState?.names || []), ...(activeCapabilities?.media_workflows || []).map(item=>item.name)])]
       .filter(name=>!h3Workflows.some(item=>item.name===name && item.modes.length===1)), [workflowState?.names, activeCapabilities, textToVideo, h3Workflows]);
   const selectedWorkflow = (textToVideo ? h3Workflows : activeCapabilities?.media_workflows)?.find(item=>item.name===form.wf);
+  useEffect(() => {
+    if (modeChosenFor.current===mediaNodeId || initialKind!=='video' || form.job_type!=='video' || !activeCapabilities) return;
+    const workflow=onlyH3Workflow(activeCapabilities);
+    if (!workflow) return;
+    modeChosenFor.current=mediaNodeId;
+    if (textToVideo || intent?.item || references.length || source || selection || busy==='import' || form.bindings) return;
+    setForm(previous=>({...previous,...textToVideoDefaults(workflow),profile:'minimax-h3',mode:'t2v',wf:workflow.name,bindings:''}));
+  }, [mediaNodeId, initialKind, form.job_type, activeCapabilities, textToVideo, intent?.item, references, source, selection, busy, form.bindings]);
   useEffect(() => {
     if (!textToVideo) return;
     setReferences([]); setSource(null); setSelection('');
@@ -104,6 +114,7 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
   const warningInput = { job_type:'video',profile:form.profile,width:Number(form.width),height:Number(form.height),frames:Number(form.frames),fps:Number(form.fps),vae_tiling:form.vae_tiling,offload:form.offload,...(form.vram_gb!==''?{vram_gb:Number(form.vram_gb)}:{}) };
   const warnings = form.job_type==='video' && !textToVideo ? validateVideoRequest(warningInput).warnings : [];
   const changeVideoMode = mode => {
+    modeChosenFor.current=mediaNodeId;
     if (mode===form.mode) return;
     setError(''); setSeconds('');
     if (mode==='t2v') {
@@ -156,6 +167,7 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
     try {
       if (file.size>65536) throw new Error('视频配置文件不能超过 64 KiB');
       const settings=importVideoConfig(await file.text());
+      modeChosenFor.current=mediaNodeId;
       const workflow=matchingVideoWorkflows(activeCapabilities?.media_workflows,settings.mode,settings.profile)[0];
       awaitingDefaults.current=false;
       setReferences([]); setSource(null); setSelection(''); setSeconds('');
@@ -246,8 +258,8 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
           {!workflows.length && <p className="ms-hint">{textToVideo?'尚未检测到 MiniMax H3 文生视频工作流。请接入 H3 节点后点击「检查」。':'请先在工作流页面导入模型对应的 ComfyUI 工作流。'}</p>}
           {capError && <div className="ms-alert warn">{capError}</div>}
           {selectedWorkflow && <div className={'ms-alert '+(selectedWorkflow.ready?'good':'warn')}>{selectedWorkflow.ready?'工作流已通过能力检查':selectedWorkflow.error || '工作流未就绪，请核验模型与节点依赖'}</div>}
-          {activeCapabilities && <div className="ms-row"><span className={'ms-tag '+(activeCapabilities.ffmpeg?'good':'')}>ffmpeg {activeCapabilities.ffmpeg?'✓':'缺失'}</span><span className={'ms-tag '+(activeCapabilities.ffprobe?'good':'')}>ffprobe {activeCapabilities.ffprobe?'✓':'缺失'}</span></div>}
-          {activeCapabilities?.install_hint && <p className="ms-hint">{activeCapabilities.install_hint}</p>}
+          {activeCapabilities && <div className="ms-row"><span className={'ms-tag '+(activeCapabilities.ffmpeg?'good':'')}>ffmpeg {activeCapabilities.ffmpeg?'✓':'缺失'}</span><span className={'ms-tag '+(probe.ready?'good':'')}>{probe.label}</span></div>}
+          {probe.hint && <p className="ms-hint">{probe.hint}</p>}
           <ModelSwitcherBar kind="media" nodeId={mediaNodeId} workflowName={form.wf} onBusyChange={setModelSwitcherBusy} onToast={onToast}/>
           {!textToVideo && <>
           <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={()=>setAdvanced(value=>!value)}><SlidersHorizontal size={13}/> {advanced?'收起':'展开'}高级参数 / 节点绑定</button>

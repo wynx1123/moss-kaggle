@@ -40,6 +40,23 @@ export function matchingVideoWorkflows(workflows = [], mode, profile) {
   return matches.sort((a, b) => score(b) - score(a));
 }
 
+export function onlyH3Workflow(capabilities) {
+  if (!capabilities || capabilities.available === false) return null;
+  const ready = (capabilities.media_workflows || []).filter(item => item.ready && item.job_types?.includes('video'));
+  if (ready.length !== 1 || ready[0].modes?.length !== 1) return null;
+  return matchingVideoWorkflows(ready, 't2v', 'minimax-h3')[0] || null;
+}
+
+export function videoProbeStatus(capabilities) {
+  const fallback = Boolean(capabilities?.ffmpeg && capabilities?.probe_fallback && !capabilities?.ffprobe);
+  const ready = Boolean(capabilities?.ffprobe || fallback);
+  return {
+    ready,
+    label: fallback ? '已启用 FFmpeg 回退' : ready ? 'ffprobe ✓' : 'ffprobe 缺失',
+    hint: capabilities?.ffmpeg && ready ? '' : capabilities?.install_hint || '',
+  };
+}
+
 /** Export only portable generation settings. Prompts, seeds, bindings, node IDs,
  * credentials, local workflow names, and media references stay out of shares. */
 export function exportVideoConfig(form) {
