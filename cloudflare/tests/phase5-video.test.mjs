@@ -260,6 +260,55 @@ test('H3 prompt-only video freezes the workflow without source assets or parent'
   assert.equal(outboundCalls(),0);
 });
 
+test('selected H3 node works without a primary runtime or pre-imported workflow', async t => {
+  const videoName = 'koma_1700000000_1234abcd.mp4';
+  const capabilities = {ffmpeg:true,media_workflows:[{name:h3Snapshot.wf,modes:['t2v'],ready:true}]};
+  const calls = [];
+  let submitted;
+  const {req,mf} = await createWorker(t,{storage:true,outbound:async request => {
+    const url = new URL(request.url);
+    assert.equal(url.hostname,'video.example.com');
+    assert.equal(request.headers.get('authorization'),'Bearer private-video-key');
+    calls.push(url.pathname);
+    if (url.pathname === '/media/capabilities') return Response.json(capabilities);
+    if (url.pathname === '/workflow/export/' + h3Snapshot.wf) return Response.json(h3Bundle);
+    if (url.pathname === '/health') return Response.json({status:'ok',comfy_ready:true,capabilities:['video']});
+    if (url.pathname === '/koma-jobs') {
+      submitted = await request.json();
+      return Response.json({id:submitted.id,phase:'queued'});
+    }
+    if (url.pathname === '/koma-jobs/' + submitted.id) return Response.json({id:submitted.id,phase:'complete',
+      result:{images:[{name:videoName,operation:'t2v',frame_count:124,fps:24,duration_sec:124/24,steps:20}]}});
+    if (url.pathname === '/files/' + videoName) return new Response(mp4Bytes(),{headers:{'content-type':'video/mp4'}});
+    assert.fail('Unexpected GPU request ' + url.pathname);
+  }});
+  const node = {id:'video-node',provider:'external',url:'https://video.example.com',api_key:'private-video-key',capabilities:['video']};
+  const create = await req('/api/studio/nodes',{method:'POST',body:node});
+  assert.equal(create.status,200);
+  assert.equal((await req('/api/video/capabilities?node_id=primary')).status,503);
+  assert.equal((await req('/api/video/capabilities?node_id=missing')).status,404);
+  assert.equal((await req('/api/video/capabilities?node_id=video-node',{auth:'none'})).status,401);
+  assert.deepEqual(await (await req('/api/video/capabilities?node_id=video-node')).json(),capabilities);
+  const route = {node_id:node.id,mode:'video',needs_video:true};
+  const submit = patch => req('/api/queue',{method:'POST',body:{...h3Snapshot,route_requirements:route,...patch}});
+  assert.equal((await submit({route_requirements:{...route,node_id:'missing'}})).status,404);
+  assert.equal((await submit({workflow_bundle:h3Bundle})).status,400);
+  const result = await submit({});
+  assert.equal(result.status,200);
+  const response = await result.json();
+  assert.deepEqual(response.items[0].snapshot.workflow_bundle,h3Bundle);
+  assert.doesNotMatch(JSON.stringify(response),/private-video-key/);
+  assert.equal(submitted.protocol,'media');
+  assert.deepEqual(submitted.body.workflow_bundle,h3Bundle);
+  const queue = await (await req('/api/queue')).json();
+  assert.equal(queue.items[0].status,'done');
+  assert.equal(queue.items[0].result.operation,'t2v');
+  assert.deepEqual(calls,['/media/capabilities','/workflow/export/'+h3Snapshot.wf,'/health','/koma-jobs',
+    '/koma-jobs/'+submitted.id,'/files/'+videoName]);
+  const db = await mf.getD1Database('KOMA_DB');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS count FROM workflows').first()).count,0);
+});
+
 test('media Durable Object receipts are idempotent, skip global workflow switching and preserve cancellation',async()=>{
   const map=new Map();const store={async get(key){return map.get(key);},async put(key,value){map.set(key,structuredClone(value));},async list({prefix=''}){return new Map([...map].filter(([key])=>key.startsWith(prefix)));},async transaction(fn){return fn(store);},async setAlarm(){},async getAlarm(){return null;}};
   const state={provider:'kaggle',phase:'ready',desired:'on',instance:'instance-1',url:'https://gpu.test',gateway_key:'key',origin:'https://test',base:'/koma',control_url:'https://test'};await store.put('runtime',state);

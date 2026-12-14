@@ -3,6 +3,8 @@ import { freezeLoraSnapshot } from './civitai.js';
 import { MediaJobError, validateMediaSnapshot, validateMediaSources } from './media-jobs.js';
 import { getRecord, listRecords, budgetBlocked } from './studio-store.js';
 import { selectNode, externalQueueRuntime, emitStudioEvent, routeRequirements } from './studio-pool.js';
+import { videoNodeJson } from './video.js';
+import { MAX_BYTES, normalizeWorkflow } from './workflows.js';
 
 function usesPool(snapshot, nodes) {
   if (snapshot.route_requirements?.node_id === 'primary') return false;
@@ -387,11 +389,24 @@ export async function handleQueueApi(context, path) {
           snapshot._locked_values = Object.fromEntries((saved.locked || []).filter(key => Object.hasOwn(values, key)).map(key => [key, values[key]]));
         }
       }
+      const frozenVideos = new Map();
       for(const snapshot of snapshots)if(['video','seedvr2'].includes(snapshot.job_type)){
         await validateMediaSources(context,snapshot);
-        const workflow=await env.KOMA_DB.prepare('SELECT bundle FROM workflows WHERE name=?').bind(snapshot.wf).first();
-        if(!workflow)throw new QueueError(404,'媒体工作流不存在');
-        snapshot.workflow_bundle=safeJson(workflow.bundle,null);
+        const textVideo = snapshot.job_type === 'video' && snapshot.mode === 't2v';
+        const nodeId = snapshot.route_requirements?.node_id;
+        const selected = textVideo && nodeId && nodeId !== 'primary';
+        const workflow = selected ? null : await env.KOMA_DB.prepare('SELECT bundle FROM workflows WHERE name=?').bind(snapshot.wf).first();
+        if (workflow) {
+          snapshot.workflow_bundle = safeJson(workflow.bundle, null);
+        } else if (textVideo && (selected || env.KOMA_RUNTIMES)) {
+          const key = JSON.stringify([nodeId || 'primary', snapshot.wf]);
+          if (!frozenVideos.has(key)) {
+            const raw = await videoNodeJson(context, nodeId, '/workflow/export/' + encodeURIComponent(snapshot.wf), MAX_BYTES);
+            try { frozenVideos.set(key, normalizeWorkflow(raw)); }
+            catch { throw new QueueError(502, '节点返回的视频工作流格式无效'); }
+          }
+          snapshot.workflow_bundle = frozenVideos.get(key);
+        } else throw new QueueError(404,'媒体工作流不存在');
         const graph=snapshot.workflow_bundle?.workflow;
         if(!graph)throw new QueueError(400,'媒体工作流格式无效');
         for(const targets of Object.values(snapshot.bindings||{}))for(const target of targets)if(!graph[target.node_id]||!Object.hasOwn(graph[target.node_id].inputs||{},target.input))throw new QueueError(400,'媒体绑定的节点或输入不存在');

@@ -1,10 +1,40 @@
 import { authenticate, json, sameOrigin } from './auth.js';
 import { getVideoCapabilities, validateVideoRequest } from '../../../web/src/videoUtils.js';
 import { gatewayFetch, runtimeFor } from './workflows.js';
+import { getRecord, validId, object } from './studio-store.js';
+import { nodeFetch } from './studio-pool.js';
+import { ensureSchema, readBytes } from './storage.js';
 import { validateAsset, uploadMediaInputs, MediaJobError } from './media-jobs.js';
 import { persistGatewayResult } from './gateway.js';
 
 const MAX_BODY_BYTES = 16 * 1024;
+
+export async function videoNodeJson(context, nodeId, path, limit) {
+  const {env} = context;
+  let response;
+  if (nodeId && nodeId !== 'primary') {
+    if (!validId(nodeId)) throw new MediaJobError('节点编号无效');
+    if (!env.KOMA_DB) throw new MediaJobError('计算节点存储未配置', 503);
+    const node = await getRecord(env, 'nodes', nodeId);
+    if (!node) throw new MediaJobError('计算节点不存在', 404);
+    if (node.enabled === false || !node.capabilities?.includes('video')) {
+      throw new MediaJobError('所选节点未启用视频生成', 409);
+    }
+    response = await nodeFetch(context, node, path);
+  } else {
+    if (!env.KOMA_RUNTIMES) throw new MediaJobError('GPU 尚未就绪', 503);
+    response = await gatewayFetch(context, path);
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new MediaJobError('节点未返回所需的视频配置', response.status === 404 ? 404 : 502);
+  }
+  try {
+    const payload = JSON.parse(new TextDecoder().decode(await readBytes(response, limit)));
+    if (object(payload)) return payload;
+  } catch { /* Keep provider errors and credentials out of the public response. */ }
+  throw new MediaJobError('节点视频配置格式无效', 502);
+}
 
 class PreflightError extends Error {
   constructor(status, message) {
@@ -66,11 +96,13 @@ export async function handleVideoApi(context, path) {
       return json({ ...result, preflight_only: true }, result.ok ? 200 : 400);
     }
     if(path==='/api/video/capabilities'){
-      if(!env.KOMA_RUNTIMES)return json({available:false,error:'GPU 尚未就绪'},503);
-      const response=await gatewayFetch(context,'/media/capabilities');
-      if(!response.ok)return json({available:false,error:'GPU 媒体能力查询失败'},response.status>=500?502:response.status);
-      const value=JSON.parse(new TextDecoder().decode(await (await import('./storage.js')).readBytes(response,65536)));
-      return json(value);
+      const nodeId = new URL(request.url).searchParams.get('node_id');
+      if (nodeId && nodeId !== 'primary' && env.KOMA_DB) await ensureSchema(env);
+      try {
+        return json(await videoNodeJson(context, nodeId, '/media/capabilities', 65536));
+      } catch (error) {
+        return json({available:false,error:error instanceof MediaJobError ? error.message : '节点视频配置暂不可用'}, error.status || 502);
+      }
     }
     if(['/api/video/extract-frames','/api/video/stitch'].includes(path)){
       const body=await readPreflightBody(request);
@@ -96,7 +128,7 @@ export async function handleVideoApi(context, path) {
       const runtime=await runtimeFor(context);await uploadMediaInputs(context,parameters,runtime);
       const response=await gatewayFetch(context,path.replace('/api',''),{method:'POST',body:parameters,runtime});
       if(!response.ok)return json({error:'GPU 视频处理失败，请检查源文件与 ffmpeg 依赖'},response.status>=500?502:response.status);
-      const result=JSON.parse(new TextDecoder().decode(await (await import('./storage.js')).readBytes(response,1024*1024)));
+      const result=JSON.parse(new TextDecoder().decode(await readBytes(response,1024*1024)));
       const parent=parameters.source_media||parameters.segments[0];
       const persisted=await persistGatewayResult(context,result,{job_type:'video',operation:path.endsWith('stitch')?'stitch':'extract',parent_id:parent.provider+':'+parent.name});
       return json({...persisted,ok:true});
