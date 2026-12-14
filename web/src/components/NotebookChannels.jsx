@@ -58,8 +58,9 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
   }, [provider, selectedKey, deployment]);
   const llm = availableModels.find(t => t.id === llmPreset) || availableModels[0];
   const image = imageTemplates.find(t => t.id === 'moss-image-int8');
+  const video = provider === 'amd' && deployment?.videoTemplate;
   const isChat = mode === 'chat';
-  const command = activeChannel && (!isChat || llm) ? buildBootstrapCommand(activeChannel, {
+  const command = video ? video.command : activeChannel && (!isChat || llm) ? buildBootstrapCommand(activeChannel, {
     autoSync, tunnel, withPanel, withLlm, builtinModels: mode === 'image',
     smokeImage: mode === 'image' && smoke, noSmoke: !smoke,
     llmPreset: isChat ? llm.id : '', printToken: tunnel,
@@ -88,6 +89,7 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
     try {
       if (selected?.size > 32768) throw new Error('node.json 文件不能超过 32 KB');
       const parsed = decodeConnectionInput(selected ? await selected.text() : tokenText);
+      if (video && !parsed.capabilities.includes('video')) throw new Error('请导入声明了视频能力的 AMD 节点。');
       if (onQuickConnect) {
         if (await onQuickConnect(parsed, targetId) === false) return;
       } else onDraft?.(parsed);
@@ -121,6 +123,20 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
           </select>
         ) : <span className="ms-tag ms-mono">ROCm · 1 GPU</span>}
       </div>
+      {video ? <>
+        <div className="ms-launch-line">
+          <strong>{video.title}</strong>
+          <span className="ms-tag">{video.precision} · {gib(video.bytes)}</span>
+        </div>
+        <p className="ms-hint">在私人 JupyterLab 目录上传独立包中的 {video.notebook} 并点击 Run All。自检通过后，在下方导入 node.json，随后点击节点的「开始生成视频」。</p>
+        <details className="ms-fold">
+          <summary><Terminal size={15} /> 通过终端部署</summary>
+          <p className="ms-hint">将独立包中的 koma-amd-h3.zip 上传至实例后，在同一目录执行以下命令。</p>
+          <pre className="ms-launch-code">{command}</pre>
+          <button type="button" className="ms-btn ms-btn-sm" onClick={copyCommand}>{copied ? '已复制' : '复制部署命令'}</button>
+        </details>
+        <p className="ms-alert warn"><ShieldAlert size={16} /> 请勿公开 node.json、连接码或运行日志。</p>
+      </> : <>
       <div className="ms-task-select" role="group" aria-label="部署任务">
         <button type="button" aria-pressed={mode === 'image'} onClick={() => setMode('image')}>
           <Image size={22} /><strong>生图</strong><span>MOSS Image INT8 · {gib(image.total_bytes)}</span>
@@ -164,7 +180,8 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
         {!autoSync && <p className="ms-hint">请在已上传的项目根目录运行。</p>}
         <pre className="ms-launch-code">{command}</pre>
       </details>
-      <details className="ms-fold" open={tunnel}>
+      </>}
+      <details className="ms-fold" open={Boolean(video) || tunnel}>
         <summary><Zap size={15} /> 接入已有网关</summary>
         <p className="ms-hint">粘贴连接码或导入实例中的 node.json。隧道地址变更后，选择原节点重新接入即可沿用原来的调度设置。</p>
         {(reconnectable.length > 0 || targetId) && <label className="ms-launch-line">接入方式

@@ -161,17 +161,22 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
       onToast?.('已导出视频参数，不含提示词、素材、种子和节点绑定');
     } catch (failure) { setError(failure.message); }
   };
+  const applyVideoConfig = settings => {
+    modeChosenFor.current=mediaNodeId;
+    const workflow=matchingVideoWorkflows(activeCapabilities?.media_workflows,settings.mode,settings.profile)[0];
+    awaitingDefaults.current=false;
+    setError(''); setReferences([]); setSource(null); setSelection(''); setSeconds('');
+    setForm(previous=>({...DEFAULT,prompt:previous.prompt,...(settings.mode==='t2v'?textToVideoDefaults(workflow):{}),...settings,wf:workflow?.name || ''}));
+  };
+  useEffect(() => {
+    if (intent?.settings) applyVideoConfig(intent.settings);
+  }, [intent?.token]);
   const loadVideoConfig = async file => {
     if (!file) return;
     setError('');
     try {
       if (file.size>65536) throw new Error('视频配置文件不能超过 64 KiB');
-      const settings=importVideoConfig(await file.text());
-      modeChosenFor.current=mediaNodeId;
-      const workflow=matchingVideoWorkflows(activeCapabilities?.media_workflows,settings.mode,settings.profile)[0];
-      awaitingDefaults.current=false;
-      setReferences([]); setSource(null); setSelection(''); setSeconds('');
-      setForm(previous=>({...DEFAULT,prompt:previous.prompt,...(settings.mode==='t2v'?textToVideoDefaults(workflow):{}),...settings,wf:workflow?.name || ''}));
+      applyVideoConfig(importVideoConfig(await file.text()));
       onToast?.('已导入视频参数并清除素材引用');
     } catch (failure) { setError(failure.message); }
   };

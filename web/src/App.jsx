@@ -33,6 +33,7 @@ import CharacterCards from './components/CharacterCards.jsx';
 import { creativePrompt, normalizeWorkflowForm } from './studioUtils.js';
 import { isVideoMedia } from './mediaUtils.js';
 import { reuseVideoSettings } from './videoConfig.js';
+import { videoTemplates } from './videoTemplates.js';
 import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
@@ -100,6 +101,10 @@ export default function App() {
     return () => { active = false; };
   }, []);
   const [mediaIntent, setMediaIntent] = useState(null);
+  // A template is applied once. Returning from the queue should keep edits to the video draft.
+  useEffect(() => {
+    if (mediaIntent?.settings && tab === 'draw' && creationMode === 'video') setMediaIntent(null);
+  }, [mediaIntent, tab, creationMode]);
   const [batchSource, setBatchSource] = useState('');
   const [characterCard, setCharacterCard] = useState(null);
   const [prefillLlmTemplate, setPrefillLlmTemplate] = useState(null);
@@ -1270,7 +1275,7 @@ export default function App() {
   };
 
   const templateCount = useMemo(
-    () => llmTemplates.length + platformTemplates.reduce((sum, p) => sum + (p.recipes?.length || 0), 0),
+    () => llmTemplates.length + videoTemplates.length + platformTemplates.reduce((sum, p) => sum + (p.recipes?.length || 0), 0),
     [],
   );
 
@@ -1584,6 +1589,11 @@ export default function App() {
         {tab === 'templates' && (
           <TemplatesPage
             onToast={addToast}
+            onOpenVideoTemplate={settings => {
+              setMediaIntent({ settings, kind: 'video', token: Date.now() });
+              setCreationMode('video');
+              setTab('draw');
+            }}
             onGoEngine={deployment => {
               if (deployment) setNotebookEntry(deployment);
               setTab('engine');

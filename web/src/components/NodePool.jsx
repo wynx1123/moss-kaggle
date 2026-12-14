@@ -326,6 +326,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
               <div className="ms-row" style={{ flexWrap: 'wrap', gap: 6 }}>
                 {onCreate && online && node.enabled && node.health?.auth_status === 'verified' && <>
                   {node.health.capabilities?.includes('image') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('image', node.id)}>开始生图</button>}
+                  {node.health.capabilities?.includes('video') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('video', node.id)}>开始生成视频</button>}
                   {node.health.capabilities?.includes('llm') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('chat', node.id)}>开始对话</button>}
                 </>}
                 {onOpenDownload && (

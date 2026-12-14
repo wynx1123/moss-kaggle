@@ -19,6 +19,8 @@ import {
 import {
   CUSTOM_TEMPLATES_KEY, loadCustomTemplates, normalizeImportedTemplates, templateForExport,
 } from '../templateSharing.js';
+import { importVideoConfig } from '../videoConfig.js';
+import { videoTemplates } from '../videoTemplates.js';
 
 const CAPABILITY_LABELS = {
   chat: '对话',
@@ -27,6 +29,8 @@ const CAPABILITY_LABELS = {
   uncensored: '无审查',
   llm: '大模型推理',
   image: '文生图',
+  video: '文生视频',
+  audio: '同步音频',
   fullstack: '生图+大模型',
 };
 
@@ -37,7 +41,60 @@ function formatGiB(bytes) {
   return `${(n / 1024 ** 2).toFixed(0)} MiB`;
 }
 
-export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onToast }) {
+function VideoTemplateWorkbench({ entry, onOpen, onConnect, onExport, onCopy, copied }) {
+  const { width, height, frames, fps, steps } = entry.config.settings;
+  return (
+    <section className="ms-card ms-tpl-workbench" aria-label="视频模板部署与导出">
+      <div className="ms-tpl-wb-head">
+        <div>
+          <span className={entry.verified ? 'ms-tpl-verified-pill' : 'ms-tpl-verified-pill pending'}>{entry.verified ? '● AMD 已通过验证' : '○ 待实机验收'}</span>
+          <h2>{entry.title}</h2>
+          <p className="ms-hint">{entry.summary}</p>
+        </div>
+        <div className="ms-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" onClick={onOpen}><Play size={14} /> 进入文生视频</button>
+          <button type="button" className="ms-btn ms-btn-sm" onClick={onConnect}><Cpu size={14} /> 接入 AMD 视频节点</button>
+          <button type="button" className="ms-btn ms-btn-sm" onClick={onExport}><Download size={14} /> 导出视频配置</button>
+        </div>
+      </div>
+      <div className="ms-tpl-spec-box">
+        <div className="ms-tpl-spec-grid">
+          <div><span>主模型量化</span><strong>{entry.precision}</strong></div>
+          <div><span>权重磁盘占用</span><strong>{formatGiB(entry.bytes)}</strong></div>
+          <div><span>尺寸与采样</span><strong>{width} × {height} · {steps} 步</strong></div>
+          <div><span>默认片长</span><strong>{frames} 帧 · {fps} fps · {(frames / fps).toFixed(2)} 秒</strong></div>
+        </div>
+        <div className="ms-tpl-files">
+          {entry.files.map(file => (
+            <div key={file.filename} className="ms-tpl-file-row">
+              <span className="ms-mono" style={{ overflowWrap: 'anywhere' }}>{file.filename}</span>
+              <span title={file.sha256}>{formatGiB(file.bytes)} · SHA256 {file.sha256.slice(0, 12)}…</span>
+            </div>
+          ))}
+        </div>
+        <p className="ms-hint">另需为运行环境、缓存和成片预留磁盘空间。显存需求随画幅、帧数和解码方式变化。</p>
+      </div>
+      <div className="ms-tpl-spec-box">
+        <strong>AMD Notebook 部署</strong>
+        <ol className="ms-tpl-pitfalls">
+          <li>解压独立包 koma-amd-h3-share.zip，将 <b>{entry.notebook}</b> 上传至已开机实例的私人 JupyterLab 目录。</li>
+          <li>选择 Python 3.11+ ROCm 内核，点击 Run All。最多用 128 路下载并校验权重，生成自检短片并验证公网网关。</li>
+          <li>下载私有 node.json，点击「接入 AMD 视频节点」导入。已接入时可直接进入文生视频。</li>
+        </ol>
+        <p className="ms-hint">分享视频配置时只会导出生成参数。请妥善保管含密钥的 node.json 和连接码。</p>
+      </div>
+      <div className="ms-tpl-code-section">
+        <div className="ms-tpl-code-head">
+          <strong>终端部署 · 先上传独立包内的 koma-amd-h3.zip</strong>
+          <button type="button" className="ms-btn ms-btn-sm" onClick={onCopy}>{copied ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制命令</>}</button>
+        </div>
+        <pre className="ms-tpl-code-pre ms-mono"><code>{entry.command}</code></pre>
+      </div>
+    </section>
+  );
+}
+
+export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemplate, onGoEngine, onToast }) {
   const fileInputRef = useRef(null);
   const [customTemplates, setCustomTemplates] = useState(loadCustomTemplates);
   const [selectedPlatform, setSelectedPlatform] = useState('all');
@@ -93,6 +150,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
         });
       }
     }
+    items.push(...videoTemplates);
     for (const tpl of allModels) {
       items.push({
         key: `model:${tpl.id}`,
@@ -120,6 +178,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
       if (selectedPlatform !== 'all' && !entry.platforms.includes(selectedPlatform)) return false;
       if (category === 'model' && entry.kind !== 'model' && entry.kind !== 'custom') return false;
       if (category === 'image' && entry.recipe?.image_preset !== 'moss-image-int8') return false;
+      if (category === 'video' && entry.kind !== 'video') return false;
       if (category === 'platform' && entry.kind !== 'platform') return false;
       if (category === 'custom' && entry.kind !== 'custom') return false;
       if (!q) return true;
@@ -180,6 +239,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
     [selectedPlatform],
   );
   const resolvedModelTemplate = useMemo(() => {
+    if (activeEntry?.kind === 'video') return null;
     if (activeEntry?.template) return activeEntry.template;
     if (pairedPresetId) return allModels.find(m => m.id === pairedPresetId) || null;
     return null;
@@ -188,6 +248,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
 
   const shellCommand = useMemo(() => {
     if (!activeEntry) return '';
+    if (activeEntry.kind === 'video') return activeEntry.command;
     if (activeEntry.kind === 'platform' && activeEntry.recipe?.custom_command && !pairedPresetId) {
       return activeEntry.recipe.custom_command;
     }
@@ -259,6 +320,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
   }, [resolvedModelTemplate, localAction, sourceOverride, withPanel, noSmoke]);
 
   const manifestJsonText = useMemo(() => {
+    if (activeEntry?.kind === 'video') return JSON.stringify(activeEntry.config, null, 2);
     if (resolvedModelTemplate) {
       const portable = templateForExport(resolvedModelTemplate);
       if (sourceOverride && portable.sources.includes(sourceOverride)) {
@@ -271,7 +333,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
     return '{}';
   }, [resolvedModelTemplate, resolvedImageTemplate, activeEntry, sourceOverride]);
 
-  const displayedCode = codeTab === 'shell' ? shellCommand : codeTab === 'local' ? localCliCommand : manifestJsonText;
+  const displayedCode = activeEntry?.kind === 'video' || codeTab === 'shell' ? shellCommand : codeTab === 'local' ? localCliCommand : manifestJsonText;
   const amdModel = targetPlatformId === 'amd:gpu' && resolvedModelTemplate;
   const openAmdConnection = () => onGoEngine?.({
     provider: 'amd', template: resolvedModelTemplate, autoSync, withPanel, noSmoke, llmSource: sourceOverride, tunnel: true,
@@ -297,6 +359,12 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
     try {
       if (file.size > 262144) throw new Error('模板 JSON 文件不能超过 256 KB');
       const raw = JSON.parse(await file.text());
+      if (raw?.format === 'koma-video-config') {
+        if (file.size > 65536) throw new Error('视频配置文件不能超过 64 KiB');
+        onOpenVideoTemplate(importVideoConfig(raw));
+        onToast?.('视频参数已载入视频工坊', 'good');
+        return;
+      }
       const imported = normalizeImportedTemplates(raw, file.name.replace(/(?:\.template)?\.json$/i, ''));
       const ids = new Set(imported.map(item => item.id));
       setCustomTemplates(prev => [...imported, ...prev.filter(item => !ids.has(item.id))]);
@@ -312,7 +380,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
 
   const handleExportTemplate = () => {
     if (!manifestJsonText) return;
-    const filename = `${resolvedModelTemplate?.id || activeEntry?.recipe?.id || 'koma-template'}.template.json`;
+    const filename = activeEntry?.filename || `${resolvedModelTemplate?.id || activeEntry?.recipe?.id || 'koma-template'}.template.json`;
     const blob = new Blob([manifestJsonText + '\n'], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -332,7 +400,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
           <span className="ms-eyebrow">DEPLOYMENT TEMPLATES · 一键复现与本地自动化</span>
           <h1>部署模板库</h1>
           <p className="ms-page-sub">
-            生图与大模型部署脚本、模型文件及 SHA256 清单，支持选择平台生成启动命令；各模板单独标明实机验证状态。
+            查找生图、视频和大模型的部署脚本与权重清单，按平台查看启动命令和实机验证状态。
           </p>
         </div>
         <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -397,6 +465,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
               ['all', '全部模板'],
               ['model', '大模型与多模态'],
               ['image', 'MOSS 生图'],
+              ['video', '视频生成'],
               ['platform', '平台启动脚本'],
               ...(customTemplates.length ? [['custom', `自定义 (${customTemplates.length})`]] : []),
             ].map(([id, label]) => (
@@ -404,7 +473,10 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                 key={id}
                 type="button"
                 className={`ms-chip ${category === id ? 'active' : ''}`}
-                onClick={() => setCategory(id)}
+                onClick={() => {
+                  if (id === 'video' && !videoTemplates.some(entry => entry.platforms.includes(selectedPlatform))) setSelectedPlatform('all');
+                  setCategory(id);
+                }}
               >
                 {label}
               </button>
@@ -462,7 +534,12 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
           })}
         </aside>
 
-        {activeEntry && (
+        {activeEntry?.kind === 'video' && (
+          <VideoTemplateWorkbench entry={activeEntry} copied={copied} onCopy={copyDisplayed} onExport={handleExportTemplate}
+            onOpen={() => onOpenVideoTemplate(activeEntry.config.settings)}
+            onConnect={() => onGoEngine?.({ provider: 'amd', videoTemplate: activeEntry, tunnel: true })} />
+        )}
+        {activeEntry && activeEntry.kind !== 'video' && (
           <section className="ms-card ms-tpl-workbench" aria-label="脚本配置与导出工作台">
             <div className="ms-tpl-wb-head">
               <div>
