@@ -3,7 +3,7 @@ import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle
 
 function snapshotSummary(snapshot = {}) {
   if (snapshot.job_type === 'seedvr2') return 'SeedVR2 · ' + (snapshot.target_short_edge ? '短边 '+snapshot.target_short_edge+'px' : (snapshot.scale || 2)+'×') + ' · ' + (snapshot.media_type === 'video' ? '视频精修' : '单图精修');
-  if (snapshot.job_type === 'video') return snapshot.width+'×'+snapshot.height+' · '+snapshot.frames+'帧 / '+snapshot.fps+'fps · '+({ref2v:'单图生视频',storyboard:'关键帧',continuation:'尾段续写'}[snapshot.mode] || '视频');
+  if (snapshot.job_type === 'video') return snapshot.width+'×'+snapshot.height+' · '+snapshot.frames+'帧 / '+snapshot.fps+'fps · '+({t2v:'纯文生视频',ref2v:'单图生视频',storyboard:'关键帧',continuation:'尾段续写'}[snapshot.mode] || '视频');
   return snapshot.width+'×'+snapshot.height+' · '+snapshot.steps+'步 · CFG '+snapshot.cfg_scale;
 }
 

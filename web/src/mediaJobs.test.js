@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildMediaSnapshot, parseMediaBindings } from './mediaJobs.js';
 import { acceptsMediaFile, formatDuration, isVideoMedia, mediaReference } from './mediaUtils.js';
-import { resolveGalleryImageUrl, resolveGalleryThumbUrl, resolveGalleryPreviewUrl, extractFilenameFromUrl } from './api.js';
+import { StudioApi, resolveGalleryImageUrl, resolveGalleryThumbUrl, resolveGalleryPreviewUrl, extractFilenameFromUrl } from './api.js';
+import { createDemoFetch } from './demoMock.js';
+import { matchingVideoWorkflows, textToVideoDefaults } from './videoConfig.js';
 import { filterGalleryItems } from './galleryUtils.js';
 import { extractRecentFilename } from './recentResults.js';
 
@@ -37,6 +39,54 @@ test('media jobs reject invalid modes, unsafe inputs and unbound workflow choice
   assert.deepEqual(parseMediaBindings(''),{});
   assert.deepEqual(parseMediaBindings('{"prompt":{"node_id":"6","input":"text"}}'),{prompt:{node_id:'6',input:'text'}});
   for(const input of ['broken','[]','null','{"prompt":[]}','{"prompt":{"node_id":"6"}}'])assert.throws(()=>parseMediaBindings(input));
+});
+
+test('MiniMax H3 text-to-video creates a prompt-only workflow snapshot',()=>{
+  const textToVideo={...form,mode:'t2v',profile:'minimax-h3',wf:'minimax-h3-t2v',prompt:'A paper lantern floats across a quiet lake',seed:'1',width:512,height:896,frames:124,fps:24};
+  const supportedParameters=['prompt','width','height','frames','fps','steps','seed'];
+  const automaticBindings=Object.fromEntries([...supportedParameters,'negative_prompt','cfg_scale'].map((key,index)=>[key,{node_id:String(index+1),input:key}]));
+  const options={workflowNames:['minimax-h3-t2v','local'],automaticBindings,supportedParameters};
+  const result=buildMediaSnapshot(textToVideo,options);
+  assert.equal(result.mode,'t2v');assert.equal(result.operation,'t2v');
+  assert.deepEqual(result.reference_images,[]);assert.equal('parent_id' in result,false);
+  assert.equal(result.wf,'minimax-h3-t2v');assert.equal(result.seed,'1');
+  assert.equal(result.width,512);assert.equal(result.height,896);assert.equal(result.frames,124);
+  for(const key of ['negative_prompt','cfg_scale','vae_tiling','offload','vram_gb','loras'])assert.equal(key in result,false);
+  assert.deepEqual(Object.keys(result.bindings),supportedParameters);
+  assert.deepEqual(buildMediaSnapshot({...textToVideo,bindings:'stale bindings'},options),result);
+  const randomSeed=buildMediaSnapshot({...textToVideo,seed:''},options).seed;
+  assert.match(randomSeed,/^[0-9]{1,20}$/);assert.ok(BigInt(randomSeed)<=18446744073709551615n);
+  assert.equal(buildMediaSnapshot({...textToVideo,seed:'0'},options).seed,'0');
+  assert.equal(buildMediaSnapshot({...textToVideo,wf:'local'},options).wf,'local');
+  assert.throws(()=>buildMediaSnapshot(textToVideo,{...options,supportedParameters:['prompt']}),/缺少参数绑定/);
+  assert.throws(()=>buildMediaSnapshot(textToVideo,{...options,automaticBindings:{}}),/缺少参数绑定/);
+  assert.throws(()=>buildMediaSnapshot({...textToVideo,prompt:'  '},options),/提示词/);
+  assert.throws(()=>buildMediaSnapshot(textToVideo,{...options,references:[image]}),/参考素材/);
+  assert.throws(()=>buildMediaSnapshot(textToVideo,{...options,source:video}),/参考素材/);
+  assert.throws(()=>buildMediaSnapshot({...textToVideo,profile:'wan'},options),/仅支持 MiniMax H3/);
+  assert.throws(()=>buildMediaSnapshot({...textToVideo,frames:3621},options),/最多支持 3600 帧/);
+  assert.throws(()=>buildMediaSnapshot({...textToVideo,steps:0},options),/步数/);
+});
+
+test('video capabilities follow the selected node and keep the default route intact', async t=>{
+  const calls=[];
+  const demoFetch=createDemoFetch();
+  t.mock.method(globalThis,'fetch',async (url,options)=>{
+    calls.push(url);
+    return demoFetch(url,options);
+  });
+  await StudioApi.getVideoCapabilities();
+  const {media_workflows:workflows}=await StudioApi.getVideoCapabilities('amd #1&foo=bar');
+  assert.deepEqual(calls,['api/video/capabilities','api/video/capabilities?node_id=amd%20%231%26foo%3Dbar']);
+  const [workflow]=matchingVideoWorkflows(workflows,'t2v','minimax-h3');
+  const snapshot=buildMediaSnapshot({...form,...textToVideoDefaults(workflow),mode:'t2v',wf:workflow.name},{
+    workflowNames:workflows.map(item=>item.name),automaticBindings:workflow.bindings,supportedParameters:workflow.parameters,
+  });
+  assert.equal(snapshot.mode,'t2v');
+  assert.deepEqual(snapshot.reference_images,[]);
+  for (const profile of ['wan','ltx-video','minimax-h3']) {
+    assert.ok(matchingVideoWorkflows(workflows,'ref2v',profile)[0]?.ready);
+  }
 });
 
 test('SeedVR2 snapshots normalize image batches and preserve video lineage',()=>{

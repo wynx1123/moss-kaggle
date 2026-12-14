@@ -49,7 +49,7 @@ function validateSettings(settings) {
     ...(settings.offload === undefined ? {} : { offload: settings.offload }),
   };
   const h3TextToVideo = settings.profile === 'minimax-h3' && settings.mode === 't2v';
-  if (!validateVideoRequest(request).ok || !Number.isInteger(settings.steps) || settings.steps < 1 || settings.steps > 150 ||
+  if (!validateVideoRequest(request).ok || (h3TextToVideo && settings.frames > 3600) || !Number.isInteger(settings.steps) || settings.steps < 1 || settings.steps > 150 ||
       (settings.cfg_scale !== undefined && (!Number.isFinite(settings.cfg_scale) || settings.cfg_scale < 0 || settings.cfg_scale > 30)) ||
       (h3TextToVideo && ['cfg_scale', 'vae_tiling', 'offload'].some(key => settings[key] !== undefined)) ||
       (settings.vae_tiling !== undefined && typeof settings.vae_tiling !== 'boolean') ||

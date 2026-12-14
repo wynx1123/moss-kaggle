@@ -50,6 +50,11 @@
       "max_segments": 64
     },
     "duration_convention": "frames / fps",
+    "modes": {
+      "minimax-h3": ["t2v", "ref2v", "storyboard", "continuation"],
+      "wan": ["ref2v", "storyboard", "continuation"],
+      "ltx-video": ["ref2v", "storyboard", "continuation"]
+    },
     "seedvr2": {
       "scales": [
         1.5,

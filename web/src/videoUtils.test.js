@@ -9,15 +9,22 @@ test('profile capabilities are isolated copies with separate model frame rules',
   const first = getVideoCapabilities();
   assert.equal(first.generation_available, false);
   assert.equal(first.duration_convention, 'frames / fps');
+  assert.deepEqual(first.modes, {
+    'minimax-h3': ['t2v', 'ref2v', 'storyboard', 'continuation'],
+    wan: ['ref2v', 'storyboard', 'continuation'],
+    'ltx-video': ['ref2v', 'storyboard', 'continuation'],
+  });
   assert.deepEqual(first.profiles.map(p => [p.id, p.frame_base, p.frame_step, p.min_frames]), [
     ['minimax-h3', 5, 17, 22], ['wan', 1, 4, 5], ['ltx-video', 1, 8, 9],
   ]);
   first.profiles[0].fps.push(60);
   first.profiles[0].frame_step = 1;
   first.seedvr2.scales.push(8);
+  first.modes['minimax-h3'].push('broken');
   assert.deepEqual(getVideoCapabilities().profiles[0].fps, [24]);
   assert.equal(getVideoCapabilities().profiles[0].frame_step, 17);
   assert.deepEqual(getVideoCapabilities().seedvr2.scales, [1.5, 2, 4]);
+  assert.deepEqual(getVideoCapabilities().modes['minimax-h3'], ['t2v', 'ref2v', 'storyboard', 'continuation']);
 });
 
 test('snap32 rounds positive dimensions deterministically and rejects coercion', () => {

@@ -946,7 +946,10 @@ export default function App() {
 
   const handleReuseMetadata = (item) => {
     if (item?.job_type === 'video' || item?.job_type === 'seedvr2' || isVideoMedia(item)) {
-      setMediaIntent({ item, kind: item.job_type === 'seedvr2' ? 'seedvr2' : 'video', token: Date.now() });
+      const reused = item?.operation === 't2v' || item?.mode === 't2v'
+        ? { ...item, job_type: 'video', profile: 'minimax-h3', mode: 't2v', bindings: {} }
+        : item;
+      setMediaIntent({ item: reused, kind: reused.job_type === 'seedvr2' ? 'seedvr2' : 'video', token: Date.now() });
       setCreationMode(item.job_type === 'seedvr2' ? 'seedvr2' : 'video');
       setTab('draw');
       return;
@@ -1466,7 +1469,7 @@ export default function App() {
             setSessionHistory(previous => mergeSingleResultIntoHistory(previous, image, { maxItems: 30 }));
             void refreshGallery();
           }}/>
-        {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
+        {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} mediaNodeId={mediaNodeId} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
         {tab === 'draw' && creationMode === 'image' && !externalImage && (
           <DrawPage
             form={form}

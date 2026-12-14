@@ -50,4 +50,5 @@ test('H3 text-to-video sharing omits controls the native workflow cannot consume
     assert.throws(() => importVideoConfig({ ...config, settings: { ...config.settings, [key]: form[key] } }));
   }
   assert.throws(() => exportVideoConfig({ ...form, mode: 't2v', profile: 'wan' }));
+  assert.throws(() => exportVideoConfig({ ...form, mode: 't2v', frames: 3621 }));
 });

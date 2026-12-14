@@ -11,6 +11,11 @@ const PROFILES = [
   { id: 'wan', name: 'Wan', dimension_multiple: 32, frame_base: 1, frame_step: 4, min_frames: 5, fps: FPS },
   { id: 'ltx-video', name: 'LTX-Video', dimension_multiple: 32, frame_base: 1, frame_step: 8, min_frames: 9, fps: FPS },
 ];
+const MODES = {
+  'minimax-h3': ['t2v', 'ref2v', 'storyboard', 'continuation'],
+  wan: ['ref2v', 'storyboard', 'continuation'],
+  'ltx-video': ['ref2v', 'storyboard', 'continuation'],
+};
 
 export function getVideoCapabilities() {
   return {
@@ -19,6 +24,7 @@ export function getVideoCapabilities() {
     profiles: PROFILES.map(profile => ({ ...profile, fps: [...profile.fps], max_frames: MAX_FRAMES })),
     limits: { max_dimension: MAX_DIMENSION, max_frames: MAX_FRAMES, max_segments: MAX_SEGMENTS },
     duration_convention: 'frames / fps',
+    modes: Object.fromEntries(Object.entries(MODES).map(([profile, modes]) => [profile, [...modes]])),
     seedvr2: { scales: [1.5, 2, 4], color_corrections: ['lab', 'wavelet', 'wavelet_adaptive', 'hsv', 'adain', 'none'], batch_base: 1, batch_step: 4, max_batch_size: 257 },
   };
 }

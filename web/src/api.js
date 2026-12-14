@@ -182,7 +182,7 @@ export const StudioApi = {
   getNodeStatus: id => apiRequest('api/studio/nodes/'+encodeURIComponent(id)+'/status',{timeoutMs:30000}),
   probeNodes: (refresh = true) => apiRequest('api/studio/probe', { method: refresh ? 'POST' : 'GET', ...(refresh ? { json: {} } : {}), timeoutMs: 25000 }),
   getVideoProfiles: () => apiRequest('api/video/profiles', { timeoutMs: 15000 }),
-  getVideoCapabilities: () => apiRequest('api/video/capabilities', { timeoutMs: 20000 }),
+  getVideoCapabilities: (nodeId = '') => apiRequest('api/video/capabilities' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 20000 }),
   validateVideo: (parameters) => apiRequest('api/video/validate', { method: 'POST', json: parameters }),
   extractVideoFrames: (parameters) => apiRequest('api/video/extract-frames', { method: 'POST', json: parameters, timeoutMs: 120000 }),
   stitchVideos: (parameters) => apiRequest('api/video/stitch', { method: 'POST', json: parameters, timeoutMs: 180000 }),
