@@ -1,8 +1,10 @@
 """Exercise bootstrap's AMD cold path with no real model, compiler or network."""
 import asyncio
 import json
+import os
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -174,3 +176,85 @@ def test_download_failure_preserved_and_worker_joined_inside_lock(tmp_path, monk
     with pytest.raises(ValueError, match='download-error'):
         run_bootstrap()
     assert finished.is_set() and not (tmp_path / 'node.json').exists()
+
+
+@pytest.mark.parametrize('failure', ['prepare', 'activate', 'token', 'ready', None])
+def test_live_gateway_retry_keeps_connection_until_success(tmp_path, monkeypatch, run_bootstrap, capsys, failure):
+    key = bootstrap.access_for(tmp_path)['api_key']
+    previous = {'url': 'https://previous.example', 'api_key': key}
+    node, token = tmp_path / 'node.json', tmp_path / 'node.token'
+    bootstrap.private_json(node, previous)
+    token.write_text(bootstrap.encode_connection_token(previous) + '\n', encoding='utf-8')
+    original = node.read_bytes(), token.read_bytes()
+    (tmp_path / 'gateway.pid').write_text(str(os.getpid()), encoding='ascii')
+    monkeypatch.setattr(bootstrap.socket.socket, 'connect_ex', lambda self, address: 0)
+    monkeypatch.setattr(start_services, 'healthy', lambda url: url == 'http://127.0.0.1:8000/health')
+    monkeypatch.setattr(start_services, 'stop_process', lambda proc: pytest.fail('stopped a reused gateway'))
+    monkeypatch.setattr(start_llm, 'install', lambda *args, **kwargs: tmp_path / 'llama-server')
+
+    async def prepare(*args, **kwargs):
+        assert (node.read_bytes(), token.read_bytes()) == original
+        if failure == 'prepare':
+            raise RuntimeError('prepare')
+        return {'model': 'test-model'}
+
+    def activate(*args, **kwargs):
+        assert (node.read_bytes(), token.read_bytes()) == original
+        if failure == 'activate':
+            raise RuntimeError('activate')
+
+    monkeypatch.setattr(bootstrap, 'prepare', prepare)
+    monkeypatch.setattr(bootstrap, 'activate', activate)
+    if failure == 'token':
+        replace = Path.replace
+
+        def fail_token(path, target):
+            if target == token:
+                monkeypatch.setattr(Path, 'replace', replace)
+                raise OSError('token')
+            return replace(path, target)
+
+        monkeypatch.setattr(Path, 'replace', fail_token)
+    if failure == 'ready':
+        def fail_output(*args, **kwargs):
+            raise BrokenPipeError('ready')
+        monkeypatch.setattr(bootstrap, 'print', fail_output, raising=False)
+    if failure:
+        with pytest.raises((RuntimeError, OSError), match=failure):
+            run_bootstrap()
+        assert (node.read_bytes(), token.read_bytes()) == original
+    else:
+        run_bootstrap()
+        receipt = json.loads(node.read_text(encoding='utf-8'))
+        assert receipt['url'] == 'http://127.0.0.1:8000' and receipt['api_key'] == key
+        assert token.read_text(encoding='utf-8').strip() == bootstrap.encode_connection_token(receipt)
+        if os.name == 'posix':
+            assert all(path.stat().st_mode & 0o777 == 0o600 for path in (node, token))
+    assert not list(tmp_path.glob('.node*'))
+    out = capsys.readouterr().out
+    assert key not in out and 'koma-node://' not in out
+
+
+def test_cold_publication_failure_removes_credentials_and_stops_new_gateway(tmp_path, monkeypatch, run_bootstrap):
+    node, token = tmp_path / 'node.json', tmp_path / 'node.token'
+    node.write_text('{}')
+    token.write_text('stale credentials')
+    stopped = []
+
+    async def prepare(*args, **kwargs):
+        assert not node.exists() and not token.exists()
+        return {'model': 'test-model'}
+
+    def fail_output(*args, **kwargs):
+        assert node.is_file() and token.is_file()
+        raise BrokenPipeError('ready')
+
+    monkeypatch.setattr(bootstrap, 'prepare', prepare)
+    monkeypatch.setattr(bootstrap, 'print', fail_output, raising=False)
+    monkeypatch.setattr(start_llm, 'install', lambda *args, **kwargs: tmp_path / 'llama-server')
+    monkeypatch.setattr(start_services, 'start', lambda name, *args, **kwargs: name)
+    monkeypatch.setattr(start_services, 'stop_process', stopped.append)
+    with pytest.raises(BrokenPipeError, match='ready'):
+        run_bootstrap()
+    assert stopped == ['gateway']
+    assert not node.exists() and not token.exists() and not list(tmp_path.glob('.node*'))

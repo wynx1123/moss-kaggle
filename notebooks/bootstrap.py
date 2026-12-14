@@ -10,11 +10,13 @@ import asyncio
 import base64
 import configparser
 import concurrent.futures
+from contextlib import contextmanager, ExitStack
 import importlib.metadata
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -51,14 +53,37 @@ def detect_backend(expected, torch):
             'vram_gb': round(device.total_memory / 1024 ** 3, 2)}
 
 
-def private_json(path, value):
+def _private_text(path, text):
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name)
     try:
         with os.fdopen(descriptor, 'w', encoding='utf-8') as output:
-            json.dump(value, output, ensure_ascii=False, indent=2)
+            output.write(text)
         Path(temporary).replace(path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def private_json(path, value):
+    _private_text(path, json.dumps(value, ensure_ascii=False, indent=2))
+
+
+@contextmanager
+def _publish_connection(work, receipt):
+    """Keep the last working connection if publication or reporting fails."""
+    token = encode_connection_token(receipt)
+    node, token_file = work / 'node.json', work / 'node.token'
+    with tempfile.TemporaryDirectory(dir=work, prefix='.node-') as backup, ExitStack() as rollback:
+        for path in (node, token_file):
+            if path.is_symlink() or path.is_file():
+                saved = Path(backup) / path.name
+                shutil.copy2(path, saved, follow_symlinks=False)
+                rollback.callback(saved.replace, path)
+            else:
+                rollback.callback(path.unlink, missing_ok=True)
+        private_json(node, receipt)
+        _private_text(token_file, token + '\n')
+        yield token
+        rollback.pop_all()
 
 
 def access_for(work):
@@ -278,8 +303,9 @@ def _run(args):
             if (not health.get('comfy_ready') or health.get('workflow') or
                     any(health.get(name) != value for name, value in models.items())):
                 raise RuntimeError('运行中的网关未启用相同的内置模型，请先停止该工作区服务后再启动')
-    (work / 'node.json').unlink(missing_ok=True)
-    (work / 'node.token').unlink(missing_ok=True)
+    if 'gateway' not in reused:
+        (work / 'node.json').unlink(missing_ok=True)
+        (work / 'node.token').unlink(missing_ok=True)
     # Keep platform-provided CUDA/ROCm wheels. Do not replace ROCm with PyPI CUDA wheels.
     pins = []
     for name in ('torch', 'torchvision', 'torchaudio'):
@@ -434,37 +460,28 @@ def _run(args):
             'managed': False, 'url': url, 'api_key': access['api_key'], 'vram_gb': hardware['vram_gb'],
             'capabilities': capabilities, 'max_concurrency': 1,
             'enabled': True}
-        private_json(work / 'node.json', receipt)
-        token = encode_connection_token(receipt)
-        token_file = work / 'node.token'
-        token_file.write_text(token + chr(10), encoding='utf-8')
-        try:
-            token_file.chmod(0o600)
-        except OSError:
-            pass
-        if preset_ref and active_tpl is not None and llm_config is not None:
-            save_state(work, 'llm-bootstrap.json', {'preset': active_tpl['id'], 'phase': 'ready',
-                'backend': hardware['backend'], 'model': llm_config['model'],
-                'mmproj': llm_config.get('mmproj_filename') or '',
-                'panel_url': f'http://127.0.0.1:{args.panel_port}' if args.with_panel else '',
-                'smoke_file': str(work / 'llm-smoke.json')})
         status_payload = {'status': 'ready', 'channel': channel['label'], **hardware, 'url': url,
-            'node_file': str(work / 'node.json'), 'token_file': str(token_file),
+            'node_file': str(work / 'node.json'), 'token_file': str(work / 'node.token'),
             'access_file': str(work / 'access.json')}
         if args.smoke_image:
             status_payload['image_smoke_file'] = str(work / 'image-smoke.json')
         if args.with_panel:
             status_payload['panel_url'] = f'http://127.0.0.1:{args.panel_port}'
             status_payload['panel_access_file'] = str(work / 'panel-access.json')
-        print(json.dumps(status_payload, ensure_ascii=False), flush=True)
-        if args.print_token:
-            print(flush=True)
-            print('=== KOMA 一键连接码（含网关密钥，请勿公开分享）===', flush=True)
-            print(token, flush=True)
-            print('==================================================', flush=True)
+        with _publish_connection(work, receipt) as token:
+            if preset_ref and active_tpl is not None and llm_config is not None:
+                save_state(work, 'llm-bootstrap.json', {'preset': active_tpl['id'], 'phase': 'ready',
+                    'backend': hardware['backend'], 'model': llm_config['model'],
+                    'mmproj': llm_config.get('mmproj_filename') or '',
+                    'panel_url': f'http://127.0.0.1:{args.panel_port}' if args.with_panel else '',
+                    'smoke_file': str(work / 'llm-smoke.json')})
+            print(json.dumps(status_payload, ensure_ascii=False), flush=True)
+            if args.print_token:
+                print(flush=True)
+                print('=== KOMA 一键连接码（含网关密钥，请勿公开分享）===', flush=True)
+                print(token, flush=True)
+                print('==================================================', flush=True)
     except BaseException:
-        (work / 'node.json').unlink(missing_ok=True)
-        (work / 'node.token').unlink(missing_ok=True)
         for process in reversed(children):
             if process is not None:
                 stop_process(process)
