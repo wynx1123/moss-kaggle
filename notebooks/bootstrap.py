@@ -332,10 +332,16 @@ def _run(args):
     if args.with_llm:
         if preset_ref:
             env['KOMA_LLAMA_SOURCE'] = 'pypi'
-            env.setdefault('KOMA_LLAMA_KV_Q8', '1')
             env.setdefault('KOMA_LLAMA_PARALLEL', '1')
-            env.setdefault('KOMA_LLAMA_BATCH_SIZE', '256')
-            env.setdefault('KOMA_LLAMA_UBATCH_SIZE', '128')
+            # Keep overrides and select the measured profile per loaded weight,
+            # including imported templates and subsequent model changes.
+            if args.provider == 'amd' and hardware['backend'] == 'rocm' and hardware['vram_gb'] >= 47:
+                q5 = get_template('qwen35-35b-a3b-uncensored-q5')
+                env['KOMA_LLAMA_AMD_Q5_SHA256'] = q5['files'][0]['sha256']
+            else:
+                env.setdefault('KOMA_LLAMA_KV_Q8', '1')
+                env.setdefault('KOMA_LLAMA_BATCH_SIZE', '256')
+                env.setdefault('KOMA_LLAMA_UBATCH_SIZE', '128')
             if hardware['backend'] == 'rocm':
                 arch = getattr(torch.cuda.get_device_properties(0), 'gcnArchName', '').split(':')[0]
                 if arch:

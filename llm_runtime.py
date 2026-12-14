@@ -36,6 +36,30 @@ def _llama_port() -> int:
     return 8090
 
 
+def _server_tuning_args(config, env):
+    """Apply measured AMD defaults only to the verified 35B Q5 text model."""
+    target = env.get('KOMA_LLAMA_AMD_Q5_SHA256')
+    fast_q5 = bool(target and target == config.get('sha256') and not config.get('mmproj_filename')
+                   and config['context_length'] <= 65536 and config['gpu_layers'] >= 99
+                   and env.get('KOMA_LLAMA_PARALLEL', '1') == '1')
+    defaults = {}
+    if target:
+        defaults = {'KOMA_LLAMA_BATCH_SIZE': '1024' if fast_q5 else '256',
+                    'KOMA_LLAMA_UBATCH_SIZE': '512' if fast_q5 else '128',
+                    'KOMA_LLAMA_THREADS': '8' if fast_q5 else ''}
+    args = []
+    for variable, flag in (('KOMA_LLAMA_THREADS', '--threads'), ('KOMA_LLAMA_PARALLEL', '--parallel'),
+                           ('KOMA_LLAMA_BATCH_SIZE', '--batch-size'), ('KOMA_LLAMA_UBATCH_SIZE', '--ubatch-size')):
+        value = env.get(variable, defaults.get(variable, ''))
+        if value.isdigit() and (int(value) > 0 or flag == '--threads'):
+            args.extend([flag, value])
+    kv = env.get('KOMA_LLAMA_KV_Q8', '1' if target and not fast_q5 else '')
+    if kv == '1' or (fast_q5 and 'KOMA_LLAMA_KV_Q8' not in env):
+        dtype = 'q8_0' if kv == '1' else 'f16'
+        args.extend(['--flash-attn', 'on', '--cache-type-k', dtype, '--cache-type-v', dtype])
+    return args
+
+
 class LLMError(ValueError):
     pass
 
@@ -218,16 +242,7 @@ class LLMManager:
                 if self.config['speculative_type'] == 'draft-mtp':
                     command.extend(['--spec-type', 'draft-mtp', '--spec-draft-n-max', str(self.config['draft_tokens']),
                                     '--spec-draft-type-k', 'q8_0', '--spec-draft-type-v', 'q8_0'])
-                if os.environ.get('KOMA_LLAMA_THREADS', '').isdigit():
-                    command.extend(['--threads', os.environ['KOMA_LLAMA_THREADS']])
-                for variable, flag in (('KOMA_LLAMA_PARALLEL', '--parallel'),
-                                       ('KOMA_LLAMA_BATCH_SIZE', '--batch-size'),
-                                       ('KOMA_LLAMA_UBATCH_SIZE', '--ubatch-size')):
-                    value = os.environ.get(variable, '')
-                    if value.isdigit() and int(value) > 0:
-                        command.extend([flag, value])
-                if os.environ.get('KOMA_LLAMA_KV_Q8') == '1':
-                    command.extend(['--flash-attn', 'on', '--cache-type-k', 'q8_0', '--cache-type-v', 'q8_0'])
+                command.extend(_server_tuning_args(self.config, os.environ))
                 proc_env = dict(os.environ)
                 lib_dir = str(Path(executable).resolve().parent)
                 existing_ld = proc_env.get('LD_LIBRARY_PATH', '')

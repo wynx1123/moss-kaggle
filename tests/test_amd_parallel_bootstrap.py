@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from colab import start_llm, start_services
+from llm_runtime import _server_tuning_args
 from notebooks import bootstrap
 from test_notebook_channels import torch_stub
 
@@ -31,13 +32,52 @@ def run_bootstrap(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(start_services, 'start', lambda name, cmd, cwd, env, url, **kw: started.append(env))
 
-    def run(provider='amd'):
-        monkeypatch.setitem(sys.modules, 'torch', torch_stub('rocm' if provider == 'amd' else 'cpu'))
+    def run(provider='amd', vram=31.5):
+        monkeypatch.setitem(sys.modules, 'torch', torch_stub('rocm' if provider == 'amd' else 'cpu', vram=vram))
         bootstrap.main(['--provider', provider, '--instance-type', 'gpu' if provider == 'amd' else 'cpu',
                         '--llm-preset', 'qwen3.5-4b-vision', '--work', str(tmp_path), '--llm-source', 'hf-mirror'])
         return started
 
     return run
+
+
+@pytest.mark.parametrize('vram', [46, 47, 47.98])
+def test_tuning_follows_loaded_weight_and_vram(monkeypatch, run_bootstrap, tmp_path, vram):
+    for key in ('AMD_Q5_SHA256', 'PARALLEL', 'KV_Q8', 'BATCH_SIZE', 'UBATCH_SIZE', 'THREADS'):
+        monkeypatch.delenv('KOMA_LLAMA_' + key, raising=False)
+    monkeypatch.setattr(start_llm, 'install', lambda *a, **kw: tmp_path / 'llama-server')
+
+    async def download(*args, **kwargs):
+        return {'model': 'test-model'}
+
+    monkeypatch.setattr(bootstrap, 'prepare', download)
+    [env] = run_bootstrap(vram=vram)
+    q5 = bootstrap.get_template('qwen35-35b-a3b-uncensored-q5')
+    config = dict(sha256=q5['files'][0]['sha256'], context_length=65536, gpu_layers=99)
+
+    def flags(**changes):
+        args = _server_tuning_args({**config, **changes}, env)
+        return dict(zip(args[::2], args[1::2]))
+
+    base = {'--parallel': '1', '--batch-size': '256', '--ubatch-size': '128',
+            '--flash-attn': 'on', '--cache-type-k': 'q8_0', '--cache-type-v': 'q8_0'}
+    assert flags(sha256='b' * 64) == base
+    assert flags(context_length=65537) == flags(gpu_layers=0) == flags(mmproj_filename='mm.gguf') == base
+    fast = {**base, '--threads': '8', '--batch-size': '1024', '--ubatch-size': '512',
+            '--cache-type-k': 'f16', '--cache-type-v': 'f16'}
+    assert flags(model='custom-import') == (fast if vram >= 47 else base)
+    env['KOMA_LLAMA_PARALLEL'] = '2'
+    assert flags() == {**base, '--parallel': '2'}
+    env.update(KOMA_LLAMA_PARALLEL='1', KOMA_LLAMA_BATCH_SIZE='384', KOMA_LLAMA_UBATCH_SIZE='192',
+               KOMA_LLAMA_THREADS='4', KOMA_LLAMA_KV_Q8='1')
+    assert flags() == {**base, '--threads': '4', '--batch-size': '384', '--ubatch-size': '192'}
+    env['KOMA_LLAMA_KV_Q8'] = '0'
+    assert '--cache-type-k' not in flags()
+
+
+def test_unprofiled_llama_keeps_existing_defaults():
+    assert _server_tuning_args({}, {}) == []
+    assert _server_tuning_args({}, {'KOMA_LLAMA_THREADS': '0', 'KOMA_LLAMA_PARALLEL': 'bad'}) == ['--threads', '0']
 
 
 def test_cold_amd_build_and_model_verification_overlap(tmp_path, monkeypatch, run_bootstrap):
