@@ -1,6 +1,7 @@
 """Build an executable AMD Notebook ZIP for upload to a private Jupyter directory.
 
 Run python koma-amd.zip on the AMD instance. Add --connect for remote access.
+Use --llm-preset ID or --template-file ./model.template.json to deploy an LLM.
 The separate measurement command requires extracting the ZIP first.
 Pass --web-dist DIR to use a separate production Vite build without changing panel/.
 """
@@ -45,7 +46,7 @@ FILES = (
     'panel/studio-app.css', 'panel/studio-app.js', 'panel/studio.css', 'panel/studio.js',
     'panel/wallpapers/anime.webp', 'panel/wallpapers/dusk.svg', 'panel/wallpapers/mist.svg',
     'panel/workflow_install.js', 'scripts/setup_server.py', 'scripts/verify_deployment.py',
-    'scripts/measure_notebook.py', 'tests/test_measure_notebook.py',
+    'scripts/benchmark_llm.py', 'scripts/measure_notebook.py', 'tests/test_measure_notebook.py',
     'workflows/marker_512_test.json', 'workflows/marker_512_amd.json', 'workflows/anime_8step_2x.json',
 )
 WEB_ASSETS = {'panel/studio-app.js': b'api/studio/loras', 'panel/studio-app.css': b'.civ-caption'}
@@ -89,8 +90,12 @@ def build_bundle(output=None, *, root=ROOT, web_dist=None):
     except BaseException:
         destination.unlink(missing_ok=True)
         raise
+    launch = 'python ' + shlex.quote('./' + destination.name)
+    unpacked = './koma-amd-' + digest[:12]
     return {'archive': str(destination), 'files': len(FILES), 'bytes': destination.stat().st_size,
-            'sha256': digest, 'launch_command': 'python ' + shlex.quote('./' + destination.name),
+            'sha256': digest, 'launch_command': launch,
+            'llm_launch_command': launch + ' --llm-preset qwen35-35b-a3b-uncensored-q6 --connect',
+            'llm_benchmark_command': f'python {unpacked}/scripts/benchmark_llm.py --work {unpacked}/koma-notebook-runtime',
             'command': COMMAND, 'civitai_web': web_ready}
 
 

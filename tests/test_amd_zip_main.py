@@ -53,7 +53,44 @@ def test_defaults_and_opt_in_connection_reuse_same_runtime(tmp_path):
     assert second == [*first[:-2], '1', '--smoke-image', '--tunnel', '--print-token']
 
 
+def test_llm_preset_skips_image_setup_and_reuses_private_workspace(tmp_path):
+    path, root = package(tmp_path)
+    preset = 'qwen35-35b-a3b-uncensored-q6'
+    run(path, '--llm-preset', preset, '--connect')
+    runtime = root / 'koma-notebook-runtime'
+    existing = runtime / 'keep-my-data'
+    existing.write_text('keep')
+    run(path, '--llm-preset', preset, '--with-panel', '--llm-source', 'hf-mirror')
+    first, second = [json.loads(row) for row in (runtime / 'calls.jsonl').read_text().splitlines()]
+    common = [sys.executable, '--provider', 'amd', '--instance-type', 'gpu', '--with-panel',
+              '--llm-preset', preset]
+    assert first == [*common, '--download-connections', '128', '--tunnel', '--print-token']
+    assert second == [*common, '--llm-source', 'hf-mirror', '--download-connections', '128']
+    assert existing.read_text() == 'keep'
+
+
+def test_external_template_resolved_before_changing_directories(tmp_path):
+    path, root = package(tmp_path)
+    template = tmp_path / '共享 模板' / 'example.template.json'
+    template.parent.mkdir()
+    original = b'{"id":"example"}'
+    template.write_bytes(original)
+    run(path, '--template-file', str(template.relative_to(tmp_path)), '--llm-source', 'huggingface',
+        '--download-connections', '32', '--connect', '--no-panel')
+    call = json.loads((root / 'koma-notebook-runtime/calls.jsonl').read_text())
+    assert call == [sys.executable, '--provider', 'amd', '--instance-type', 'gpu',
+                    '--template-file', str(template.resolve()), '--llm-source', 'huggingface',
+                    '--download-connections', '32', '--tunnel', '--print-token']
+    assert template.read_bytes() == original
+    assert not list(root.rglob(template.name))
+
+
 @pytest.mark.parametrize('args', [('--download-connections', '0'), ('--download-connections', '129'),
+                                  ('--llm-preset', 'qwen3-8b', '--template-file', 'custom.json'),
+                                  ('--llm-preset', ''), ('--llm-preset', '../custom.json'),
+                                  ('--llm-source', 'huggingface'), ('--template-file', 'missing.json'),
+                                  ('--llm-preset', 'qwen3-8b', '--llm-source', 'unsupported'),
+                                  ('--with-panel', '--no-panel'),
                                   ('--con',), ('--print-token',), ('--work', 'other')])
 def test_invalid_settings_are_rejected_before_extraction(tmp_path, args):
     path, root = package(tmp_path)

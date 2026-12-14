@@ -89,9 +89,17 @@ def test_default_bundle_runs_from_an_independent_directory(tmp_path):
     try:
         assert hashlib.sha256(upload.read_bytes()).hexdigest() == report['sha256']
         assert report['launch_command'] == 'python ./' + upload.name
+        assert shlex.split(report['llm_launch_command']) == [
+            'python', './' + upload.name, '--llm-preset', 'qwen35-35b-a3b-uncensored-q6', '--connect',
+        ]
+        path = './koma-amd-' + report['sha256'][:12]
+        assert shlex.split(report['llm_benchmark_command']) == [
+            'python', path + '/scripts/benchmark_llm.py', '--work', path + '/koma-notebook-runtime',
+        ]
         help_text = subprocess.run([sys.executable, str(upload), '--help'], cwd=tmp_path, capture_output=True,
                                    env={**os.environ, 'PYTHONUTF8': '1'}, encoding='utf-8', check=True, timeout=15).stdout
         assert '--connect' in help_text and '--download-connections' in help_text
+        assert all(flag in help_text for flag in ('--llm-preset', '--template-file', '--llm-source', '--with-panel'))
         with zipfile.ZipFile(upload) as archive:
             assert archive.testzip() is None
             assert report['files'] == len(archive.namelist())
@@ -113,6 +121,7 @@ def test_default_bundle_runs_from_an_independent_directory(tmp_path):
     run(*checks[1:])
     assert '--max-gib' in run(*measure[1:], '--help')
     assert '--smoke-image' in run('notebooks/bootstrap.py', '--help')
+    assert '--work' in run('scripts/benchmark_llm.py', '--help')
     assert '--node' in run('scripts/verify_deployment.py', '--help')
     run('-c', ISOLATED_PROBE, *measure[2:])
 
@@ -129,6 +138,9 @@ root = Path.cwd().resolve()
 assert bootstrap.ROOT == measure_notebook.ROOT == root
 assert channel_for('amd', 'gpu')['backend'] == 'rocm'
 assert set(llm_presets.get_template('qwen3-8b')['smoke_tests']) == {'math', 'chinese', 'coding'}
+llm_id = 'qwen35-35b-a3b-uncensored-q6'
+shared = llm_presets.export_template(llm_id, root / 'shared.template.json')
+assert llm_presets.get_template(shared) == llm_presets.get_template(llm_id)
 # Exercise the exact printed command, stopping at the budget check without any download.
 with (patch.object(measure_notebook, 'enable_supervision'),
       patch.object(measure_notebook, 'Budget', side_effect=measure_notebook.StopRun('stop')) as budget):

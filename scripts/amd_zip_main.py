@@ -1,8 +1,9 @@
-"""Koma Studio AMD 生图启动包。首次运行会下载模型、安装依赖并生成一张自检图。"""
+"""Koma Studio AMD 启动包。默认部署生图，选择模型预设或 JSON 模板可独立部署大模型并自检。"""
 import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def _members(archive):
             raise ValueError('启动包包含非法路径、重复条目或特殊文件')
         names.add(name.casefold())
     if BOOTSTRAP not in archive.namelist():
-        raise ValueError('启动包缺少生图启动器')
+        raise ValueError('启动包缺少 Notebook 启动器')
     return archive.infolist()
 
 
@@ -74,19 +75,48 @@ def prepare(bundle):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+        epilog='示例：python koma-amd.zip --llm-preset qwen35-35b-a3b-uncensored-q6 --connect')
+    model = parser.add_mutually_exclusive_group()
+    model.add_argument('--llm-preset', metavar='ID', help='使用启动包内置的大模型预设')
+    model.add_argument('--template-file', type=Path, metavar='FILE', help='使用外部大模型模板 JSON 文件')
+    parser.add_argument('--llm-source', choices=('modelscope', 'hf-mirror', 'huggingface', 'url'),
+                        help='覆盖大模型模板首选下载源')
+    panel = parser.add_mutually_exclusive_group()
+    panel.add_argument('--with-panel', action='store_true', default=True, help='启动实例内工作台（默认）')
+    panel.add_argument('--no-panel', dest='with_panel', action='store_false', help='仅启动网关，跳过工作台')
     parser.add_argument('--connect', action='store_true', help='开启公网网关隧道并显示含密钥的连接码，仅在私人终端使用')
     parser.add_argument('--download-connections', type=int, default=128, choices=range(1, 129),
                         metavar='1..128', help='模型下载并发上限，默认 128')
     args = parser.parse_args()
+    if args.llm_preset is not None and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', args.llm_preset):
+        parser.error('大模型预设 ID 无效')
+    if args.llm_source and not (args.llm_preset or args.template_file):
+        parser.error('--llm-source 需要 --llm-preset 或 --template-file')
     os.umask(0o077)
     try:
+        if args.template_file:
+            # Resolve before switching to the extracted checkout. Keep the original file external.
+            args.template_file = args.template_file.expanduser().resolve()
+            if args.template_file.suffix.lower() != '.json' or not args.template_file.is_file():
+                parser.error('--template-file 需要已存在的 JSON 文件')
         root = prepare(Path(sys.argv[0]))
     except (ValueError, OSError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
-    command = [sys.executable, '-u', BOOTSTRAP, '--provider', 'amd', '--instance-type', 'gpu',
-               '--with-panel', '--builtin-models', '--model-source', 'huggingface',
-               '--download-connections', str(args.download_connections), '--smoke-image']
+    command = [sys.executable, '-u', BOOTSTRAP, '--provider', 'amd', '--instance-type', 'gpu']
+    if args.with_panel:
+        command.append('--with-panel')
+    if args.llm_preset:
+        command.extend(['--llm-preset', args.llm_preset])
+    elif args.template_file:
+        command.extend(['--template-file', str(args.template_file)])
+    else:
+        command.extend(['--builtin-models', '--model-source', 'huggingface'])
+    if args.llm_source:
+        command.extend(['--llm-source', args.llm_source])
+    command.extend(['--download-connections', str(args.download_connections)])
+    if not (args.llm_preset or args.template_file):
+        command.append('--smoke-image')
     if args.connect:
         command.extend(['--tunnel', '--print-token'])
     elif (root / RUNTIME / 'tunnel.json').exists():
