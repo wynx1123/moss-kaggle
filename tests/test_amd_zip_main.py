@@ -69,6 +69,18 @@ def test_llm_preset_skips_image_setup_and_reuses_private_workspace(tmp_path):
     assert existing.read_text() == 'keep'
 
 
+def test_tunnel_does_not_print_token_even_on_reconnect(tmp_path):
+    path, root = package(tmp_path)
+    for _ in range(2):
+        run(path, '--llm-preset', 'qwen35-35b-a3b-uncensored-q5', '--tunnel')
+        (root / 'koma-notebook-runtime/tunnel.json').write_text('keep')
+    calls = (root / 'koma-notebook-runtime/calls.jsonl').read_text().splitlines()
+    assert len(calls) == 2
+    for call in map(json.loads, calls):
+        assert call[-1] == '--tunnel' and '--print-token' not in call
+    run(path, '--connect', '--tunnel', expected=2)
+
+
 def test_external_template_resolved_before_changing_directories(tmp_path):
     path, root = package(tmp_path)
     template = tmp_path / '共享 模板' / 'example.template.json'

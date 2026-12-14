@@ -94,7 +94,7 @@ def build_bundle(output=None, *, root=ROOT, web_dist=None):
     unpacked = './koma-amd-' + digest[:12]
     return {'archive': str(destination), 'files': len(FILES), 'bytes': destination.stat().st_size,
             'sha256': digest, 'launch_command': launch,
-            'llm_launch_command': launch + ' --llm-preset qwen35-35b-a3b-uncensored-q6 --connect',
+            'llm_launch_command': launch + ' --llm-preset qwen35-35b-a3b-uncensored-q5 --connect',
             'llm_benchmark_command': f'python {unpacked}/scripts/benchmark_llm.py --work {unpacked}/koma-notebook-runtime',
             'command': COMMAND, 'civitai_web': web_ready}
 

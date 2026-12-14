@@ -90,7 +90,7 @@ def test_default_bundle_runs_from_an_independent_directory(tmp_path):
         assert hashlib.sha256(upload.read_bytes()).hexdigest() == report['sha256']
         assert report['launch_command'] == 'python ./' + upload.name
         assert shlex.split(report['llm_launch_command']) == [
-            'python', './' + upload.name, '--llm-preset', 'qwen35-35b-a3b-uncensored-q6', '--connect',
+            'python', './' + upload.name, '--llm-preset', 'qwen35-35b-a3b-uncensored-q5', '--connect',
         ]
         path = './koma-amd-' + report['sha256'][:12]
         assert shlex.split(report['llm_benchmark_command']) == [

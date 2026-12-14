@@ -76,7 +76,7 @@ def prepare(bundle):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-        epilog='示例：python koma-amd.zip --llm-preset qwen35-35b-a3b-uncensored-q6 --connect')
+        epilog='示例：python koma-amd.zip --llm-preset qwen35-35b-a3b-uncensored-q5 --connect')
     model = parser.add_mutually_exclusive_group()
     model.add_argument('--llm-preset', metavar='ID', help='使用启动包内置的大模型预设')
     model.add_argument('--template-file', type=Path, metavar='FILE', help='使用外部大模型模板 JSON 文件')
@@ -85,7 +85,9 @@ def main():
     panel = parser.add_mutually_exclusive_group()
     panel.add_argument('--with-panel', action='store_true', default=True, help='启动实例内工作台（默认）')
     panel.add_argument('--no-panel', dest='with_panel', action='store_false', help='仅启动网关，跳过工作台')
-    parser.add_argument('--connect', action='store_true', help='开启公网网关隧道并显示含密钥的连接码，仅在私人终端使用')
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument('--connect', action='store_true', help='开启公网网关隧道并显示含密钥的连接码，仅在私人终端使用')
+    connection.add_argument('--tunnel', action='store_true', help='开启公网网关隧道，仅将连接信息保存到私有文件')
     parser.add_argument('--download-connections', type=int, default=128, choices=range(1, 129),
                         metavar='1..128', help='模型下载并发上限，默认 128')
     args = parser.parse_args()
@@ -119,8 +121,10 @@ def main():
         command.append('--smoke-image')
     if args.connect:
         command.extend(['--tunnel', '--print-token'])
+    elif args.tunnel:
+        command.append('--tunnel')
     elif (root / RUNTIME / 'tunnel.json').exists():
-        parser.error('此目录已有公网隧道记录，已保留原服务。请核对平台隧道状态，继续远程接入请使用 --connect')
+        parser.error('此目录已有公网隧道记录，已保留原服务。请核对平台隧道状态，继续远程接入请使用 --connect 或 --tunnel')
     print(f'Koma Studio 工作目录 {root}', flush=True)
     return subprocess.run(command, cwd=root).returncode
 
