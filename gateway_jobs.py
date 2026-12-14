@@ -39,21 +39,26 @@ def attach_jobs(gateway):
         temporary.replace(destination)
         return state
 
-    original_generate = gateway.generate
+    def observe(generate, *, media=False):
+        async def observed_generate(*args, **kwargs):
+            job_id = CURRENT_JOB.get()
+            if job_id:
+                previous = kwargs.get('progress')
 
-    async def observed_generate(*args, **kwargs):
-        job_id = CURRENT_JOB.get()
-        if job_id:
-            previous = kwargs.get('progress')
+                def progress(event):
+                    # Never persist raw Comfy exceptions or provider messages.
+                    save(job_id, progress={k: v for k, v in event.items() if k != 'message'})
+                    if previous:
+                        previous(event)
+                    elif media:
+                        gateway.ENGINE_JOB.update(event)
+                kwargs['progress'] = progress
+            return await generate(*args, **kwargs)
+        return observed_generate
 
-            def progress(event):
-                save(job_id, progress=event)
-                if previous:
-                    previous(event)
-            kwargs['progress'] = progress
-        return await original_generate(*args, **kwargs)
-
-    gateway.generate = observed_generate
+    gateway.generate = observe(gateway.generate)
+    if hasattr(gateway, 'generate_media'):
+        gateway.generate_media = observe(gateway.generate_media, media=True)
 
     async def execute(job_id, body, protocol):
         token = CURRENT_JOB.set(job_id)

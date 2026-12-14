@@ -26,6 +26,8 @@ def attach(gateway, monkeypatch):
     # Isolate our optional routes and startup handlers per test.
     monkeypatch.setattr(gateway.app.router, 'routes', list(gateway.app.router.routes))
     monkeypatch.setattr(gateway.app.router, 'on_startup', list(gateway.app.router.on_startup))
+    monkeypatch.setattr(gateway, 'generate', gateway.generate)
+    monkeypatch.setattr(gateway, 'generate_media', gateway.generate_media)
     return plugin().attach_jobs(gateway)
 
 
@@ -39,6 +41,31 @@ def completed(client, job_id):
             return result
         time.sleep(0.01)
     raise AssertionError('GPU receipt did not complete')
+
+
+def test_h3_progress_and_result_survive_disconnected_client(services, monkeypatch, tmp_path):
+    gateway, _ = services
+    calls = []
+
+    async def generated(body, progress=None):
+        calls.append(body['mode'])
+        progress({'phase': 'sampling', 'current': 8, 'total': 20, 'percent': 40, 'message': 'private message'})
+        return {'images': [{'name': 'koma_1_1234abcd.mp4'}]}
+
+    monkeypatch.setattr(gateway, 'generate_media', generated)
+    monkeypatch.setattr(gateway, 'ENGINE_JOB', {})
+    monkeypatch.setenv('KOMA_EDGE_JOBS_DIR', str(tmp_path / 'jobs'))
+    attach(gateway, monkeypatch)
+    job_id = 'd' * 32
+    payload = {'id': job_id, 'protocol': 'media', 'body': {'job_type': 'video', 'mode': 't2v'}}
+    with TestClient(gateway.app) as client:
+        client.post('/koma-jobs', json=payload, headers=AUTH)
+        receipt = completed(client, job_id)
+        assert receipt['phase'] == 'complete' and receipt['result']['images'][0]['name'].endswith('.mp4')
+        assert receipt['progress'] == {'phase': 'sampling', 'current': 8, 'total': 20, 'percent': 40}
+        assert gateway.ENGINE_JOB['current'] == 8
+        assert client.post('/koma-jobs', json=payload, headers=AUTH).json() == receipt
+        assert calls == ['t2v']
 
 
 def test_gateway_jobs_are_idempotent_after_submit_response_is_discarded(services, monkeypatch, tmp_path):
