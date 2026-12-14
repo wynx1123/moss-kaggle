@@ -34,7 +34,7 @@ GUIDE = '''Koma Studio · AMD MiniMax H3 FL2VA 自托管模板
 
 1. 核对分享包的 SHA256，解压到本机私人目录。在 Linux 下可执行 sha256sum -c SHA256SUMS 核验文件。
 2. 在已启动的 AMD 实例私人 JupyterLab 目录上传 koma-amd-h3.ipynb，选择带 ROCm 版 PyTorch 的 Python 3.11+ 内核。确认平台允许公网调用后点击 Run All。首次下载约 51.5 GB 权重，支持最多 128 路并发和断点续传。每次运行默认使用 GPU 生成 256×256、22 帧、24 fps、2 步的短片，解码检查画面和音轨，验证公网网关身份及访问限制。
-3. 成功后私下下载 /workspace/koma-h3/node.json。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd。其他平台可在解压目录安装依赖 python -m pip install -r requirements.txt，再运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。工作台默认监听本机 127.0.0.1:8767，登录文件在 output/amd-h3/private/studio/panel-access.json。打开“视频”页面，输入提示词生成视频。
+3. 成功后私下下载 /workspace/koma-h3/node.json。本机需 Python 3.10+。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd，缺少依赖时脚本会自动在独立虚拟环境安装。也可将文件保存为 output/amd-h3/private/node.json 后双击脚本。其他平台可在解压目录安装依赖 python -m pip install -r requirements.txt，再运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。工作台默认监听本机 127.0.0.1:8767，登录文件在 output/amd-h3/private/studio/panel-access.json。打开“视频”页面，输入提示词生成视频。
 
 内核需预装匹配的 torch、torchvision 和 torchaudio。首次部署请在没有同名 ZIP 的私人目录运行。升级时请使用新目录，保持 WORK 不变以复用权重。正在运行的服务会继续使用原版本。
 
@@ -273,13 +273,13 @@ def deploy(encoded):
 def _document(payload: bytes, digest: str) -> dict:
     instructions = '''# Koma Studio · AMD MiniMax H3 FL2VA 视频部署
 
-在已启动的 AMD 实例私人 JupyterLab 目录中使用 Python 3.11+ ROCm 内核，确认平台支持该工作负载并允许公网访问，然后点击 Run All。内嵌 ZIP 经 SHA256 校验后将启动 H3 FL2VA 自托管部署，模型文件最多 128 路下载。
+在已启动的 AMD 实例上进入新的私人 JupyterLab 目录，选择预装匹配的 torch、torchvision 和 torchaudio 的 Python 3.11+ ROCm 内核。确认平台支持该工作负载并允许公网访问，然后点击 Run All。内嵌 ZIP 经 SHA256 校验后将启动 H3 FL2VA INT8 ConvRot 自托管部署，模型文件最多 128 路下载。
 
 首次下载约 51.5 GB 权重。每次运行都会使用 GPU 生成一段 256×256、22 帧、24 fps、2 步的自检视频，解码验证画面及音轨，并校验公网网关身份与访问限制。自检只确认流程可运行，画质取决于实际生成参数。
 
 首次部署可设置 TEMPLATE_FILE 指向网页导出的 H3 文生视频参数 JSON。默认工作目录 WORK 为 /workspace/koma-h3，请重用原目录以保留缓存。默认 PRINT_TOKEN = False，需要在私人会话查看连接码时可显式改为 True。连接码、node.json、实例地址和运行日志都应保密。
 
-部署完成后私下下载提示路径中的 node.json。在本机解压分享包并安装 requirements.txt 依赖。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd，或运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。云端无法回连自己的公网地址时，公网接入待本机验证。连接器始终先核对实例身份、匿名拒绝和授权访问。登录本机 127.0.0.1:8767 的工作台，在“视频”页导入参数并输入提示词。
+部署完成后私下下载提示路径中的 node.json。在装有 Python 3.10+ 的本机解压分享包。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd，缺少依赖时脚本会自动在独立虚拟环境安装。其他平台先运行 python -m pip install -r requirements.txt，再运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。云端无法回连自己的公网地址时，公网接入待本机验证。连接器始终先核对实例身份、匿名拒绝和授权访问。登录本机 127.0.0.1:8767 的工作台，在“视频”页选择预设或导入参数，输入提示词即可生成。
 
 分享时使用未经运行的原始 Notebook 或 share ZIP。不要分享节点密钥、运行日志或生成视频。请遵守所用权重及上游代码的许可条件。'''
     encoded = base64.b64encode(payload).decode('ascii')
