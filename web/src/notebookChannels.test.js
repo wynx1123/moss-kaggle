@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  notebookChannels, llmTemplates, imageTemplates, modelTemplateBytes, platformTemplates, platformRecipeOptions, recipeExposesGateway, channelDraft, importedNode,
+  notebookChannels, llmTemplates, imageTemplates, modelTemplateBytes, notebookLaunchDefaults, platformTemplates, platformRecipeOptions, recipeExposesGateway, channelDraft, importedNode,
   decodeConnectionInput, buildBootstrapCommand, buildLocalRunnerCommand, buildColabCommand, templateToEngineLlm,
 } from './notebookChannels.js';
 
@@ -13,6 +13,13 @@ test('four platform presets keep AMD RAM separate from unknown VRAM', () => {
   assert.equal(channelDraft(amd).managed, false);
 });
 
+test('AMD deployment picker opens on chat with the configured Q5 default', () => {
+  assert.deepEqual(notebookLaunchDefaults('amd'), { mode: 'chat', llmPreset: 'qwen35-35b-a3b-uncensored-q5' });
+  assert.deepEqual(notebookLaunchDefaults('amd', { id: 'qwen35-35b-a3b-uncensored-q6' }),
+    { mode: 'chat', llmPreset: 'qwen35-35b-a3b-uncensored-q6' });
+  assert.deepEqual(notebookLaunchDefaults('modelscope'), { mode: 'image', llmPreset: 'qwen3-8b' });
+});
+
 test('the AMD public Qwen recipe preserves Q6 / Q5, embeds the manifest and enables authenticated handoff', () => {
   const platform = platformTemplates.find(p => p.id === 'amd:gpu');
   const channel = notebookChannels.find(c => c.provider === 'amd');
@@ -21,10 +28,13 @@ test('the AMD public Qwen recipe preserves Q6 / Q5, embeds the manifest and enab
   assert.equal(recipeExposesGateway(platform, platform.recipes.find(r => r.id === 'amd-qwen4-512k-mtp')), false);
   assert.equal(recipeExposesGateway(platform, { kind: 'llm' }), false);
   const options = platformRecipeOptions(platform, recipe);
-  assert.equal(options.llmPreset, 'qwen35-35b-a3b-uncensored-q6');
-  for (const id of [options.llmPreset, 'qwen35-35b-a3b-uncensored-q5']) {
+  assert.equal(platform.default_options.llmPreset, 'qwen35-35b-a3b-uncensored-q5');
+  assert.equal(options.llmPreset, 'qwen35-35b-a3b-uncensored-q5');
+  assert.equal(recipe.default_options.llmPreset, options.llmPreset);
+  for (const id of [options.llmPreset, 'qwen35-35b-a3b-uncensored-q6']) {
     const template = llmTemplates.find(t => t.id === id);
     assert.ok(template.platforms.includes('amd:gpu'));
+    assert.deepEqual(template.verified_platforms, ['amd:gpu']);
     const cmd = buildBootstrapCommand(channel, { ...options, template });
     assert.match(cmd, /--provider amd --instance-type gpu --tunnel --with-panel --template-file "\$tpl"/);
     assert.match(cmd, /--llm-source hf-mirror --download-connections 128 --print-token/);
@@ -32,6 +42,7 @@ test('the AMD public Qwen recipe preserves Q6 / Q5, embeds the manifest and enab
     const encoded = cmd.match(/printf %s (\S+) \| base64 -d/)[1];
     const model = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
     assert.equal(model.id, id);
+    assert.equal(model.verified_platforms, undefined);
     assert.equal(model.revision, template.revision);
     assert.deepEqual(model.files, template.files);
     const manual = buildBootstrapCommand(channel, { llmPreset: id, printToken: false });

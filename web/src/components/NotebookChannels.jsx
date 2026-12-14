@@ -6,6 +6,7 @@ import {
   notebookChannels,
   llmTemplates,
   modelTemplateBytes,
+  notebookLaunchDefaults,
   imageTemplates,
   notebookChannel,
   decodeConnectionInput,
@@ -28,8 +29,9 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
   const [autoSync, setAutoSync] = useState(deployment?.autoSync ?? true);
   const [tunnel, setTunnel] = useState(deployment?.tunnel === true);
   const [withPanel, setWithPanel] = useState(deployment?.withPanel ?? true);
-  const [mode, setMode] = useState(deployment?.template ? 'chat' : 'image');
-  const [llmPreset, setLlmPreset] = useState(deployment?.template?.id || (provider === 'amd' ? 'qwen35-35b-a3b-uncensored-q6' : 'qwen3-8b'));
+  const defaults = notebookLaunchDefaults(provider, deployment?.template);
+  const [mode, setMode] = useState(defaults.mode);
+  const [llmPreset, setLlmPreset] = useState(defaults.llmPreset);
   const [smoke, setSmoke] = useState(!deployment?.noSmoke);
   const [withLlm, setWithLlm] = useState(false);
   const [showCommand, setShowCommand] = useState(false);

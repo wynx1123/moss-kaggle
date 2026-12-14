@@ -43,6 +43,14 @@ export function modelTemplateBytes(template) {
   return (template?.files || []).reduce((sum, file) => sum + file.size, template?.mmproj?.size || 0);
 }
 
+export function notebookLaunchDefaults(provider, template) {
+  const amd = provider === 'amd' && platformTemplates.find(platform => platform.id === 'amd:gpu');
+  return {
+    mode: template || amd ? 'chat' : 'image',
+    llmPreset: template?.id || amd?.default_options?.llmPreset || 'qwen3-8b',
+  };
+}
+
 export const providerLabels = {
   kaggle: 'Kaggle', colab: 'Colab', modelscope: '魔搭 ModelScope',
   amd: 'AMD Radeon Cloud', local: '本地运行', external: '外部 API',

@@ -106,12 +106,13 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
           ? tpl.platforms
           : ['modelscope:cpu', 'modelscope:gpu', 'amd:gpu', 'local:any'],
         capabilities: tpl.capabilities || ['chat'],
-        verified: !tpl._custom && tpl.id === 'qwen4-amd-verified',
+        verified: !tpl._custom && (tpl.id === 'qwen4-amd-verified' || tpl.verified_platforms?.includes('amd:gpu'))
+          && (selectedPlatform === 'all' || selectedPlatform === 'amd:gpu'),
         defaultPresetId: tpl.id,
       });
     }
     return items;
-  }, [allModels]);
+  }, [allModels, selectedPlatform]);
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -440,7 +441,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
               >
                 <div className="ms-tpl-item-top">
                   <strong>{entry.title}</strong>
-                  <span className={entry.verified ? 'ms-tpl-verified-pill' : 'ms-tpl-verified-pill pending'}>{entry.verified ? '● 已通过' : '○ 待实机验收'}</span>
+                  <span className={entry.verified ? 'ms-tpl-verified-pill' : 'ms-tpl-verified-pill pending'}>{entry.verified ? (tpl ? '● AMD 已通过' : '● 已通过') : '○ 待实机验收'}</span>
                 </div>
                 <div className="ms-tpl-item-sub">{entry.subtitle}</div>
                 <div className="ms-tpl-item-tags">
@@ -466,7 +467,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
             <div className="ms-tpl-wb-head">
               <div>
                 <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <span className={activeEntry.verified ? 'ms-tpl-verified-pill' : 'ms-tpl-verified-pill pending'}>{activeEntry.verified ? '● 已通过验证' : '○ 待实机验收'}</span>
+                  <span className={activeEntry.verified ? 'ms-tpl-verified-pill' : 'ms-tpl-verified-pill pending'}>{activeEntry.verified ? (activeEntry.template ? '● AMD 已通过验证' : '● 已通过验证') : '○ 待实机验收'}</span>
                   {resolvedModelTemplate?.mmproj && (
                     <span className="ms-tag ms-tag-accent"><Eye size={11} style={{ marginRight: 3, verticalAlign: -1 }} />含视觉投影 mmproj</span>
                   )}

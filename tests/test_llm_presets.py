@@ -30,7 +30,8 @@ def test_qwen35_amd_presets_round_trip_without_connection_data(tmp_path, suffix,
     amd = next(p for p in platforms['platforms'] if p['id'] == 'amd:gpu')
     recipe = next(r for r in amd['recipes'] if r['id'] == 'amd-qwen35-35b-a3b')
     options = recipe['default_options']
-    assert options['llmPreset'] == recipe['default_preset'] in llm_presets.PRESETS
+    assert amd['default_options']['llmPreset'] == recipe['default_preset'] == options['llmPreset']
+    assert recipe['default_preset'] == 'qwen35-35b-a3b-uncensored-q5'
     assert options['llmOnly'] and options['tunnel'] and options['downloadConnections'] == 128
 
 

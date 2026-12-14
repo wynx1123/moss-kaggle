@@ -167,25 +167,25 @@
         "withPanel": false,
         "llmOnly": false,
         "builtinModels": false,
-        "llmPreset": "qwen3.5-9b-vision"
+        "llmPreset": "qwen35-35b-a3b-uncensored-q5"
       },
       "recipes": [
         {
           "id": "amd-qwen35-35b-a3b",
-          "title": "AMD 48G · Qwen3.5-35B-A3B 无审查 · 公网接入",
+          "title": "AMD 48G · Qwen3.5-35B-A3B 无审查 · Q5 速度优先 · 公网接入",
           "kind": "llm",
           "verified": false,
-          "default_preset": "qwen35-35b-a3b-uncensored-q6",
-          "summary": "使用 HauhauCS Aggressive Q6_K 单文件，64K 上下文，128 路下载。自检后生成带鉴权的 HTTPS 节点连接码。",
+          "default_preset": "qwen35-35b-a3b-uncensored-q5",
+          "summary": "HauhauCS Aggressive 在 AMD 实测 Q5_K_M 约 94 tokens/s，Q6_K 约 89 tokens/s。两档均通过 6/6 基础检查。64K 上下文、128 路下载，自检后生成带鉴权的 HTTPS 节点连接码。",
           "entrypoint": "notebooks/bootstrap.py",
-          "notes": "在已有实例上运行。可切换至 Q5_K_M 节省显存。请只分享模型模板，连接码和节点文件含私钥。",
+          "notes": "在已有实例上运行。默认 Q5_K_M 速度优先，可在模型预设中选择 Q6_K 精度优先。真机测速受实例负载影响。请只分享模型模板，连接码和节点文件含私钥。",
           "default_options": {
             "autoSync": true,
             "tunnel": true,
             "withPanel": true,
             "llmOnly": true,
             "builtinModels": false,
-            "llmPreset": "qwen35-35b-a3b-uncensored-q6",
+            "llmPreset": "qwen35-35b-a3b-uncensored-q5",
             "llmSource": "hf-mirror",
             "downloadConnections": 128
           }
