@@ -171,6 +171,26 @@
       },
       "recipes": [
         {
+          "id": "amd-qwen35-35b-a3b",
+          "title": "AMD 48G · Qwen3.5-35B-A3B 无审查 · 公网接入",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen35-35b-a3b-uncensored-q6",
+          "summary": "使用 HauhauCS Aggressive Q6_K 单文件，64K 上下文，128 路下载。自检后生成带鉴权的 HTTPS 节点连接码。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "在已有实例上运行。可切换至 Q5_K_M 节省显存。请只分享模型模板，连接码和节点文件含私钥。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": true,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen35-35b-a3b-uncensored-q6",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
           "id": "amd-gpu-moss-image",
           "title": "AMD Radeon Cloud · MOSS INT8 8 步生图一键部署",
           "kind": "image",

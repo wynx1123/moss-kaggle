@@ -2,6 +2,84 @@
   "version": 1,
   "default_template": "qwen3.5-4b-vision",
   "templates": {
+    "qwen35-35b-a3b-uncensored-q6": {
+      "id": "qwen35-35b-a3b-uncensored-q6",
+      "title": "Qwen3.5-35B-A3B Uncensored · Q6_K · 64K",
+      "description": "HauhauCS Aggressive 中文与代码对话，单文件 Q6_K，使用 AMD ROCm 全层卸载。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "HauhauCS/Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive",
+      "revision": "f34c1414c2f9a3629187098bdf0e90c85f5034f5",
+      "model": "qwen3.5-35b-a3b-uncensored-q6",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 65536,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "文本模式，单槽，Q8 KV 与 Flash Attention。无审查为权重发布者的版本名称。",
+      "files": [
+        {
+          "filename": "Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive-Q6_K.gguf",
+          "size": 28514152512,
+          "sha256": "9cb8602697b7b31826ca84caa8eb67b0aefde8d52698551bf902577cb1d11542"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen35-35b-a3b-uncensored-q5": {
+      "id": "qwen35-35b-a3b-uncensored-q5",
+      "title": "Qwen3.5-35B-A3B Uncensored · Q5_K_M · 64K",
+      "description": "HauhauCS Aggressive 中文与代码对话，单文件 Q5_K_M，使用 AMD ROCm 全层卸载。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "HauhauCS/Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive",
+      "revision": "f34c1414c2f9a3629187098bdf0e90c85f5034f5",
+      "model": "qwen3.5-35b-a3b-uncensored-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 65536,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "文本模式，单槽，Q8 KV 与 Flash Attention。无审查为权重发布者的版本名称。",
+      "files": [
+        {
+          "filename": "Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive-Q5_K_M.gguf",
+          "size": 24764782656,
+          "sha256": "f015f2041f3a832cf0dff966a4aaecb6c8f4957f313012e6daa6ad3dea84d752"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
     "qwen3.5-4b-vision": {
       "id": "qwen3.5-4b-vision",
       "title": "Qwen3.5-4B IQ4_NL (Lightweight Local / Multimodal)",

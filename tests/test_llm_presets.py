@@ -15,6 +15,25 @@ from test_regressions import services
 PAYLOAD = bytes(range(256)) * 4096
 
 
+@pytest.mark.parametrize('suffix,quant', [('q6', 'Q6_K'), ('q5', 'Q5_K_M')])
+def test_qwen35_amd_presets_round_trip_without_connection_data(tmp_path, suffix, quant):
+    name = 'qwen35-35b-a3b-uncensored-' + suffix
+    tpl = llm_presets.get_template(name)
+    assert tpl['repo'] == 'HauhauCS/Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive'
+    assert len(tpl['revision']) == 40 and tpl['files'][0]['filename'].endswith(quant + '.gguf')
+    assert tpl['context_length'] == 65536 and tpl['gpu_layers'] == 999
+    assert tpl['smoke_tests'] == ['chinese', 'math', 'coding']
+    path = llm_presets.export_template(name, tmp_path / 'model.json')
+    assert llm_presets.get_template(path) == tpl
+    assert 'api_key' not in path.read_text(encoding='utf-8')
+    platforms = json.loads((llm_presets.TEMPLATES_PATH.parent / 'platform_templates.json').read_text(encoding='utf-8'))
+    amd = next(p for p in platforms['platforms'] if p['id'] == 'amd:gpu')
+    recipe = next(r for r in amd['recipes'] if r['id'] == 'amd-qwen35-35b-a3b')
+    options = recipe['default_options']
+    assert options['llmPreset'] == recipe['default_preset'] in llm_presets.PRESETS
+    assert options['llmOnly'] and options['tunnel'] and options['downloadConnections'] == 128
+
+
 def test_verified_amd_template_uses_512k_and_mtp():
     template = llm_presets.get_template(Path(__file__).parents[1] / 'notebooks/qwen4_amd_verified.json')
     assert template['context_length'] == 524288
