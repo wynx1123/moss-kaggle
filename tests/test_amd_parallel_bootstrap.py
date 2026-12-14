@@ -1,5 +1,6 @@
 """Exercise bootstrap's AMD cold path with no real model, compiler or network."""
 import asyncio
+import builtins
 import json
 import os
 import sys
@@ -41,6 +42,62 @@ def run_bootstrap(tmp_path, monkeypatch):
         return started
 
     return run
+
+
+def _stub_bootstrap_llm_runtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(start_llm, 'install', lambda *args, **kwargs: tmp_path / 'llama-server')
+
+    async def download(*args, **kwargs):
+        return {'model': 'test-model'}
+
+    monkeypatch.setattr(bootstrap, 'prepare', download)
+
+
+def test_llm_only_installs_requirements_when_gateway_pydantic_api_is_missing(
+        monkeypatch, run_bootstrap, tmp_path):
+    import fastapi, httpx, pydantic, uvicorn  # noqa: F401
+
+    pip_calls = []
+    monkeypatch.setattr(bootstrap.subprocess, 'run',
+                        lambda command, **kwargs: pip_calls.append((command, kwargs)))
+    original_import = builtins.__import__
+
+    def missing_gateway_api(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == 'pydantic' and 'model_validator' in fromlist:
+            raise ImportError("cannot import name 'model_validator' from 'pydantic'")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, '__import__', missing_gateway_api)
+    _stub_bootstrap_llm_runtime(monkeypatch, tmp_path)
+
+    run_bootstrap()
+
+    assert len(pip_calls) == 1
+    command, options = pip_calls[0]
+    assert command == [sys.executable, '-m', 'pip', 'install', '-r',
+                       str(bootstrap.ROOT / 'requirements.txt'), '-c',
+                       str(tmp_path / 'torch-constraints.txt')]
+    assert options['check'] is True
+    assert options['env']['KOMA_LLM_ONLY'] == '1'
+
+
+def test_llm_only_skips_install_when_gateway_dependencies_are_ready(
+        monkeypatch, run_bootstrap, tmp_path):
+    try:
+        import fastapi, httpx, multipart, PIL, requests, imageio_ffmpeg, websockets, uvicorn  # noqa: F401
+        from pydantic import (BeforeValidator, ConfigDict, StrictBool, StrictStr,
+                              ValidationError, model_validator)  # noqa: F401
+    except ImportError:
+        pytest.skip('LLM gateway dependencies are not installed in this test environment')
+
+    pip_calls = []
+    monkeypatch.setattr(bootstrap.subprocess, 'run',
+                        lambda command, **kwargs: pip_calls.append((command, kwargs)))
+    _stub_bootstrap_llm_runtime(monkeypatch, tmp_path)
+
+    run_bootstrap()
+
+    assert pip_calls == []
 
 
 @pytest.mark.parametrize('vram', [46, 47, 47.98])

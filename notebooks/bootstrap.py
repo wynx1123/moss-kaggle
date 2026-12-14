@@ -344,6 +344,8 @@ def _run(args):
     if args.llm_only:
         try:
             import fastapi, httpx, uvicorn  # noqa: F401
+            from pydantic import (BeforeValidator, ConfigDict, StrictBool, StrictStr,
+                                  ValidationError, model_validator)  # noqa: F401
             if preset_ref:
                 import multipart, PIL, requests, imageio_ffmpeg, websockets  # noqa: F401
         except ImportError:
