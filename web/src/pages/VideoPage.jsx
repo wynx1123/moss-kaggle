@@ -6,6 +6,7 @@ import { getVideoCapabilities, snap32, snapFrameCount, framesToSeconds, secondsT
 import { buildMediaSnapshot } from '../mediaJobs.js';
 import { formatDuration, isVideoMedia, mediaReference } from '../mediaUtils.js';
 import { H3_INPUTS, exportVideoConfig, importVideoConfig, matchingVideoWorkflows, onlyH3Workflow, textToVideoDefaults, videoProbeStatus } from '../videoConfig.js';
+import { h3RenderPresets } from '../videoTemplates.js';
 
 const RULES = getVideoCapabilities();
 const DEFAULT = { job_type:'video', mode:'ref2v', profile:'minimax-h3', width:512, height:896, frames:124, fps:24, prompt:'', negative_prompt:'', motion_strength:0.5, tail_frames:5, overlap_frames:5, vae_tiling:true, offload:true, vram_gb:'', wf:'', bindings:'', seed:'', steps:20, cfg_scale:3, scale:2, target_mode:'scale', target_short_edge:2048, denoise:0, color_correction:'wavelet', tile_size:512, batch_size:5, keyframe_prompts:[] };
@@ -140,6 +141,11 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
     const workflow=h3Workflows.find(item=>item.name===name);
     if (workflow) setForm(previous=>({...previous,...textToVideoDefaults(workflow),wf:name,bindings:''}));
   };
+  const applyRenderPreset = settings => {
+    awaitingDefaults.current=false;
+    setSeconds(''); setError('');
+    setForm(previous => ({ ...previous, ...settings }));
+  };
   const changeProfile = id => {
     const next=RULES.profiles.find(item=>item.id===id);
     setForm(previous=>({...previous,profile:id,fps:next.fps.includes(Number(previous.fps))?Number(previous.fps):next.fps[0],frames:snapFrameCount(Math.max(1,Math.min(4096,Number(previous.frames)||next.min_frames)),id)}));
@@ -238,6 +244,18 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
         <section className="ms-card ms-stack"><div className="ms-card-head"><h3><SlidersHorizontal size={16}/> {form.job_type==='video'?'时长与画幅':'精修参数'}</h3><span className="ms-tag">02 / 参数</span></div>
           {form.job_type==='video'?<>
             <label className="ms-label" htmlFor="video-profile">模型约束</label><select id="video-profile" className="ms-select" disabled={textToVideo} value={form.profile} onChange={event=>changeProfile(event.target.value)}>{RULES.profiles.map(item=><option key={item.id} value={item.id}>{textToVideo && item.id==='minimax-h3'?'MiniMax H3 FL2VA · 自托管':item.name}{item.id==='ltx-video'?' · v0.9.x':''}</option>)}</select>
+            {textToVideo && form.profile==='minimax-h3' && <div className="ms-seg" role="group" aria-label="H3 生成预设">
+              {h3RenderPresets.map(({ label, settings, measuredSeconds }) => {
+                const active = Object.entries(settings).every(([key, value]) => Number(form[key]) === value);
+                return <button key={label} type="button" className={'ms-seg-btn' + (active ? ' active' : '')}
+                  aria-label={label} aria-pressed={active} disabled={busy==='submit'}
+                  onClick={() => applyRenderPreset(settings)} style={{ flex:1, flexDirection:'column', padding:'8px 4px' }}>
+                  <strong>{label}</strong>
+                  <span>{settings.width}×{settings.height} · {settings.frames} 帧</span>
+                  <span>{settings.steps} 步 · AMD 实测 {Math.round(measuredSeconds)} 秒</span>
+                </button>;
+              })}
+            </div>}
             <div className="ms-media-fields">{field('width','宽度',{min:32,max:8192,step:32})}{field('height','高度',{min:32,max:8192,step:32})}</div>
             <div className="ms-row"><button className="ms-chip" type="button" onClick={()=>{try{patch('width',snap32(Number(form.width)));patch('height',snap32(Number(form.height)));}catch(failure){setError(failure.message);}}}>对齐到 32 倍数</button>{[[512,896],[768,1280],[1280,704]].map(([width,height])=><button className="ms-chip" type="button" key={width} onClick={()=>{patch('width',width);patch('height',height);}}>{width}×{height}</button>)}</div>
             <div className="ms-media-fields">{field('frames','单段帧数',{min:profile.min_frames,max:textToVideo?3600:4096,step:profile.frame_step})}<label>帧率<select className="ms-select" value={form.fps} onChange={event=>patch('fps',Number(event.target.value))}>{profile.fps.map(fps=><option key={fps} value={fps}>{fps} fps</option>)}</select></label></div>

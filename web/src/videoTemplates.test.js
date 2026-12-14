@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import h3 from '../../workflows/minimax-h3-t2v.manifest.json' with { type: 'json' };
-import { importVideoConfig } from './videoConfig.js';
-import { videoTemplates } from './videoTemplates.js';
+import { exportVideoConfig, importVideoConfig } from './videoConfig.js';
+import { h3RenderPresets, videoTemplates } from './videoTemplates.js';
 
 test('H3 deployment uses the independent AMD package and pinned INT8 weights', () => {
   const entry = videoTemplates.find(item => item.key === 'video:minimax-h3-t2v');
@@ -32,4 +32,19 @@ test('H3 catalog download is a portable VideoPage config with manifest defaults'
   assert.equal(entry.filename, 'koma-minimax-h3.video.json');
   assert.deepEqual(importVideoConfig(JSON.stringify(entry.config)), { ...defaults, mode: 't2v' });
   assert.doesNotMatch(JSON.stringify(entry.config), /prompt|seed|api_key|bindings|node|url|gguf/i);
+});
+
+test('H3 quality presets only replace five portable render fields and keep the active draft', () => {
+  const runtime = h3.model_profiles.int8_convrot_candidate.runtime_check;
+  const draft = { profile:'minimax-h3', mode:'t2v', seed:'18446744073709551615', prompt:'rain', wf:'custom-h3' };
+  assert.deepEqual(h3RenderPresets.map(item => item.label), ['快速预览', '默认画质']);
+  let form = draft;
+  for (const [index, { settings, measuredSeconds }] of h3RenderPresets.entries()) {
+    const source = index === 0 ? runtime.preview_render : h3.default_parameters;
+    const { width, height, frames, fps, steps } = source;
+    form = { ...form, ...settings };
+    assert.deepEqual(form, { ...draft, width, height, frames, fps, steps });
+    assert.deepEqual(importVideoConfig(exportVideoConfig(form)), { profile:draft.profile, mode:draft.mode, ...settings });
+    assert.equal(measuredSeconds, (index === 0 ? runtime.preview_render : runtime.default_render).comfyui_seconds);
+  }
 });

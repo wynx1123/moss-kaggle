@@ -4,6 +4,17 @@ import { exportVideoConfig } from './videoConfig.js';
 // Match the profile installed by notebooks/amd_h3.py. Keep verification tied
 // to the deployed precision, independent of other candidate weight sets.
 const weights = h3.model_profiles.int8_convrot_candidate;
+const { preview_render, default_render } = weights.runtime_check;
+// Keep the user's seed, workflow and prompt intact when switching quality.
+function renderPreset(label, { width, height, frames, fps, steps }, benchmark) {
+  return { label, settings: { width, height, frames, fps, steps }, measuredSeconds: benchmark.comfyui_seconds };
+}
+
+export const h3RenderPresets = [
+  renderPreset('快速预览', preview_render, preview_render),
+  renderPreset('默认画质', h3.default_parameters, default_render),
+];
+
 export const videoTemplates = [{
   key: 'video:' + h3.id,
   kind: 'video',
