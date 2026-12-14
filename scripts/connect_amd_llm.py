@@ -207,6 +207,8 @@ def panel_environment(node: dict, work: Path, *, source_env: dict[str, str] | No
     env, _ = panel_env_for(work, node['url'], node['api_key'], provider='amd', base_env=base_env,
                            disable_queue_worker=not h3)
     panel_data = work / 'panel-data'
+    if h3:
+        env['KOMA_VIDEO_MODEL'] = H3_MODEL
     env.update({
         'KOMA_KERNEL': 'amd:gpu',
         'KOMA_FORCE_PROVIDER': '1',

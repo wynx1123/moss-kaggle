@@ -158,6 +158,7 @@ def test_h3_connector_verifies_protected_workflow_and_enables_queue(tmp_path, mo
     assert [r.headers.get('authorization') for r in calls] == [None] * 3 + ['Bearer ' + KEY]
     work = connect.prepare_work(tmp_path / 'video')
     env, _ = connect.panel_environment(node, work, source_env={'KOMA_DISABLE_QUEUE_WORKER': '1'}, h3=True)
+    assert env['KOMA_VIDEO_MODEL'] == connect.H3_MODEL
     assert env.get('KOMA_DISABLE_QUEUE_WORKER') != '1' and env['KOMA_GATEWAY_KEY'] == KEY
 
 
