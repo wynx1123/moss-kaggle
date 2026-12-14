@@ -39,7 +39,14 @@ export function validateMediaSnapshot(raw){
   result.reference_images=(raw.reference_images||[]).map(value=>validateAsset(value,{imageOnly:true}));
   if(raw.source_media!==undefined)result.source_media=validateAsset(raw.source_media);
   if(raw.job_type==='video'){
-    result.mode=raw.mode||'ref2v';if(!['ref2v','storyboard','continuation'].includes(result.mode))fail('视频生成模式无效');
+    result.mode=raw.mode||'ref2v';if(!['t2v','ref2v','storyboard','continuation'].includes(result.mode))fail('视频生成模式无效');
+    if(result.mode==='t2v'){
+      if(result.profile!=='minimax-h3'||result.reference_images.length||result.source_media||result.parent_id)fail('纯文生视频仅支持无参考素材的 MiniMax H3 工作流');
+      if(result.frames>3600)fail('MiniMax H3 节点最多接受 3600 帧');
+      if(result.operation!==undefined&&result.operation!=='t2v')fail('纯文生视频的操作类型应为 t2v');
+      if(result.negative_prompt||result.cfg_scale!==undefined&&result.cfg_scale!==1||result.vae_tiling||result.offload||result.loras?.length)fail('当前纯文生视频工作流不支持负面提示、CFG、VAE 分块、Offload 或 LoRA');
+      result.operation='t2v';
+    }
     if(result.mode==='ref2v'&&result.reference_images.length!==1)fail('参考生视频需要一张参考图');
     if(result.mode==='storyboard'&&(result.reference_images.length<2||result.reference_images.length>6))fail('关键帧模式需要 2–6 张参考图');
     if(result.mode==='continuation'){validateAsset(result.source_media,{videoOnly:true});}

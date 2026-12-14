@@ -19,9 +19,11 @@ from video_support import (MAX_MEDIA_BYTES, MIMES, MediaError, capabilities, con
                            extract_frames, new_name, probe, stitch)
 from workflow_support import normalize_workflow, workflow_hash
 try:
-    from panel.video_constraints import validate_video_request
+    from panel.video_constraints import validate_h3_text_video, validate_video_request
 except ModuleNotFoundError:
-    from video_constraints import validate_video_request
+    from video_constraints import validate_h3_text_video, validate_video_request
+
+H3_T2V_INPUTS = {'prompt', 'width', 'height', 'frames', 'fps', 'steps', 'seed'}
 
 SEMANTICS = {'prompt', 'negative_prompt', 'width', 'height', 'frames', 'fps', 'seed',
              'steps', 'cfg_scale', 'reference_images', 'source_media', 'tail_images', 'end_image',
@@ -68,6 +70,10 @@ def infer_bindings(graph, info):
             if key not in schema:
                 continue
             if schema[key][0] == 'IMAGE' and node['class_type'] != 'LoadImage':
+                # The final video mux consumes decoded frames here. Its image
+                # input is an internal pipeline link, never a user reference.
+                if node['class_type'] == 'CreateVideo' and key == 'images':
+                    continue
                 semantic = ('end_image' if key in ('end_image', 'last_image', 'last_frame') else
                             'tail_images' if node['class_type'] in ('LTXVAddGuide', 'MiniMaxH3AddGuide') else 'reference_images')
                 result.setdefault(semantic, []).append({'node_id': nid, 'input': key})
@@ -75,7 +81,7 @@ def infer_bindings(graph, info):
             if isinstance(value, list):
                 continue
             semantic = ALIASES.get(key, key)
-            if key in ('text', 'prompt'):
+            if key in ('text', 'prompt') and node['class_type'] != 'MiniMaxH3ImageToVideo':
                 title = (str(node.get('_meta', {}).get('title', '')) + str(value)).lower()
                 semantic = 'negative_prompt' if 'negative' in title or '负' in title else 'prompt'
             if node['class_type'] == 'LoadImage' and key == 'image':
@@ -88,7 +94,27 @@ def infer_bindings(graph, info):
             result['tail_images'] = [{'node_id': nid, 'input': 'image'}]
     if loaders and not result.get('reference_images') and not result.get('tail_images'):
         result['reference_images'] = loaders
+    if is_h3_text_video(graph, result):
+        # BasicScheduler.denoise stays fixed at 1.0 for text generation.
+        result = {key: entries for key, entries in result.items() if key in H3_T2V_INPUTS}
     return result
+
+
+def is_h3_text_video(graph, bindings):
+    if any(bindings.get(key) for key in ('reference_images', 'end_image', 'tail_images', 'source_media')):
+        return False
+    h3_nodes = [node for node in graph.values() if node['class_type'] == 'MiniMaxH3ImageToVideo']
+    return bool(h3_nodes) and all(not {'first_frame', 'last_frame'}.intersection(node['inputs']) for node in h3_nodes)
+
+
+def numeric_defaults(graph, bindings):
+    defaults = {}
+    for key in (H3_T2V_INPUTS - {'prompt'}).intersection(bindings):
+        entry = bindings[key][0]
+        value = graph[entry['node_id']]['inputs'].get(entry['input'])
+        if type(value) in (int, float):
+            defaults[key] = value
+    return defaults
 
 
 def checked_bindings(graph, info, value):
@@ -189,8 +215,13 @@ def validate_job(body):
             raise MediaError('精修需要来源媒体')
     else:
         mode = body.get('mode', 'ref2v')
-        if mode not in ('ref2v', 'storyboard', 'continuation'):
+        if mode not in ('t2v', 'ref2v', 'storyboard', 'continuation'):
             raise MediaError('未知视频模式')
+        if mode == 't2v':
+            try:
+                validate_h3_text_video(body)
+            except ValueError as exc:
+                raise MediaError(str(exc)) from None
         if mode == 'ref2v' and not 1 <= len(names) <= 3:
             raise MediaError('Ref2V 需要 1–3 张参考图')
         if mode == 'storyboard' and not 2 <= len(names) <= 6:
@@ -311,8 +342,13 @@ def attach_media(gateway):
         try:
             meta = await bounded_thread(probe, path)
             result = {**meta, 'name': path.name, 'url': '/files/' + path.name,
-                      'parent_id': body.get('parent_id'), 'operation': body.get('operation') or body.get('mode') or body.get('job_type'),
+                      'size': f"{meta['width']}x{meta['height']}",
+                      'operation': body.get('operation') or body.get('mode') or body.get('job_type'),
                       'seed': body.get('seed', 0)}
+            if type(body.get('steps')) is int and 1 <= body['steps'] <= 1000:
+                result['steps'] = body['steps']
+            if body.get('parent_id'):
+                result['parent_id'] = body['parent_id']
             if meta['media_type'] == 'video':
                 await bounded_thread(extract_frames, path, gateway.OUT_DIR, timestamps_sec=[0], owned_paths=posters)
                 result['poster_name'] = posters[0].name
@@ -377,12 +413,16 @@ def attach_media(gateway):
                 bindings = infer_bindings(graph, info)
                 profiles = ['minimax-h3'] if 'minimax' in classes or 'h3' in classes else ['wan'] if 'wan' in classes else ['ltx-video'] if 'ltx' in classes else []
                 slots = bindings.get('reference_images', [])
-                modes = (['ref2v'] if slots else []) + (['storyboard'] if len(slots) >= 2 or bindings.get('end_image') else []) + (['continuation'] if bindings.get('tail_images') or bindings.get('source_media') else [])
+                modes = ['t2v'] if is_h3_text_video(graph, bindings) else []
+                modes += (['ref2v'] if slots else []) + (['storyboard'] if len(slots) >= 2 or bindings.get('end_image') else []) + (['continuation'] if bindings.get('tail_images') or bindings.get('source_media') else [])
                 report = gateway.inspect_workflow(bundle, info) if info else {'ok': False}
                 ready = bool(report['ok'] and tools['ffmpeg'])
+                if 't2v' in modes and not H3_T2V_INPUTS.issubset(bindings):
+                    ready = False
                 workflows.append({'name': name, 'job_types': [job_type], 'profiles': profiles,
                                   'modes': modes, 'bindings': bindings, 'ready': ready,
-                                  'parameters': sorted(bindings), 'error': None if ready else '缺少节点、模型或 ffmpeg'})
+                                  'parameters': sorted(bindings), 'defaults': numeric_defaults(graph, bindings),
+                                  'error': None if ready else '缺少节点、模型或 ffmpeg'})
             except ValueError:
                 workflows.append({'name': name, 'ready': False, 'error': '工作流格式无效', 'job_types': [], 'profiles': [], 'modes': [], 'bindings': {}})
         return {**tools, 'media_workflows': workflows, 'binding_semantics': sorted(SEMANTICS)}
@@ -419,7 +459,13 @@ def attach_media(gateway):
                     original = gateway.apply_lora_overrides(copy.deepcopy(original), loras)
                     if not gateway.inspect_workflow({**bundle, 'workflow': original}, info)['ok']:
                         raise MediaError('LoRA 工作流依赖未就绪')
-                    bindings = checked_bindings(original, info, body.get('bindings') or infer_bindings(original, info))
+                    inferred = infer_bindings(original, info)
+                    bindings = checked_bindings(original, info, body.get('bindings') or inferred)
+                    if body['job_type'] == 'video' and mode == 't2v':
+                        if not is_h3_text_video(original, inferred) or not H3_T2V_INPUTS.issubset(bindings):
+                            raise MediaError('请选择具有完整参数绑定的 MiniMax H3 纯文生视频工作流')
+                    elif body['job_type'] == 'video' and is_h3_text_video(original, inferred):
+                        raise MediaError('当前 MiniMax H3 工作流只支持纯文生视频')
                     values = {**parameters, **{key: body[key] for key in SEMANTICS if key in body}}
                     values.pop('source_media', None); values.pop('reference_images', None)
                     values['seed'] = int(values.get('seed') or 0)
@@ -478,7 +524,7 @@ def attach_media(gateway):
                                     await upload(client, comfy, clip)
                                     values['source_media'] = clip.name
                                 values['reference_images'] = [tail[-1].name] if not bindings.get('tail_images') else []
-                            else:
+                            elif mode != 't2v':
                                 values['reference_images'] = names
                             segments = []
                             segment_count = len(names)-1 if mode == 'storyboard' else 1

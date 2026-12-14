@@ -23,6 +23,23 @@ PROFILES = [
 _MISSING = object()
 
 
+def validate_h3_text_video(body):
+    """Shared checks for text-only jobs before enqueueing or using the GPU."""
+    if body.get('profile') != 'minimax-h3':
+        raise ValueError('纯文生视频仅支持 MiniMax H3')
+    if body.get('reference_images') or body.get('source_media') or body.get('parent_id'):
+        raise ValueError('纯文生视频不能带入参考素材或来源作品')
+    if body.get('operation', 't2v') != 't2v':
+        raise ValueError('纯文生视频的操作类型应为 t2v')
+    if not isinstance(body.get('prompt'), str) or not body['prompt'].strip():
+        raise ValueError('纯文生视频提示词不能为空')
+    if body['frames'] > 3600:
+        raise ValueError('MiniMax H3 节点最多接受 3600 帧')
+    if (body.get('negative_prompt') or body.get('cfg_scale', 1) != 1 or body.get('loras')
+            or body.get('vae_tiling') or body.get('offload')):
+        raise ValueError('当前纯文生视频工作流不支持负面提示、CFG、VAE 分块、Offload 或 LoRA')
+
+
 def get_video_capabilities():
     return {
         'version': 1,
@@ -32,6 +49,9 @@ def get_video_capabilities():
         'limits': {'max_dimension': MAX_DIMENSION, 'max_frames': MAX_FRAMES,
                    'max_segments': MAX_SEGMENTS},
         'duration_convention': 'frames / fps',
+        'modes': {'minimax-h3': ['t2v', 'ref2v', 'storyboard', 'continuation'],
+                  'wan': ['ref2v', 'storyboard', 'continuation'],
+                  'ltx-video': ['ref2v', 'storyboard', 'continuation']},
         'seedvr2': {'scales': [1.5, 2, 4], 'color_corrections': ['lab', 'wavelet', 'wavelet_adaptive', 'hsv', 'adain', 'none'],
                     'batch_base': 1, 'batch_step': 4, 'max_batch_size': 257},
     }

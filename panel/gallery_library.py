@@ -16,7 +16,7 @@ import urllib.parse
 IMAGE_NAME = re.compile(r"koma_([0-9]{1,13})_[0-9a-f]{8}\.(png|mp4|webm)", re.ASCII)
 POSTER_NAME = re.compile(r"koma_[0-9]{1,13}_[0-9a-f]{8}\.png", re.ASCII)
 OPERATIONS = ('txt2img', 'img2img', 'inpaint', 'upscale', 'seedvr2', 'ref2v',
-              'storyboard', 'continuation', 'import', 'extract', 'stitch')
+              't2v', 'storyboard', 'continuation', 'import', 'extract', 'stitch')
 MAX_TIMESTAMP = 32503680000000  # Unix milliseconds, year 3000.
 MAX_SEED = 2**64 - 1
 TEXT_LIMITS = {"prompt": 20000, "basePrompt": 20000, "neg": 20000, "wf": 160}

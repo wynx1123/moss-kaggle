@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { makeSessionToken } from '../src/standalone/auth.js';
 import { validateSnapshot } from '../src/standalone/queue.js';
+import { metadata } from '../src/standalone/storage.js';
 import { validateVideoRequest } from '../../web/src/videoUtils.js';
 import { RuntimeController } from '../src/standalone/runtime-core.js';
 import { cacheVideoStream, MAX_VIDEO_BYTES } from '../src/standalone/media-storage.js';
@@ -230,6 +231,33 @@ test('media queue freezes workflow and accepts video or SeedVR2 without a live G
   const enqueued=await req('/api/queue',{method:'POST',body:{items:[{snapshot:videoSnapshot(asset)},{snapshot:{job_type:'seedvr2',media_type:'image',wf:'Video_Test',bindings:{image:{node_id:'2',input:'image'}},source_media:asset}}]}});
   assert.equal(enqueued.status,200);const items=(await enqueued.json()).items;assert.equal(items.length,2);assert.deepEqual(items[0].snapshot.workflow_bundle,bundle);assert.equal(items[1].snapshot.job_type,'seedvr2');
   const rejected=await req('/api/queue',{method:'POST',body:{snapshot:{...videoSnapshot(asset),reference_images:[{provider:'kaggle',name:'https://untrusted.test/file.png'}]}}});assert.equal(rejected.status,400);
+});
+
+const h3Snapshot = {job_type:'video',profile:'minimax-h3',width:512,height:896,frames:124,fps:24,
+  mode:'t2v',prompt:'camera moves',wf:'minimax-h3-t2v',bindings:{prompt:{node_id:'5',input:'prompt'}}};
+const h3Bundle = JSON.parse(await readFile(new URL('../../workflows/minimax-h3-t2v.json', import.meta.url), 'utf8'));
+
+test('H3 prompt-only video freezes the workflow without source assets or parent', async t => {
+  const {req,mf,outboundCalls} = await createWorker(t,{storage:true});
+  const asset = {provider:'kaggle',name:'koma_123_11223344.png'};
+  for (const patch of [{reference_images:[asset]},{source_media:asset},{parent_id:'kaggle:'+asset.name},
+      {profile:'wan',frames:81},{frames:3609},{operation:'ref2v'},{mode:'ref2v'},{prompt:'   '},
+      {negative_prompt:'rain'},{cfg_scale:2},{offload:true},{vae_tiling:true}]) {
+    assert.throws(() => validateSnapshot({...h3Snapshot,...patch}));
+  }
+  assert.equal(metadata({operation:'t2v'}).operation,'t2v');
+  await req('/api/queue');
+  const db = await mf.getD1Database('KOMA_DB');
+  await db.prepare('INSERT INTO workflows(name,bundle,workflow_hash) VALUES (?,?,?)')
+    .bind(h3Snapshot.wf,JSON.stringify(h3Bundle),'b'.repeat(64)).run();
+  const result = await req('/api/queue',{method:'POST',body:{snapshot:h3Snapshot}});
+  assert.equal(result.status,200);
+  const [{snapshot}] = (await result.json()).items;
+  assert.deepEqual(snapshot.workflow_bundle,h3Bundle);
+  assert.equal(snapshot.operation,'t2v');
+  assert.deepEqual(snapshot.reference_images,[]);
+  assert.ok(!snapshot.parent_id && !snapshot.source_media);
+  assert.equal(outboundCalls(),0);
 });
 
 test('media Durable Object receipts are idempotent, skip global workflow switching and preserve cancellation',async()=>{

@@ -32,6 +32,8 @@ VIDEO_SNAPSHOT = {'job_type': 'video', 'profile': 'wan', 'width': 512, 'height':
                   'frames': 81, 'fps': 24, 'wf': 'video-test', 'mode': 'ref2v',
                   'prompt': 'camera moves', 'reference_images': [ASSET],
                   'bindings': {'prompt': {'node_id': '1', 'input': 'text'}}}
+H3_SNAPSHOT = {'job_type': 'video', 'profile': 'minimax-h3', 'mode': 't2v', 'wf': 'local-h3',
+               'width': 512, 'height': 896, 'frames': 124, 'fps': 24, 'prompt': 'camera moves'}
 
 
 @pytest.fixture
@@ -245,6 +247,40 @@ def test_media_queue_normalizes_snapshot_and_rejects_missing_inputs(tmp_path):
         with pytest.raises(QueueError):
             store.enqueue([{**VIDEO_SNAPSHOT, **patch}])
     assert store.list_jobs()['items'] == []
+
+
+def test_h3_text_video_queue_preserves_empty_lineage_and_skips_upload(media_env, monkeypatch):
+    panel, client = media_env
+    monkeypatch.setitem(panel.STATE, 'url', 'https://owned.example')
+    bundle = json.loads((FIXTURES.parents[1] / 'workflows/minimax-h3-t2v.json').read_text(encoding='utf-8'))
+    monkeypatch.setattr(panel.WORKFLOW_LIBRARY, 'export', lambda name: bundle)
+    for patch in [{'reference_images': [ASSET]}, {'source_media': ASSET}, {'prompt': '  '},
+                  {'parent_id': 'kaggle:' + PNG_NAME}, {'operation': 'ref2v'},
+                  {'profile': 'wan', 'frames': 81}, {'frames': 3609}, {'negative_prompt': 'no rain'},
+                  {'cfg_scale': 5}, {'vae_tiling': True}, {'offload': True}]:
+        with pytest.raises(QueueError):
+            validate_snapshot({**H3_SNAPSHOT, **patch})
+
+    calls = []
+    def handler(request):
+        calls.append(request.method)
+        if request.url.path == '/media/generate':
+            payload = json.loads(request.content)
+            assert payload['workflow_bundle'] == bundle and payload['reference_images'] == []
+            assert payload['mode'] == payload['operation'] == 't2v' and 'parent_id' not in payload
+            return httpx.Response(200, json={'images': [{'name': MP4_NAME, 'operation': 't2v',
+                                                        'duration_sec': 1, 'fps': 5, 'frame_count': 5}]})
+        assert request.url.path == '/files/' + MP4_NAME
+        return httpx.Response(200, content=MP4)
+
+    mock_http(monkeypatch, handler)
+    job = panel.QUEUE_STORE.enqueue([H3_SNAPSHOT])[0]
+    panel._execute_queue_job_sync(job, threading.Event())
+    stored = panel.QUEUE_STORE.get_job(job['id'])
+    assert stored['status'] == 'done', stored
+    item, = client.get('/api/gallery').json()['items']
+    assert item['operation'] == 't2v' and not item.get('parent_id')
+    assert calls == ['POST', 'GET']
 
 
 @pytest.mark.parametrize('artist', [None, {'id': 'a1', 'name': 'Ink', 'prompt': 'ink, fine lines'}])

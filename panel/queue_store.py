@@ -13,11 +13,11 @@ import time
 from typing import Any
 
 if __package__:
-    from .video_constraints import validate_video_request
+    from .video_constraints import validate_h3_text_video, validate_video_request
     from .media_cache import MEDIA_NAME
     from .gallery_library import _metadata
 else:
-    from video_constraints import validate_video_request
+    from video_constraints import validate_h3_text_video, validate_video_request
     from media_cache import MEDIA_NAME
     from gallery_library import _metadata
 
@@ -217,9 +217,14 @@ def validate_media_snapshot(raw):
     if job_type == 'video':
         mode = raw.get('mode', 'ref2v')
         mode = 'continuation' if mode == 'tail' else mode
-        if mode not in ('ref2v', 'storyboard', 'continuation'):
+        if mode not in ('t2v', 'ref2v', 'storyboard', 'continuation'):
             raise QueueError(400, '不支持的视频模式')
         out['mode'] = mode
+        if mode == 't2v':
+            try:
+                validate_h3_text_video(raw)
+            except ValueError as exc:
+                raise QueueError(400, str(exc)) from None
         if mode == 'ref2v' and len(references) != 1:
             raise QueueError(400, 'Ref2V 需要一张参考帧')
         if mode == 'storyboard' and not 2 <= len(references) <= 6:

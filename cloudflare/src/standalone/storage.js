@@ -121,7 +121,7 @@ export function metadata(value={}){
   for(const [field,max] of [['duration_sec',86400],['fps',240],['frame_count',20736000]])if(value[field]!==undefined){const number=value[field];if(typeof number!=='number'||!Number.isFinite(number)||number<=0||number>max||(field==='frame_count'&&!Number.isInteger(number)))throw new ApiError(field+' 无效');result[field]=number;}
   if(value.poster_name!==undefined){if(typeof value.poster_name!=='string'||!/^koma_\d{1,13}_[0-9a-f]{8}\.png$/.test(value.poster_name))throw new ApiError('poster_name 无效');result.poster_name=value.poster_name;}
   if(value.parent_id!==undefined&&value.parent_id!==null&&value.parent_id!==''){if(typeof value.parent_id!=='string'||!/^(kaggle|colab):koma_\d{1,13}_[0-9a-f]{8}\.(png|mp4|webm)$/.test(value.parent_id))throw new ApiError('parent_id 无效');result.parent_id=value.parent_id;}
-  if(value.operation!==undefined){if(!['txt2img','img2img','inpaint','upscale','seedvr2','ref2v','storyboard','continuation','import','extract','stitch'].includes(value.operation))throw new ApiError('operation 无效');result.operation=value.operation;}
+  if(value.operation!==undefined){if(!['txt2img','img2img','inpaint','upscale','seedvr2','ref2v','t2v','storyboard','continuation','import','extract','stitch'].includes(value.operation))throw new ApiError('operation 无效');result.operation=value.operation;}
   for(const [name,max]of Object.entries({prompt:20000,basePrompt:20000,neg:20000,wf:160})){
     if(value[name]!=null){const v=text(value[name],name,max);if(v!==null)result[name]=v;}
   }

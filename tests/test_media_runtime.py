@@ -268,6 +268,84 @@ def test_gpu_media_stage_and_real_mock_comfy_generation(services,monkeypatch,vid
     assert sum(request.url.path=='/prompt' for request in requests)==1
 
 
+def test_h3_text_video_capabilities_and_execution_bind_parameters_without_upload(services, monkeypatch, tmp_path):
+    import koma_progress
+    if not tool('ffmpeg'):
+        pytest.skip('requires installed ffmpeg or imageio-ffmpeg')
+    video = tmp_path / 'h3.mp4'
+    run_ffmpeg(['-f', 'lavfi', '-i', 'testsrc=size=32x32:rate=24', '-frames:v', '22',
+                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', video])
+    gateway, _ = services
+    bundle = normalize_workflow(json.loads(H3_WORKFLOW.read_text(encoding='utf-8')))
+    graph = bundle['workflow']
+    kinds = {
+        'prompt': 'STRING', 'width': 'INT', 'height': 'INT', 'length': 'INT',
+        'steps': 'INT', 'noise_seed': 'INT', 'fps': 'FLOAT', 'images': 'IMAGE',
+        'denoise': 'FLOAT', 'bit_depth': 'INT',
+        'unet_name': [graph['1']['inputs']['unet_name']],
+        'clip_name': [graph['2']['inputs']['clip_name']],
+        'vae_name': [graph[nid]['inputs']['vae_name'] for nid in ('3', '4')],
+    }
+    info = {}
+    for node in graph.values():
+        fields = {key: [kinds.get(key, 'STRING'), {}] for key in node['inputs']}
+        info[node['class_type']] = {'input': {'required': fields}}
+    workflow_path = gateway.WF_DIR / 'local-h3.json'
+    workflow_path.write_text(json.dumps(bundle), encoding='utf-8')
+    requests = []
+    captured = []
+    real_client = httpx.AsyncClient
+    def upstream(request):
+        requests.append(request.url.path)
+        if request.url.path == '/object_info':
+            return httpx.Response(200, json=info)
+        if request.url.path == '/upload/image':
+            pytest.fail('pure text generation must not upload reference media')
+        if request.url.path == '/prompt':
+            captured.append(json.loads(request.content)['prompt'])
+            return httpx.Response(200, json={'prompt_id': 'h3'})
+        if request.url.path == '/history/h3':
+            return httpx.Response(200, json={'h3': {'status': {'completed': True}, 'outputs': {
+                '14': {'images': [{'filename': 'h3.mp4', 'type': 'output'}]}}}})
+        if request.url.path == '/view':
+            return httpx.Response(200, content=video.read_bytes())
+        return httpx.Response(404)
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: real_client(
+        transport=httpx.MockTransport(upstream), **kwargs))
+    async def skip_websocket(_self):
+        pass
+    monkeypatch.setattr(koma_progress.ComfyProgress, 'start', skip_websocket)
+    with TestClient(gateway.app) as client:
+        capabilities = client.get('/media/capabilities', headers=AUTH)
+        assert capabilities.status_code == 200, capabilities.text
+        workflow, = [entry for entry in capabilities.json()['media_workflows'] if entry['name'] == 'local-h3']
+        assert workflow['ready'] is True
+        assert workflow['modes'] == ['t2v']
+        assert workflow['defaults'] == {
+            'width': 512, 'height': 896, 'frames': 124, 'fps': 24, 'steps': 20, 'seed': 1}
+        response = client.post('/media/generate', headers=AUTH, json={
+            'job_type': 'video', 'mode': 't2v', 'operation': 't2v', 'profile': 'minimax-h3',
+            'wf': 'local-h3', 'prompt': 'A quiet coastal village at dawn',
+            'width': 32, 'height': 32, 'frames': 22, 'fps': 24, 'steps': 12, 'seed': '42',
+        })
+        assert response.status_code == 200, response.text
+    generated, = captured
+    assert generated['5']['inputs']['prompt'] == 'A quiet coastal village at dawn'
+    assert generated['5']['inputs']['width'] == 32
+    assert generated['5']['inputs']['height'] == 32
+    assert generated['5']['inputs']['length'] == 22
+    assert generated['7']['inputs']['steps'] == 12
+    assert generated['8']['inputs']['noise_seed'] == 42
+    assert generated['13']['inputs']['fps'] == 24
+    assert generated['13']['inputs']['images'] == ['11', 0]
+    result, = response.json()['images']
+    assert result['operation'] == 't2v' and 'parent_id' not in result
+    assert result['size'] == '32x32' and result['steps'] == 12
+    assert result['frame_count'] == 22 and result['fps'] == 24
+    assert probe(gateway.OUT_DIR / result['poster_name'])['width'] == 32
+    assert requests == ['/object_info', '/object_info', '/prompt', '/history/h3', '/view']
+
+
 def test_drive_cache_integrity_and_protected_eviction(tmp_path):
     async def exercise():
         cache=ModelCache(tmp_path/'cache')
