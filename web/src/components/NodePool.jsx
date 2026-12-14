@@ -69,7 +69,7 @@ async function checkPendingJobs(id) {
   }
 }
 
-export default function NodePool({ onToast, onCreate, notebookProvider, onOpenDownload, onOpenProbe, onOpenTemplates }) {
+export default function NodePool({ onToast, onCreate, notebookProvider, deployment, onOpenDownload, onOpenProbe, onOpenTemplates }) {
   const [items, setItems] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -241,8 +241,8 @@ export default function NodePool({ onToast, onCreate, notebookProvider, onOpenDo
           throw new Error('节点信息已变更，请刷新后重新接入。');
         }
         if (match) {
-          const { url, api_key, capabilities, instance_type, vram_gb } = parsed;
-          await StudioApi.updateStudioItem('nodes', match.id, { url, api_key, capabilities, instance_type, vram_gb });
+          const { url, api_key, capabilities, deploy_profile, instance_type, vram_gb } = parsed;
+          await StudioApi.updateStudioItem('nodes', match.id, { url, api_key, capabilities, deploy_profile, instance_type, vram_gb });
         } else {
           await StudioApi.updateStudioItem('nodes', candidate.id, { enabled: true });
           removeCandidate = false;
@@ -261,7 +261,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, onOpenDo
   return (
     <div className="ms-stack">
       {error && <div className="ms-alert bad" role="alert">{error}</div>}
-      {notebookProvider && <NotebookChannelPicker provider={notebookProvider} busy={busy} nodes={items}
+      {notebookProvider && <NotebookChannelPicker provider={notebookProvider} deployment={deployment} busy={busy} nodes={items}
         onDraft={setDraft} onQuickConnect={quickConnect} onError={setError} onToast={onToast} />}
 
       <div className="ms-card ms-stack" style={{ gap: 10 }}>

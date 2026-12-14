@@ -5,15 +5,17 @@ import {
 import {
   notebookChannels,
   llmTemplates,
+  modelTemplateBytes,
   imageTemplates,
   notebookChannel,
   decodeConnectionInput,
   buildBootstrapCommand,
 } from '../notebookChannels.js';
+import { loadCustomTemplates } from '../templateSharing.js';
 
 const gib = bytes => (Number(bytes) / 2 ** 30).toFixed(2) + ' GiB';
 
-export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, onToast, provider, nodes = [] }) {
+export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, onToast, provider, nodes = [], deployment }) {
   const file = useRef(null);
   const available = useMemo(
     () => notebookChannels.filter(channel => !provider || channel.provider === provider),
@@ -23,12 +25,12 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
     const first = available.find(c => c.instance_type === 'gpu') || available[0];
     return first ? `${first.provider}:${first.instance_type}` : '';
   });
-  const [autoSync, setAutoSync] = useState(true);
-  const [tunnel, setTunnel] = useState(false);
-  const [withPanel, setWithPanel] = useState(true);
-  const [mode, setMode] = useState('image');
-  const [llmPreset, setLlmPreset] = useState('qwen3-8b');
-  const [smoke, setSmoke] = useState(true);
+  const [autoSync, setAutoSync] = useState(deployment?.autoSync ?? true);
+  const [tunnel, setTunnel] = useState(deployment?.tunnel === true);
+  const [withPanel, setWithPanel] = useState(deployment?.withPanel ?? true);
+  const [mode, setMode] = useState(deployment?.template ? 'chat' : 'image');
+  const [llmPreset, setLlmPreset] = useState(deployment?.template?.id || (provider === 'amd' ? 'qwen35-35b-a3b-uncensored-q6' : 'qwen3-8b'));
+  const [smoke, setSmoke] = useState(!deployment?.noSmoke);
   const [withLlm, setWithLlm] = useState(false);
   const [showCommand, setShowCommand] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -45,7 +47,13 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
   }, [available, selectedKey]);
 
   const activeChannel = available.find(item => `${item.provider}:${item.instance_type}` === selectedKey) || available[0];
-  const availableModels = llmTemplates.filter(t => t.platforms?.includes(selectedKey));
+  const availableModels = useMemo(() => {
+    const items = [...llmTemplates];
+    if (provider === 'amd') items.push(...loadCustomTemplates());
+    const byId = new Map(items.map(template => [template.id, template]));
+    if (deployment?.template) byId.set(deployment.template.id, deployment.template);
+    return [...byId.values()].filter(template => template.platforms?.includes(selectedKey));
+  }, [provider, selectedKey, deployment]);
   const llm = availableModels.find(t => t.id === llmPreset) || availableModels[0];
   const image = imageTemplates.find(t => t.id === 'moss-image-int8');
   const isChat = mode === 'chat';
@@ -53,6 +61,8 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
     autoSync, tunnel, withPanel, withLlm, builtinModels: mode === 'image',
     smokeImage: mode === 'image' && smoke, noSmoke: !smoke,
     llmPreset: isChat ? llm.id : '', printToken: tunnel,
+    template: isChat ? llm : null,
+    llmSource: isChat && llm.id === deployment?.template?.id ? deployment.llmSource : '',
   }) : '';
   useEffect(() => setCopied(false), [command]);
 
@@ -114,14 +124,15 @@ export function NotebookChannelPicker({ busy, onDraft, onQuickConnect, onError, 
           <Image size={22} /><strong>生图</strong><span>MOSS Image INT8 · {gib(image.total_bytes)}</span>
         </button>
         <button type="button" aria-pressed={isChat} onClick={() => setMode('chat')}>
-          <MessageSquare size={22} /><strong>对话</strong><span>{llm?.model || llm?.id} · {gib(llm?.total_bytes || (llm?.files || []).reduce((sum, f) => sum + f.size, llm?.mmproj?.size || 0))}</span>
+          <MessageSquare size={22} /><strong>对话</strong><span>{llm?.model || llm?.id} · {gib(modelTemplateBytes(llm))}</span>
         </button>
       </div>
       {isChat && <label className="ms-launch-line">对话模型
         <select className="ms-select" value={llm?.id || ''} onChange={e => setLlmPreset(e.target.value)}>
-          {availableModels.map(t => <option key={t.id} value={t.id}>{t.title || t.id} · 建议 {t.recommended_ram_gb} GB 内存</option>)}
+          {availableModels.map(t => <option key={t.id} value={t.id}>{t._custom ? '自定义 · ' : ''}{t.title || t.id} · 建议 {t.recommended_ram_gb} GB 内存</option>)}
         </select>
       </label>}
+      {isChat && provider === 'amd' && llm && <p className="ms-hint">{llm.context_length.toLocaleString()} tokens 上下文 · {llm.recommended_vram_gb || 0} GB 建议显存 · 128 路并发上限 · 模型清单已嵌入命令</p>}
       {activeChannel?.backend === 'cpu' && mode === 'image' && <p className="ms-alert warn">CPU 生图耗时较长，建议选择 GPU 实例。</p>}
       <div className="ms-launch-options">
         <label><input type="checkbox" checked={tunnel} onChange={e => setTunnel(e.target.checked)} /> 远程接入此工作台（公网隧道与连接码）</label>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  notebookChannels, llmTemplates, imageTemplates, platformTemplates, platformRecipeOptions, channelDraft, importedNode,
+  notebookChannels, llmTemplates, imageTemplates, modelTemplateBytes, platformTemplates, platformRecipeOptions, recipeExposesGateway, channelDraft, importedNode,
   decodeConnectionInput, buildBootstrapCommand, buildLocalRunnerCommand, buildColabCommand, templateToEngineLlm,
 } from './notebookChannels.js';
 
@@ -11,6 +11,38 @@ test('four platform presets keep AMD RAM separate from unknown VRAM', () => {
   assert.equal(amd.ram_gb, 55);
   assert.equal(channelDraft(amd).vram_gb, 0);
   assert.equal(channelDraft(amd).managed, false);
+});
+
+test('the AMD public Qwen recipe preserves Q6 / Q5, embeds the manifest and enables authenticated handoff', () => {
+  const platform = platformTemplates.find(p => p.id === 'amd:gpu');
+  const channel = notebookChannels.find(c => c.provider === 'amd');
+  const recipe = platform.recipes.find(r => r.id === 'amd-qwen35-35b-a3b');
+  assert.equal(recipeExposesGateway(platform, recipe), true);
+  assert.equal(recipeExposesGateway(platform, platform.recipes.find(r => r.id === 'amd-qwen4-512k-mtp')), false);
+  assert.equal(recipeExposesGateway(platform, { kind: 'llm' }), false);
+  const options = platformRecipeOptions(platform, recipe);
+  assert.equal(options.llmPreset, 'qwen35-35b-a3b-uncensored-q6');
+  for (const id of [options.llmPreset, 'qwen35-35b-a3b-uncensored-q5']) {
+    const template = llmTemplates.find(t => t.id === id);
+    assert.ok(template.platforms.includes('amd:gpu'));
+    const cmd = buildBootstrapCommand(channel, { ...options, template });
+    assert.match(cmd, /--provider amd --instance-type gpu --tunnel --with-panel --template-file "\$tpl"/);
+    assert.match(cmd, /--llm-source hf-mirror --download-connections 128 --print-token/);
+    assert.doesNotMatch(cmd, /--no-smoke|--builtin-models|--llm-preset/);
+    const encoded = cmd.match(/printf %s (\S+) \| base64 -d/)[1];
+    const model = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+    assert.equal(model.id, id);
+    assert.equal(model.revision, template.revision);
+    assert.deepEqual(model.files, template.files);
+    const manual = buildBootstrapCommand(channel, { llmPreset: id, printToken: false });
+    assert.ok(manual.endsWith('--llm-preset ' + id + ' --download-connections 128'));
+    assert.doesNotMatch(manual, /--tunnel|--print-token/);
+  }
+  const node = importedNode({ ...channel, capabilities: ['llm'], api_key: 'a'.repeat(32), url: 'https://amd.example' });
+  assert.equal(node.deploy_profile, 'llm-only');
+  assert.deepEqual(node.capabilities, ['llm']);
+  assert.throws(() => buildBootstrapCommand(channel, { llmPreset: 'ok', llmSource: 'url; exit' }));
+  assert.throws(() => buildLocalRunnerCommand('bad id'));
 });
 
 test('connection import allowlists fields and preserves actual GPU memory', () => {
@@ -117,6 +149,7 @@ test('template catalogs, ModelScope mirror commands, and Engine LLM mapping stay
   assert.doesNotMatch(msCmd, /--tunnel/);
 
   const hfTpl = llmTemplates.find(t => t.id === 'qwen3.5-4b-vision');
+  assert.equal(modelTemplateBytes(hfTpl), hfTpl.files[0].size + hfTpl.mmproj.size);
   const hfMapped = templateToEngineLlm(hfTpl);
   assert.equal(hfMapped.source, 'hf');
   assert.equal(hfMapped.repo, 'unsloth/Qwen3.5-4B-GGUF');

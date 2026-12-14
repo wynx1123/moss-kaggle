@@ -3,6 +3,7 @@ import llmTemplatesCatalog from '../../notebooks/llm_templates.json' with { type
 import platformTemplatesCatalog from '../../notebooks/platform_templates.json' with { type: 'json' };
 import modelManifest from '../../colab/model-manifest.json' with { type: 'json' };
 import huggingFaceModelManifest from '../../colab/model-manifest-huggingface.json' with { type: 'json' };
+import { templateForExport } from './templateSharing.js';
 
 export const notebookChannels = channels;
 export const llmTemplates = Object.values(llmTemplatesCatalog?.templates || {});
@@ -32,6 +33,14 @@ export function platformRecipeOptions(platform, recipe) {
     options.llmOnly = false;
   }
   return options;
+}
+
+export function recipeExposesGateway(platform, recipe) {
+  return platform?.provider === 'amd' && recipe?.kind === 'llm' && recipe.default_options?.tunnel === true;
+}
+
+export function modelTemplateBytes(template) {
+  return (template?.files || []).reduce((sum, file) => sum + file.size, template?.mmproj?.size || 0);
 }
 
 export const providerLabels = {
@@ -150,9 +159,14 @@ export function templateToEngineLlm(tpl) {
   return next;
 }
 
+function validateModelArgs(id, source) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)) throw new Error('模型 ID 格式无效');
+  if (source && !['modelscope', 'hf-mirror', 'huggingface', 'url'].includes(source)) throw new Error('模型来源无效');
+}
+
 export function buildLocalRunnerCommand(tpl, options = {}) {
   const action = options.action === 'download' ? 'download' : 'run';
-  if (tpl?._custom && !/^[a-zA-Z0-9._-]+$/.test(tpl.id)) throw new Error('模型 ID 格式无效');
+  validateModelArgs(typeof tpl === 'string' ? tpl : tpl.id, options.llmSource);
   const target = typeof tpl === 'string' ? tpl : tpl._custom ? './' + tpl.id + '.template.json' : tpl.id;
   const parts = ['python -m notebooks.llm_presets', action, target];
   if (options.llmSource) parts.push(`--source ${options.llmSource}`);
@@ -171,16 +185,18 @@ export function buildBootstrapCommand(channel, options = {}) {
     `--provider ${channel.provider}`,
     `--instance-type ${channel.instance_type}`,
   ];
-  const presetId = options.llmPreset || (options.qwenPreset ? 'qwen4-uncensored' : '');
+  const embedded = channel.provider === 'amd' && options.template;
+  const presetId = embedded?.id || options.llmPreset || (options.qwenPreset ? 'qwen4-uncensored' : '');
   const llmOnly = Boolean(options.llmOnly || presetId);
   const image = options.builtinModels && !llmOnly;
   const connections = options.downloadConnections ??
-    (options.qwenPreset || (image && channel.provider === 'amd') ? 128 : undefined);
+    (options.qwenPreset || channel.provider === 'amd' ? 128 : undefined);
   if (options.tunnel) parts.push('--tunnel');
   if (options.withPanel) parts.push('--with-panel');
   if (presetId) {
-    if (!/^[a-zA-Z0-9._-]+$/.test(presetId)) throw new Error('模型 ID 格式无效');
-    if (options.customTemplate) parts.push('--template-file ./' + presetId + '.template.json');
+    validateModelArgs(presetId, options.llmSource);
+    if (embedded) parts.push('--template-file "$tpl"');
+    else if (options.customTemplate) parts.push('--template-file ./' + presetId + '.template.json');
     else parts.push('--llm-preset ' + presetId);
     if (options.llmSource) parts.push(`--llm-source ${options.llmSource}`);
   } else {
@@ -205,7 +221,15 @@ export function buildBootstrapCommand(channel, options = {}) {
   if (useMsMirror && !llmOnly) {
     runCmd = `KOMA_COMFY_REPO=${MODELSCOPE_COMFY_REPO} ${runCmd}`;
   }
-  return withProjectSource(runCmd, { ...options, useMsMirror });
+  if (embedded) {
+    // Keep shared data out of the shell syntax. Older checkouts can also load a
+    // new local catalog entry via --template-file, without an extra upload.
+    const data = new TextEncoder().encode(JSON.stringify(templateForExport(embedded)));
+    const encoded = btoa(Array.from(data, byte => String.fromCharCode(byte)).join(''));
+    runCmd = '(tpl=$(mktemp) && trap \'rm -f -- "$tpl"\' EXIT && printf %s ' + encoded
+      + ' | base64 -d > "$tpl" && ' + runCmd + ')';
+  }
+  return withProjectSource(runCmd, { ...options, customTemplate: !embedded && options.customTemplate, useMsMirror });
 }
 
 export function buildColabCommand(tpl, options = {}) {
@@ -274,9 +298,12 @@ export function importedNode(value) {
     throw new Error('网关地址必须为无凭据、无查询参数的 HTTP(S) 地址');
   }
   const channel = notebookChannel(value);
+  const capabilities = Array.isArray(value.capabilities)
+    ? [...new Set(value.capabilities.filter(item => ['image', 'video', 'llm'].includes(item)))] : ['image', 'video'];
   return { ...channelDraft(channel), name: String(value.name || channel.label).slice(0, 120),
     url: url.href.replace(/\/$/, ''), api_key: value.api_key,
     vram_gb: Number.isFinite(value.vram_gb) && value.vram_gb >= 0 && value.vram_gb <= 2048 ? value.vram_gb : 0,
-    capabilities: Array.isArray(value.capabilities) ? value.capabilities.filter(item => ['image', 'video', 'llm'].includes(item)) : ['image', 'video'],
+    capabilities,
+    deploy_profile: capabilities.includes('llm') ? (capabilities.length === 1 ? 'llm-only' : 'hybrid') : 'video',
   };
 }

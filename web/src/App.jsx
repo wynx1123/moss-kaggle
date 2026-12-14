@@ -1580,7 +1580,10 @@ export default function App() {
         {tab === 'templates' && (
           <TemplatesPage
             onToast={addToast}
-            onGoEngine={() => setTab('engine')}
+            onGoEngine={deployment => {
+              if (deployment) setNotebookEntry(deployment);
+              setTab('engine');
+            }}
             onApplyTemplateToEngine={(tpl) => {
               setPrefillLlmTemplate({ ...tpl, _token: Date.now() });
               setTab('engine');

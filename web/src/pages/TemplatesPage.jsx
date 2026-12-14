@@ -8,10 +8,12 @@ import {
   buildColabCommand,
   buildLocalRunnerCommand,
   llmTemplates,
+  modelTemplateBytes,
   imageTemplates,
   notebookChannels,
   platformTemplates,
   platformRecipeOptions,
+  recipeExposesGateway,
 } from '../notebookChannels.js';
 
 import {
@@ -92,12 +94,10 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
       }
     }
     for (const tpl of allModels) {
-      const totalBytes = tpl.total_bytes
-        || (tpl.files || []).reduce((s, f) => s + Number(f.size || 0), 0) + Number(tpl.mmproj?.size || 0);
       items.push({
         key: `model:${tpl.id}`,
         kind: tpl._custom ? 'custom' : 'model',
-        template: { ...tpl, total_bytes: totalBytes },
+        template: tpl,
         title: tpl.title || tpl.id,
         subtitle: `${tpl.repo || 'direct'} · ${tpl.model}`,
         summary: tpl.description || '',
@@ -147,7 +147,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
       setTargetPlatformId(plat.id);
       setPairedPresetId(activeEntry.defaultPresetId || defs.llmPreset || '');
       setAutoSync(defs.autoSync !== false);
-      setTunnel(false);
+      setTunnel(recipeExposesGateway(plat, activeEntry.recipe));
       setWithPanel(plat.provider !== 'kaggle');
       setLlmOnly(Boolean(defs.llmOnly));
       setUseModelscopeMirror(plat.provider === 'modelscope');
@@ -162,15 +162,13 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
       setPairedPresetId(tpl.id);
       setLlmOnly(true);
       setSourceOverride('');
-      const platMeta = platformTemplates.find(p => p.id === preferredPlat);
-      const defs = platMeta?.default_options || {};
       setAutoSync(preferredPlat !== 'local:any');
       setTunnel(false);
       setWithPanel(true);
       setUseModelscopeMirror(preferredPlat.startsWith('modelscope:'));
       setCodeTab(preferredPlat === 'local:any' ? 'local' : 'shell');
     }
-  }, [activeEntry?.key, selectedPlatform]);
+  }, [activeEntry, selectedPlatform]);
 
   const activePlatformMeta = useMemo(
     () => platformTemplates.find(p => p.id === targetPlatformId) || null,
@@ -220,7 +218,8 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
         withLlm: Boolean(activeEntry.recipe?.kind === 'fullstack'),
         builtinModels: platformRecipeOptions(activePlatformMeta, activeEntry.recipe).builtinModels && !pairedPresetId,
         modelSource: platformRecipeOptions(activePlatformMeta, activeEntry.recipe).modelSource,
-        llmPreset: pairedPresetId || '',
+        llmPreset: resolvedModelTemplate?.id || '',
+        template: resolvedModelTemplate,
         customTemplate: resolvedModelTemplate?._custom,
         smokeImage: Boolean(resolvedImageTemplate) && !noSmoke,
         llmSource: sourceOverride,
@@ -272,6 +271,11 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
   }, [resolvedModelTemplate, resolvedImageTemplate, activeEntry, sourceOverride]);
 
   const displayedCode = codeTab === 'shell' ? shellCommand : codeTab === 'local' ? localCliCommand : manifestJsonText;
+  const amdModel = targetPlatformId === 'amd:gpu' && resolvedModelTemplate;
+  const openAmdConnection = () => onGoEngine?.({
+    provider: 'amd', template: resolvedModelTemplate, autoSync, withPanel, noSmoke, llmSource: sourceOverride, tunnel: true,
+  });
+  useEffect(() => setCopied(false), [displayedCode]);
 
   const copyDisplayed = async () => {
     if (!displayedCode) return;
@@ -344,7 +348,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
               <Trash2 size={14} /> 清空自定义 ({customTemplates.length})
             </button>
           )}
-          <button type="button" className="ms-btn ms-btn-sm" onClick={onGoEngine}>
+          <button type="button" className="ms-btn ms-btn-sm" onClick={() => onGoEngine?.()}>
             <Cpu size={14} /> 去 GPU 引擎接入节点
           </button>
         </div>
@@ -443,12 +447,12 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                   {entry.capabilities.map(cap => (
                     <span key={cap} className={`ms-tag ${cap === 'vision' ? 'ms-tag-accent' : ''}`}>
                       {cap === 'vision' && <Eye size={11} style={{ marginRight: 3, verticalAlign: -1 }} />}
-                      {CAPABILITY_LABELS[cap] || cap}
+                      {Object.hasOwn(CAPABILITY_LABELS, cap) ? CAPABILITY_LABELS[cap] : cap}
                     </span>
                   ))}
                   {tpl && (
                     <span className="ms-tag">
-                      {formatGiB(tpl.total_bytes)} · {tpl.recommended_ram_gb}G 内存
+                      {formatGiB(modelTemplateBytes(tpl))} · {tpl.recommended_ram_gb}G 内存
                     </span>
                   )}
                 </div>
@@ -474,10 +478,15 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                 <p className="ms-hint">{activeEntry.summary}</p>
               </div>
               <div className="ms-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {amdModel && (
+                  <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" onClick={openAmdConnection}>
+                    <Cpu size={14} /> AMD 公网部署与接入
+                  </button>
+                )}
                 {resolvedModelTemplate && (
                   <button
                     type="button"
-                    className="ms-btn ms-btn-sm ms-btn-primary"
+                    className={amdModel ? 'ms-btn ms-btn-sm' : 'ms-btn ms-btn-sm ms-btn-primary'}
                     onClick={() => onApplyTemplateToEngine?.(resolvedModelTemplate)}
                   >
                     <Sparkles size={14} /> 一键填入 GPU 引擎
@@ -518,7 +527,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                   </div>
                   <div>
                     <span>下载体积</span>
-                    <strong>{formatGiB(resolvedModelTemplate.total_bytes)}</strong>
+                    <strong>{formatGiB(modelTemplateBytes(resolvedModelTemplate))}</strong>
                   </div>
                   <div>
                     <span>建议内存 / 显存</span>
@@ -605,7 +614,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                     <select className="ms-select" value={pairedPresetId} onChange={e => { setPairedPresetId(e.target.value); setSourceOverride(''); }}>
                       {targetPlatformId !== 'colab:gpu' && <option value="">不预设大模型（按当前通道原生流程）</option>}
                       {allModels.filter(m => m.platforms?.includes(targetPlatformId)).map(m => (
-                        <option key={m.id} value={m.id}>{m.title} ({formatGiB(m.total_bytes)})</option>
+                        <option key={m.id} value={m.id}>{m._custom ? '自定义 · ' : ''}{m.title} ({formatGiB(modelTemplateBytes(m))})</option>
                       ))}
                     </select>
                   </label>
@@ -624,7 +633,8 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                 )}
               </div>
 
-              {resolvedModelTemplate?._custom && <p className="ms-hint">先导出模板，将 {resolvedModelTemplate.id}.template.json 放在执行命令的目录。</p>}
+              {amdModel && codeTab === 'shell' && <p className="ms-hint">命令已包含模型清单，粘贴到已开机实例的终端即可。下载并发上限为 128 路，无需另传 JSON。</p>}
+              {resolvedModelTemplate?._custom && (!amdModel || codeTab === 'local') && <p className="ms-hint">先导出模板，将 {resolvedModelTemplate.id}.template.json 放在执行命令的目录。</p>}
               {targetPlatformId === 'colab:gpu' && <p className="ms-hint">在已分配 GPU 的 Colab 终端运行，使用实例内 CUDA。托管开机请前往 GPU 引擎。</p>}
               {targetPlatformId !== 'kaggle:gpu' && <div className="ms-nb-toggles">
                 {targetPlatformId !== 'local:any' && (
@@ -660,6 +670,9 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                   </label>
                 )}
               </div>}
+              {amdModel && tunnel && codeTab === 'shell' && (
+                <p className="ms-alert warn">只公开需要鉴权的网关。请在私人终端运行，连接码含密钥，请勿将它写入共享模板。</p>
+              )}
             </div>
 
             {/* 3-Tab Script Output */}

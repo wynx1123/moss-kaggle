@@ -63,7 +63,7 @@ test('the deployment command syncs a clean checkout and preserves files across r
   writeFileSync(join(run, 'example.template.json'), '{}');
   ok(shell(command({ llmPreset: 'example', customTemplate: true, printToken: false })));
   const runs = readFileSync(join(checkout, 'runs.txt'), 'utf8');
-  assert.equal(runs.replaceAll('\r', ''), '128\n--with-panel\nexample.template.json\n');
+  assert.equal(runs.replaceAll('\r', ''), '128\n--with-panel\n128\n');
   const panelRun = join(root, 'panel-run');
   mkdirSync(panelRun);
   const deploy = command({ builtinModels: true, smokeImage: true, withPanel: true, printToken: false });
@@ -83,4 +83,33 @@ test('the deployment command syncs a clean checkout and preserves files across r
   writeFileSync(join(other, 'check out', 'keep.txt'), 'keep');
   assert.notEqual(shell(command({}), other).status, 0);
   assert.equal(readFileSync(join(other, 'check out', 'keep.txt'), 'utf8'), 'keep');
+});
+
+test('inline AMD commands pass a private temporary template through Python and clean it up even on failure', {
+  skip: !bash && 'Set KOMA_TEST_BASH to the Git Bash executable',
+}, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'koma-template-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'notebooks'));
+  writeFileSync(join(dir, 'notebooks/bootstrap.py'), [
+    'import json, pathlib, sys',
+    'template = pathlib.Path(sys.argv[sys.argv.index("--template-file") + 1])',
+    'with open("result.json", "w", encoding="utf-8") as f:',
+    '    json.dump({"path": str(template), "data": json.loads(template.read_text(encoding="utf-8"))}, f)',
+    'sys.exit(3 if "--no-smoke" in sys.argv else 0)',
+  ].join('\n'));
+  const template = {
+    id: 'shared', title: "中文 ' \" $(touch injected) ; echo", repo: 'user/model',
+    files: [{ filename: 'model.gguf', size: 123 }], _custom: true, api_key: 'private',
+  };
+  for (const noSmoke of [false, true]) {
+    const cmd = buildBootstrapCommand(amd, { template, noSmoke, printToken: false });
+    const result = spawnSync(bash, ['-c', cmd], { cwd: dir, encoding: 'utf8', timeout: 10_000 });
+    assert.equal(result.status, noSmoke ? 3 : 0, result.error?.message || result.stderr);
+    const { path, data } = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'));
+    assert.equal(data.title, template.title);
+    assert.equal(data.api_key, undefined);
+    assert.ok(!existsSync(path));
+    assert.ok(!existsSync(join(dir, 'injected')));
+  }
 });

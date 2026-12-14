@@ -440,7 +440,7 @@ export default function EnginePage({
   if (notebookEntry) return (
     <div className="ms-stack ms-deploy">
       {header}
-      <NodePool key={active} notebookProvider={active} onToast={onToast} onCreate={onCreate}
+      <NodePool key={active} notebookProvider={active} deployment={notebookEntry} onToast={onToast} onCreate={onCreate}
         onOpenDownload={onOpenDownload} onOpenProbe={onOpenProbe} onOpenTemplates={onOpenTemplates} />
       {operations}
     </div>
