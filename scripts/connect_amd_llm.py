@@ -1,4 +1,4 @@
-"""Verify an existing AMD LLM gateway and start an isolated local Koma panel.
+"""Verify an existing AMD LLM or H3 gateway and start an isolated local Koma panel.
 
 The panel listens on loopback only. It uses a dedicated work directory and does
 not provision, stop, or otherwise change the AMD machine.
@@ -27,6 +27,8 @@ from notebooks.llm_presets import panel_env_for, startup_lock
 from scripts.verify_deployment import PUBLIC_TUNNEL, VerificationError, verify_public_llm
 
 DEFAULT_WORK = ROOT / 'server-data' / 'amd-llm'
+H3_WORK = ROOT / 'output' / 'amd-h3' / 'private' / 'studio'
+H3_MODEL = 'MiniMax H3 FL2VA'
 WORK_MARKER = '.koma-amd-llm-workspace.json'
 MAX_NODE_BYTES = 64 * 1024
 IDENTITY_TIMEOUT = 15
@@ -78,7 +80,7 @@ def _read_private_json(path: Path, *, max_bytes: int) -> dict:
     return value
 
 
-def load_node(path: Path) -> dict:
+def load_node(path: Path, *, h3: bool = False) -> dict:
     """Validate the AMD bootstrap receipt before making any network request."""
     node = _read_private_json(Path(path), max_bytes=MAX_NODE_BYTES)
     if node.get('provider') != 'amd' or node.get('instance_type') != 'gpu':
@@ -86,8 +88,9 @@ def load_node(path: Path) -> dict:
     if node.get('managed') is not False:
         raise ConnectError('只支持已运行的独立 AMD 节点')
     capabilities = node.get('capabilities')
-    if not isinstance(capabilities, list) or 'llm' not in capabilities:
-        raise ConnectError('node.json 未声明 LLM 能力')
+    required = 'video' if h3 else 'llm'
+    if not isinstance(capabilities, list) or required not in capabilities:
+        raise ConnectError(f'node.json 未声明 {required} 能力')
 
     url, key = node.get('url'), node.get('api_key')
     if not isinstance(url, str) or not PUBLIC_TUNNEL.fullmatch(url):
@@ -111,8 +114,26 @@ def _public_json(client, path, **kwargs):
     return json.loads(raw)
 
 
-def verify_node(node: dict, *, timeout: float = 180) -> dict:
-    """Prove gateway identity, then verify protected model listing and inference."""
+def _verify_h3(client, health, key, timeout):
+    if (not isinstance(health, dict) or health.get('status') != 'ok' or health.get('comfy_ready') is not True
+            or not isinstance(health.get('capabilities'), list) or 'video' not in health['capabilities']):
+        raise ConnectError('AMD 网关身份有效，但视频服务尚未就绪')
+    path = '/video/capabilities'
+    with client.stream('GET', path) as response:
+        if response.status_code not in (401, 403):
+            raise ConnectError('视频网关未通过匿名访问限制检查')
+    report = _public_json(client, path, headers={'Authorization': 'Bearer ' + key}, timeout=timeout)
+    workflows = report.get('media_workflows') if isinstance(report, dict) else None
+    if not isinstance(workflows, list) or not any(
+            isinstance(item, dict) and item.get('ready') is True
+            and isinstance(item.get('profiles'), list) and 'minimax-h3' in item['profiles']
+            and isinstance(item.get('modes'), list) and 't2v' in item['modes'] for item in workflows):
+        raise ConnectError('未检测到可用的 MiniMax H3 文生视频工作流')
+    return {'model': H3_MODEL, 'verification': {'t2v': True}}
+
+
+def verify_node(node: dict, *, timeout: float = 180, h3: bool = False) -> dict:
+    """Prove gateway identity before sending any credentials."""
     url, key = node['url'], node['api_key']
     challenge = secrets.token_hex(16)
     try:
@@ -121,6 +142,8 @@ def verify_node(node: dict, *, timeout: float = 180) -> dict:
             if not verify_identity(proof, challenge, 'amd:gpu', key, node.get('instance_id')):
                 raise ConnectError('网关身份与 AMD 实例密钥不匹配')
             health = _public_json(client, '/health')
+            if h3:
+                return _verify_h3(client, health, key, timeout)
     except (httpx.HTTPError, ValueError, RecursionError):
         raise ConnectError('无法连接 AMD 网关，请检查公网隧道和网络状态') from None
 
@@ -173,7 +196,8 @@ def prepare_work(path: Path) -> Path:
     return work
 
 
-def panel_environment(node: dict, work: Path, *, source_env: dict[str, str] | None = None) -> tuple[dict[str, str], str]:
+def panel_environment(node: dict, work: Path, *, source_env: dict[str, str] | None = None,
+                      h3: bool = False) -> tuple[dict[str, str], str]:
     """Construct a local-only panel environment with no inherited cloud settings."""
     source = os.environ if source_env is None else source_env
     base_env = {
@@ -181,7 +205,7 @@ def panel_environment(node: dict, work: Path, *, source_env: dict[str, str] | No
         if not key.upper().startswith(('KOMA_', 'COLAB_', 'KAGGLE_')) and key.upper() not in _ENV_CREDENTIALS
     }
     env, _ = panel_env_for(work, node['url'], node['api_key'], provider='amd', base_env=base_env,
-                           disable_queue_worker=True)
+                           disable_queue_worker=not h3)
     panel_data = work / 'panel-data'
     env.update({
         'KOMA_KERNEL': 'amd:gpu',
@@ -214,7 +238,9 @@ async def _wait_ready(server, task, url, password, model):
             if (state.get('runtime_provider') != 'amd' or state.get('runtime_managed') is not False
                     or state.get('kernel') != 'amd:gpu'):
                 raise ConnectError('本地工作台运行模式不符')
-            if state.get('phase') == 'ready' and state.get('llm_ready') is True and state.get('loaded_llm') == model:
+            ready = (state.get('comfy_ready') is True if model == H3_MODEL else
+                     state.get('llm_ready') is True and state.get('loaded_llm') == model)
+            if state.get('phase') == 'ready' and ready:
                 return
             await asyncio.sleep(.25)
         raise ConnectError('本地工作台意外退出')
@@ -237,7 +263,8 @@ async def _serve(listener, model, password, access_file):
             await asyncio.wait_for(_wait_ready(server, task, url, password, model), STARTUP_TIMEOUT)
         except (asyncio.TimeoutError, httpx.HTTPError):
             raise ConnectError('本地工作台未能确认 AMD 模型就绪，请检查网络和实例状态') from None
-        print(f'AMD 网关已验证身份、匿名访问限制和推理结果，{model} 已接入。\n'
+        check = '文生视频工作流' if model == H3_MODEL else '推理结果'
+        print(f'AMD 网关已验证身份、匿名访问限制和{check}，{model} 已接入。\n'
               f'在本机打开 {url}，登录凭据保存在 {access_file}。\n'
               '按 Ctrl+C 停止本地工作台，AMD 机器继续运行。', flush=True)
         await task
@@ -247,7 +274,7 @@ async def _serve(listener, model, password, access_file):
 
 
 def _run(args) -> int:
-    node = load_node(args.node_file)
+    node = load_node(args.node_file, h3=args.h3)
     if 'panel.panel' in sys.modules:
         raise ConnectError('请在独立的 Python 进程中运行接入脚本')
     with socket.socket() as listener:
@@ -257,8 +284,8 @@ def _run(args) -> int:
             raise ConnectError(f'无法绑定本地端口 {args.port}，请指定其他端口') from None
         work = prepare_work(args.work)
         with startup_lock(work):
-            verified = verify_node(node, timeout=args.timeout)
-            env, access_file = panel_environment(node, work)
+            verified = verify_node(node, timeout=args.timeout, h3=args.h3)
+            env, access_file = panel_environment(node, work, h3=args.h3)
             # panel.panel reads its configuration and starts a poller on import.
             # Serve it in this foreground process, so closing it leaves no worker behind.
             inherited = os.environ.copy()
@@ -275,10 +302,15 @@ def _run(args) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--node-file', type=Path, required=True, help='AMD 启动器生成的私有 node.json')
-    parser.add_argument('--port', type=int, default=8766, help='本机回环端口，默认 8766')
-    parser.add_argument('--work', type=Path, default=DEFAULT_WORK, help='独立工作目录，默认 server-data/amd-llm')
+    parser.add_argument('--h3', action='store_true', help='接入 MiniMax H3 文生视频节点并启动队列')
+    parser.add_argument('--port', type=int, help='本机回环端口，大模型默认 8766，H3 默认 8767')
+    parser.add_argument('--work', type=Path, help='独立工作目录')
     parser.add_argument('--timeout', type=float, default=180, help='模型鉴权推理验收总超时秒数')
     args = parser.parse_args(argv)
+    if args.port is None:
+        args.port = 8767 if args.h3 else 8766
+    if args.work is None:
+        args.work = H3_WORK if args.h3 else DEFAULT_WORK
     if not 1 <= args.port <= 65535:
         parser.error('--port 必须在 1..65535 范围内')
     if not 0 < args.timeout < float('inf'):

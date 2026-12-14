@@ -3,12 +3,20 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem Resolve a dropped file before changing directories. Never parse its contents here.
 set "NODE=%~f1"
 set "PORT=8766"
+set "MODE="
+if "%KOMA_H3_LAUNCH%"=="1" (
+    set "PORT=8767"
+    set "MODE=--h3"
+    set "NODE=%KOMA_H3_RECEIPT%"
+)
 set "RC=1"
 set "OLD_CP="
 for /f "tokens=2 delims=:" %%P in ('chcp') do set "OLD_CP=%%P"
 chcp 65001 >nul
 pushd "%~dp0.." || goto :failed_root
 set "WORK=%CD%\output\amd-q35\private\studio"
+if defined MODE set "WORK=%CD%\output\amd-h3\private\studio"
+if defined MODE if not defined NODE set "NODE=%CD%\output\amd-h3\private\node.json"
 if not defined NODE set "NODE=%CD%\output\amd-q35\private\node.json"
 if not "%~2"=="" goto :usage
 if not exist "%NODE%" goto :usage
@@ -37,7 +45,7 @@ rem Check by binding only. Never contact, open, or stop an unknown listener.
 "%PY%" %PY_ARGS% -I -X utf8 -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1); s.bind(('127.0.0.1',%PORT%))" >nul 2>&1
 if errorlevel 1 goto :busy
 echo 正在验证 AMD 节点。工作台运行期间请保留此窗口。
-"%PY%" %PY_ARGS% -X utf8 -u "scripts\connect_amd_llm.py" --node-file "%NODE%" --work "%WORK%" --port %PORT%
+"%PY%" %PY_ARGS% -X utf8 -u "scripts\connect_amd_llm.py" %MODE% --node-file "%NODE%" --work "%WORK%" --port %PORT%
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="0" goto :done
 "%PY%" %PY_ARGS% -X utf8 -c "import httpx, uvicorn, fastapi, multipart, PIL" >nul 2>&1
@@ -54,7 +62,7 @@ goto :pause
 
 :usage
 echo 请拖入单个私有 node.json 文件，或将其保存到下列位置后双击启动。
-echo "%CD%\output\amd-q35\private\node.json"
+if defined MODE (echo "%CD%\output\amd-h3\private\node.json") else echo "%CD%\output\amd-q35\private\node.json"
 goto :pause
 
 :need_python

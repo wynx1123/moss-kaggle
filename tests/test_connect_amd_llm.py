@@ -110,7 +110,7 @@ def test_scrubbed_environment_private_reusable_password_and_isolated_stores(tmp_
     assert env['KOMA_PANEL_PASSWORD'] == other['KOMA_PANEL_PASSWORD']
 
 
-def mock_gateway(monkeypatch, *, health=HEALTH, kernel='amd:gpu', anonymous=401):
+def mock_gateway(monkeypatch, *, health=HEALTH, kernel='amd:gpu', anonymous=401, workflows=None):
     calls = []
 
     def handle(req):
@@ -126,6 +126,8 @@ def mock_gateway(monkeypatch, *, health=HEALTH, kernel='amd:gpu', anonymous=401)
             return httpx.Response(200, json=health)
         if req.url.path == '/v1/models':
             return httpx.Response(200 if auth == 'Bearer ' + KEY else anonymous, json={'data': [{'id': MODEL}]})
+        if req.url.path == '/video/capabilities':
+            return httpx.Response(200 if auth == 'Bearer ' + KEY else anonymous, json={'media_workflows': workflows})
         assert req.url.path == '/v1/chat/completions' and auth == 'Bearer ' + KEY
         assert json.loads(req.content)['model'] == MODEL
         return httpx.Response(200, json={'choices': [{'message': {'content': '391'}}]})
@@ -139,6 +141,37 @@ def mock_gateway(monkeypatch, *, health=HEALTH, kernel='amd:gpu', anonymous=401)
     for cls in (httpx.Client, httpx.AsyncClient):
         monkeypatch.setattr(httpx, cls.__name__, make_client(cls))
     return calls
+
+
+VIDEO_HEALTH = {'status': 'ok', 'comfy_ready': True, 'capabilities': ['video']}
+H3 = {'ready': True, 'profiles': ['minimax-h3'], 'modes': ['t2v']}
+
+
+def test_h3_connector_verifies_protected_workflow_and_enables_queue(tmp_path, monkeypatch):
+    path = write_node(tmp_path, capabilities=['video'], instance_id=INSTANCE)
+    with pytest.raises(connect.ConnectError):
+        connect.load_node(path)
+    node = connect.load_node(path, h3=True)
+    calls = mock_gateway(monkeypatch, health=VIDEO_HEALTH, workflows=[H3])
+    assert connect.verify_node(node, h3=True)['model'] == connect.H3_MODEL
+    assert [r.url.path for r in calls] == ['/identity', '/health', '/video/capabilities', '/video/capabilities']
+    assert [r.headers.get('authorization') for r in calls] == [None] * 3 + ['Bearer ' + KEY]
+    work = connect.prepare_work(tmp_path / 'video')
+    env, _ = connect.panel_environment(node, work, source_env={'KOMA_DISABLE_QUEUE_WORKER': '1'}, h3=True)
+    assert env.get('KOMA_DISABLE_QUEUE_WORKER') != '1' and env['KOMA_GATEWAY_KEY'] == KEY
+
+
+@pytest.mark.parametrize('options,count', [
+    ({'kernel': 'wrong'}, 1), ({'health': HEALTH}, 2), ({'anonymous': 200}, 3),
+    ({'workflows': []}, 4), ({'workflows': [{**H3, 'modes': ['ref2v']}]}, 4),
+    ({'workflows': [{**H3, 'ready': False}]}, 4), ({'workflows': [{**H3, 'profiles': 'minimax-h3'}]}, 4),
+])
+def test_h3_connector_rejects_unverified_or_wrong_workflows(monkeypatch, options, count):
+    calls = mock_gateway(monkeypatch, **{'health': VIDEO_HEALTH, 'workflows': [H3], **options})
+    with pytest.raises(connect.ConnectError) as exc:
+        connect.verify_node(NODE, h3=True)
+    assert len(calls) == count and KEY not in str(exc.value)
+    assert all('authorization' not in req.headers for req in calls[:3])
 
 
 def test_identity_then_public_access_check_models_and_inference(tmp_path, monkeypatch):
