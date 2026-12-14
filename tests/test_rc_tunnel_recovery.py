@@ -41,6 +41,8 @@ def test_expired_unproven_tunnel_preserved(tmp_path, monkeypatch, simulate, chan
     if change == 'legacy':
         tunnel._write_receipt(receipt, 'https://rc-my.radeon.firstdg.ai')
     elif change == 'reused':
+        # Simulate a different workspace with a matching log but no original receipt.
+        receipt.unlink()
         run(ACTIVE)
     elif change == 'missing':
         log.unlink()
@@ -59,6 +61,56 @@ def test_expired_unproven_tunnel_preserved(tmp_path, monkeypatch, simulate, chan
         run(EXPIRED)
     assert calls == ['status']
     assert all(p.read_bytes() == data for p, data in saved.items())
+
+
+def test_owned_active_reuse_keeps_original_receipt_for_expiry(tmp_path, simulate):
+    run, calls = simulate
+    run(IDLE, EXPOSED)
+    receipt = tmp_path / 'tunnel.json'
+    original = receipt.read_bytes()
+    assert 'expose' in json.loads(original)
+    for _ in range(2):
+        run(ACTIVE)
+        assert calls == ['status'] and receipt.read_bytes() == original
+    run(EXPIRED, EXPIRED, (0, 'stopped'), IDLE, EXPOSED)
+    assert calls == ['status', 'status', 'stop', 'status', 'expose']
+
+
+@pytest.mark.parametrize('change', ['pid_missing', 'pid_changed', 'url_changed', 'no_pid_file', 'no_log',
+                                    'changed_log', 'process_changed', 'no_process', 'bad_receipt'])
+def test_uncertain_active_reuse_loses_ownership(tmp_path, simulate, monkeypatch, change):
+    run, calls = simulate
+    run(IDLE, EXPOSED)
+    receipt, log, pid = (tmp_path / name for name in ('tunnel.json', 'tunnel.log', 'tunnel.pid'))
+    status = ACTIVE[1]
+    if change == 'pid_missing':
+        status = status.split('\nFRPC PID')[0]
+    elif change == 'pid_changed':
+        status = status.replace('5924', '9000')
+    elif change == 'url_changed':
+        status = status.replace('rc-my.', 'rc-other.')
+    elif change == 'no_pid_file':
+        pid.unlink()
+    elif change == 'no_log':
+        log.unlink()
+    elif change == 'changed_log':
+        log.write_text(EXPOSED[1] + '\nother output')
+    elif change == 'bad_receipt':
+        receipt.write_text('{')
+    else:
+        identity = None if change == 'no_process' else ['other-boot', 42]
+        monkeypatch.setattr(tunnel, '_frpc_identity', lambda pid: identity)
+    run((0, status))
+    assert calls == ['status']
+    record = json.loads(receipt.read_text())
+    assert 'expose' not in record and record['url'] in status
+    # Later exact status, even with the original log restored, cannot recreate ownership.
+    monkeypatch.setattr(tunnel, '_frpc_identity', lambda pid: ['boot', 42])
+    log.write_text(EXPOSED[1])
+    run(ACTIVE)
+    with pytest.raises(RuntimeError, match='5924.*rc-tunnel status'):
+        run(EXPIRED)
+    assert calls == ['status']
 
 
 @pytest.mark.parametrize('second', [ACTIVE, IDLE, (0, EXPIRED[1]), (1, EXPIRED[1] + '\nextra'),

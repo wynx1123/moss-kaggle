@@ -239,7 +239,10 @@ def _save_rc_receipt(receipt: Path, pid_file: Path, parsed: dict, *, exposed_out
         pid_file.unlink(missing_ok=True)
 
 
-def _owns_expired_tunnel(work, pid):
+def _owns_rc_tunnel(work, pid, *, active_url=None):
+    """Match a direct expose receipt. Only active status also supplies a URL."""
+    if not pid:
+        return False
     receipt, log, pid_file = (work / name for name in ('tunnel.json', 'tunnel.log', 'tunnel.pid'))
     try:
         if any(p.is_symlink() or not p.is_file() or p.stat().st_size > 65536 for p in (receipt, log, pid_file)):
@@ -251,6 +254,7 @@ def _owns_expired_tunnel(work, pid):
         return (bool(process) and pid_file.read_text().strip() == str(pid)
                 and not parsed['ambiguous'] and not parsed['inactive'] and parsed['pid'] == pid
                 and parsed['local_port'] == 8000 and parsed['url'] and parsed['url'] == record['url']
+                and (active_url is None or active_url == parsed['url'])
                 and record['expose'] == {'pid': pid, 'port': 8000, 'process': process,
                                           'log_sha256': hashlib.sha256(output.encode()).hexdigest()})
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -264,10 +268,10 @@ def _rc_status(work: Path, rc_binary: str, *, recover=False):
         pid = int(expired[1])
         error = (f'AMD 公网隧道已过期，本地 FRPC PID {pid} 仍在运行。已保留原隧道。'
                  '请用 rc-tunnel status 核实归属，确认仅供本工作区使用后再手动执行 rc-tunnel stop 并重新生成公网链接。无需删除机器。')
-        if not recover or not _owns_expired_tunnel(work, pid):
+        if not recover or not _owns_rc_tunnel(work, pid):
             raise RuntimeError(error)
         again, check, _ = _run_rc_command([rc_binary, 'status'], work / 'rc-tunnel-status.log', timeout=20.0)
-        if again != 1 or check != output or not _owns_expired_tunnel(work, pid):
+        if again != 1 or check != output or not _owns_rc_tunnel(work, pid):
             raise RuntimeError('rc-tunnel 状态或归属已变化，已保留原隧道。请重新检查 rc-tunnel status。')
         stopped, _, _ = _run_rc_command([rc_binary, 'stop'], work / 'rc-tunnel-stop.log', timeout=20.0)
         if stopped != 0:
@@ -293,7 +297,10 @@ def _start_rc_tunnel(work: Path, rc_binary: str):
     print('Starting tunnel (rc-tunnel)...', flush=True)
     current = _rc_status(work, rc_binary, recover=True)
     if current:
-        _save_rc_receipt(receipt, pid_file, current)
+        # _rc_status accepts only active mappings to 8000 with one URL. Leave
+        # original proof intact on a match, never grant ownership from status.
+        if not _owns_rc_tunnel(work, current['pid'], active_url=current['url']):
+            _save_rc_receipt(receipt, pid_file, current)
         print(f"tunnel ready (reused): {current['url']}", flush=True)
         return None
 
