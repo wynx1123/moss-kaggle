@@ -112,8 +112,11 @@ def test_direct_panel_distinguishes_llm_from_comfy_and_does_not_manage_power(ser
         assert asyncio.run(panel._handle_power('on')).status_code == 409
         assert asyncio.run(panel._handle_power('off')).status_code == 409
     state.update(llm_ready=False, comfy_ready=True, instance='instance-id', capabilities=['image', 'video'])
+    monkeypatch.setenv('KOMA_VIDEO_MODEL', 'MiniMax H3')
     poll()
     assert panel.api_status()['comfy_proxy_available']
+    if provider == 'amd':
+        assert panel.api_status()['detail'] == 'MiniMax H3 视频已就绪'
     observe.assert_called_once_with(url, 'instance-id')
     monkeypatch.setattr(panel, 'health', lambda _: None)
     poll()

@@ -1,6 +1,7 @@
 """Python media gallery, streaming and durable generation without external GPUs."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -265,12 +266,14 @@ def test_h3_text_video_queue_preserves_empty_lineage_and_skips_upload(media_env,
     calls = []
     def handler(request):
         calls.append(request.method)
-        if request.url.path == '/media/generate':
-            payload = json.loads(request.content)
+        if request.url.path == '/koma-jobs':
+            submission = json.loads(request.content)
+            assert submission['protocol'] == 'media'
+            payload = submission['body']
             assert payload['workflow_bundle'] == bundle and payload['reference_images'] == []
             assert payload['mode'] == payload['operation'] == 't2v' and 'parent_id' not in payload
-            return httpx.Response(200, json={'images': [{'name': MP4_NAME, 'operation': 't2v',
-                                                        'duration_sec': 1, 'fps': 5, 'frame_count': 5}]})
+            return httpx.Response(200, json={'id': submission['id'], 'phase': 'complete', 'result': {
+                'images': [{'name': MP4_NAME, 'operation': 't2v', 'duration_sec': 1, 'fps': 5, 'frame_count': 5}]}})
         assert request.url.path == '/files/' + MP4_NAME
         return httpx.Response(200, content=MP4)
 
@@ -282,6 +285,55 @@ def test_h3_text_video_queue_preserves_empty_lineage_and_skips_upload(media_env,
     item, = client.get('/api/gallery').json()['items']
     assert item['operation'] == 't2v' and not item.get('parent_id')
     assert calls == ['POST', 'GET']
+
+
+def test_h3_receipt_reconnects_without_resubmitting_accepted_work(media_env, monkeypatch):
+    panel, _ = media_env
+    monkeypatch.setattr(panel, '_VIDEO_POLL_SECONDS', 0)
+    job = panel.QUEUE_STORE.enqueue([H3_SNAPSHOT])[0]
+    receipt_id = hashlib.sha256(job['id'].encode()).hexdigest()[:32]
+    event = {'phase': 'sampling', 'current': 7, 'total': 20, 'percent': 35}
+    calls = []
+    def handler(request):
+        calls.append(request.method)
+        if request.method == 'POST':
+            assert json.loads(request.content)['id'] == receipt_id and len(calls) == 1
+            raise httpx.ReadTimeout('response lost')
+        assert request.url.path == '/koma-jobs/' + receipt_id
+        if len(calls) == 2:
+            return httpx.Response(502, text='temporary tunnel failure')
+        if len(calls) == 3:
+            return httpx.Response(200, json={'id': receipt_id, 'phase': 'running', 'progress': {**event, 'secret': 'hidden'}})
+        assert panel.QUEUE_STORE.get_job(job['id'])['progress'] == event
+        return httpx.Response(200, json={'id': receipt_id, 'phase': 'complete', 'result': {'images': []}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as gpu:
+        result = panel._run_h3_video_job(gpu, 'https://selected.example', {'job_id': job['id']}, threading.Event())
+    assert calls == ['POST', 'GET', 'GET', 'GET'] and result == {'images': []}
+
+
+def test_h3_receipt_cancel_uses_same_id_after_unconfirmed_submission(media_env, monkeypatch):
+    panel, _ = media_env
+    monkeypatch.setattr(panel, '_VIDEO_POLL_SECONDS', 0)
+    job = panel.QUEUE_STORE.enqueue([H3_SNAPSHOT])[0]
+    receipt_id = hashlib.sha256(job['id'].encode()).hexdigest()[:32]
+    endpoint = '/koma-jobs/' + receipt_id
+    cancel = threading.Event()
+    calls = []
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == '/koma-jobs':
+            assert json.loads(request.content)['id'] == receipt_id
+            if len(calls) == 1:
+                return httpx.Response(502)
+            cancel.set()
+            return httpx.Response(200, json={'id': receipt_id, 'phase': 'running'})
+        if request.url.path == endpoint:
+            return httpx.Response(404)
+        assert request.url.path == endpoint + '/cancel' and request.method == 'POST'
+        return httpx.Response(200, json={'id': receipt_id, 'phase': 'error', 'cancelled': True})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as gpu:
+        assert panel._run_h3_video_job(gpu, 'https://selected.example', {'job_id': job['id']}, cancel) is None
+    assert calls == ['/koma-jobs', endpoint, '/koma-jobs', endpoint + '/cancel']
 
 
 @pytest.mark.parametrize('artist', [None, {'id': 'a1', 'name': 'Ink', 'prompt': 'ink, fine lines'}])
@@ -397,6 +449,7 @@ def test_h3_selected_gpu_supplies_capabilities_and_frozen_video_without_primary(
     snapshot = {**H3_SNAPSHOT, 'route_requirements': route, 'steps': 12}
     bundle = json.loads((FIXTURES.parents[1] / 'workflows/minimax-h3-t2v.json').read_text(encoding='utf-8'))
     capabilities = {'ffmpeg': True, 'media_workflows': [{'name': snapshot['wf'], 'modes': ['t2v'], 'ready': True}]}
+    monkeypatch.setattr(panel, '_VIDEO_POLL_SECONDS', 0)
     monkeypatch.setattr(panel.STUDIO, 'emit', lambda *args: None)
     calls = []
 
@@ -411,11 +464,15 @@ def test_h3_selected_gpu_supplies_capabilities_and_frozen_video_without_primary(
             return httpx.Response(200, json=bundle)
         if request.url.path == '/health':
             return httpx.Response(200, json={'status': 'ok', 'capabilities': ['video'], 'comfy_ready': True})
-        if request.url.path == '/media/generate':
-            body = json.loads(request.content)
+        if request.url.path == '/koma-jobs':
+            submission = json.loads(request.content)
+            body = submission['body']
             assert body['workflow_bundle'] == bundle and body['mode'] == 't2v'
-            return httpx.Response(200, json={'images': [{'name': MP4_NAME, 'operation': 't2v', 'steps': 12,
-                                   'size': '512x896', 'duration_sec': 1, 'fps': 5, 'frame_count': 5}]})
+            return httpx.Response(200, json={'id': submission['id'], 'phase': 'queued'})
+        if request.url.path.startswith('/koma-jobs/'):
+            return httpx.Response(200, json={'id': request.url.path.split('/')[-1], 'phase': 'complete', 'result': {
+                'images': [{'name': MP4_NAME, 'operation': 't2v', 'steps': 12,
+                            'size': '512x896', 'duration_sec': 1, 'fps': 5, 'frame_count': 5}]}})
         assert request.url.path == '/files/' + MP4_NAME
         return httpx.Response(200, content=MP4)
 
@@ -432,7 +489,9 @@ def test_h3_selected_gpu_supplies_capabilities_and_frozen_video_without_primary(
     assert completed['status'] == 'done', completed
     item, = client.get('/api/gallery').json()['items']
     assert item['operation'] == 't2v' and item['size'] == '512x896' and item['steps'] == 12
-    assert calls == ['/media/capabilities', '/workflow/export/local-h3', '/health', '/media/generate', '/files/' + MP4_NAME]
+    receipt_id = hashlib.sha256(first['id'].encode()).hexdigest()[:32]
+    assert calls == ['/media/capabilities', '/workflow/export/local-h3', '/health', '/koma-jobs',
+                     '/koma-jobs/' + receipt_id, '/files/' + MP4_NAME]
 
 
 def test_h3_node_failures_do_not_fall_back_or_accept_client_workflows(studio_env, monkeypatch):

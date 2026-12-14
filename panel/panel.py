@@ -1058,6 +1058,9 @@ def poll_direct_runtime():
     info = data or {}
     detail = ('生图和对话已就绪' if comfy_ready and llm_ready else '生图已就绪' if comfy_ready else
               '对话已就绪' if llm_ready else '网关已连接，等待模型加载' if data else '等待连接本机网关')
+    if comfy_ready and CFG.get('runtime_provider') == 'amd' and 'video' in (info.get('capabilities') or []):
+        video_model = os.environ.get('KOMA_VIDEO_MODEL', '').strip()
+        detail = (video_model + ' ' if video_model else '') + ('视频和对话已就绪' if llm_ready else '视频已就绪')
     if url:
         _note_health(ready, url, detail)
     _set(phase='ready' if ready else 'deploying' if data else 'checking',
@@ -1625,6 +1628,89 @@ def _cache_media_results(payload, url, metadata=None):
     return saved
 
 
+_VIDEO_POLL_SECONDS = 2
+
+
+def _cancel_video_receipt(client, endpoint):
+    for attempt in range(3):
+        try:
+            response = client.post(endpoint + '/cancel', headers=gateway_headers(), timeout=10)
+            if response.status_code == 200:
+                return
+            if response.status_code in (401, 403, 409):
+                break
+        except httpx.RequestError:
+            pass
+        if attempt < 2:
+            time.sleep(.5 * (attempt + 1))
+    log.warning('视频任务取消未获节点确认，远端可能仍在执行')
+
+
+def _run_h3_video_job(client, url, body, cancel_evt):
+    """Use a durable receipt so a tunnel timeout cannot replay a long render."""
+    job_id = body['job_id']
+    receipt_id = hashlib.sha256(job_id.encode()).hexdigest()[:32]
+    collection = url.rstrip('/') + '/koma-jobs'
+    endpoint = collection + '/' + receipt_id
+    submission = {'id': receipt_id, 'protocol': 'media', 'body': body}
+    deadline = time.monotonic() + PROXY_TIMEOUT
+    submit, accepted, attempts = True, False, 0
+    delay = _VIDEO_POLL_SECONDS
+    last_progress = None
+    while time.monotonic() < deadline:
+        if cancel_evt.is_set():
+            if attempts:
+                _cancel_video_receipt(client, endpoint)
+            return None
+        try:
+            timeout = max(.1, min(15, deadline - time.monotonic()))
+            if submit:
+                attempts += 1
+                response = client.post(collection, json=submission, headers=gateway_headers(), timeout=timeout)
+            else:
+                response = client.get(endpoint, headers=gateway_headers(), timeout=timeout)
+        except httpx.RequestError:
+            response = None
+        if response is None or response.status_code in (408, 429) or response.status_code >= 500:
+            # The gateway may have received the POST before the tunnel failed.
+            # Check its receipt first. Never repeat a confirmed submission.
+            submit = False
+            cancel_evt.wait(min(delay, max(0, deadline - time.monotonic())))
+            delay = min(10, delay * 2)
+            continue
+        if not submit and response.status_code == 404 and not accepted and attempts < 4:
+            submit = True
+            continue
+        if response.status_code != 200:
+            raise QueueError(502, '无法确认视频任务，请检查网关任务接口和鉴权')
+        receipt = response.json()
+        if not isinstance(receipt, dict) or receipt.get('id') != receipt_id:
+            raise QueueError(502, '视频任务回执无效')
+        accepted, submit = True, False
+        phase = receipt.get('phase')
+        if phase == 'complete':
+            return receipt.get('result')
+        if phase == 'error':
+            raise QueueError(502, 'GPU 视频生成失败，请检查工作流、模型或显存')
+        if phase not in ('queued', 'running'):
+            raise QueueError(502, '视频任务状态无效')
+        event = receipt.get('progress')
+        progress = {'phase': '视频排队中' if phase == 'queued' else '视频生成中'}
+        if isinstance(event, dict):
+            if isinstance(event.get('phase'), str) and event['phase']:
+                progress['phase'] = event['phase'][:64]
+            for key in ('current', 'total', 'percent'):
+                value = event.get(key)
+                if type(value) in (int, float) and 0 <= value <= (100 if key == 'percent' else 10**9):
+                    progress[key] = value
+        if progress != last_progress:
+            QUEUE_STORE.update_progress(job_id, progress)
+            last_progress = progress
+        delay = _VIDEO_POLL_SECONDS
+        cancel_evt.wait(min(delay, max(0, deadline - time.monotonic())))
+    raise QueueError(504, '等待视频任务超时')
+
+
 def _execute_media_queue_job(job, cancel_evt, url):
     snap = job['snapshot']
     body = dict(snap)
@@ -1645,10 +1731,16 @@ def _execute_media_queue_job(job, cancel_evt, url):
             QUEUE_STORE.mark_failed(job['id'], '', cancelled=True)
             return
         QUEUE_STORE.update_progress(job['id'], {'phase': '媒体生成', 'percent': 10})
-        response = client.post(url.rstrip('/') + '/media/generate', json=body, headers=gateway_headers())
-        if response.status_code >= 400:
-            raise QueueError(502, 'GPU 媒体生成失败，请检查工作流、模型或显存')
-        payload = response.json()
+        if snap.get('mode') == 't2v' and snap.get('profile') == 'minimax-h3':
+            payload = _run_h3_video_job(client, url, body, cancel_evt)
+            if cancel_evt.is_set():
+                QUEUE_STORE.mark_failed(job['id'], '', cancelled=True)
+                return
+        else:
+            response = client.post(url.rstrip('/') + '/media/generate', json=body, headers=gateway_headers())
+            if response.status_code >= 400:
+                raise QueueError(502, 'GPU 媒体生成失败，请检查工作流、模型或显存')
+            payload = response.json()
     metadata = {key: snap[key] for key in ('prompt', 'wf', 'parent_id', 'operation', 'project', 'tags', 'favorite') if key in snap}
     if snap.get('negative_prompt'):
         metadata['neg'] = snap['negative_prompt']
