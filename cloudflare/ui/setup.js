@@ -18,7 +18,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function render(info) {
+  function renderProviderState(info) {
     for (const provider of ['colab', 'kaggle']) {
       q(provider + 'State').textContent = info.providers[provider].configured ? '已配置' : '尚未配置';
       q(provider + 'State').classList.toggle('ready', info.providers[provider].configured);
@@ -31,12 +31,16 @@
     if (q('colabClientDetails') && !hasClient) {
       q('colabClientDetails').open = true;
     }
+    renderColabAccounts(info.providers?.colab?.accounts || []);
+  }
+
+  function render(info) {
+    renderProviderState(info);
     if (q('colabAccelerator')) q('colabAccelerator').value = info.providers?.colab?.accelerator || 'T4';
     if (q('colabMinVram')) q('colabMinVram').value = String(info.providers?.colab?.min_vram_gb || 0);
     if (q('colabHighRam')) q('colabHighRam').checked = Boolean(info.providers?.colab?.high_ram);
     if (q('colabAutoQueue')) q('colabAutoQueue').checked = Boolean(info.providers?.colab?.auto_queue);
     if (q('colabDualPort')) q('colabDualPort').checked = Boolean(info.providers?.colab?.dual_port);
-    renderColabAccounts(info.providers?.colab?.accounts || []);
     q('kaggleKernel').value = info.providers.kaggle.kernel || '';
     q('modelDataset').value = info.model_dataset === 'huggingface' ? '' : info.model_dataset;
     q('workflowModels').checked = info.model_dataset === '';
@@ -78,7 +82,7 @@
             const r = await fetch(`api/colab-accounts/${encodeURIComponent(acc.id)}/activate`, { method: 'POST' });
             const d = await r.json();
             if (!r.ok) throw new Error(d.error || '切换失败');
-            if (d.providers) render(d);
+            if (d.providers) renderProviderState(d);
           } catch (err) { q('colabOAuthMessage').textContent = err.message; }
           finally { sw.disabled = false; }
         });
@@ -94,7 +98,7 @@
           const r = await fetch(`api/colab-accounts/${encodeURIComponent(acc.id)}`, { method: 'DELETE' });
           const d = await r.json();
           if (!r.ok) throw new Error(d.error || '删除失败');
-          if (d.providers) render(d);
+          if (d.providers) renderProviderState(d);
         } catch (err) { q('colabOAuthMessage').textContent = err.message; }
         finally { del.disabled = false; }
       });
@@ -121,6 +125,19 @@
 
   for (const provider of ['colab', 'kaggle']) q(provider + 'File').addEventListener('change', () => readFile(provider));
   q('workflowModels').addEventListener('change', () => { q('modelDataset').disabled = q('workflowModels').checked; });
+
+  // Enter in an account action must not submit the deployment settings.
+  for (const [field, action] of [
+    ['colabOAuthCode', 'colabOAuthExchange'],
+    ['colabOAuthLabel', 'colabOAuthExchange'],
+    ['colabExportPassword', 'colabExportBtn'],
+  ]) {
+    q(field)?.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      q(action).click();
+    });
+  }
 
   if (q('colabOAuthStart')) {
     q('colabOAuthStart').addEventListener('click', async () => {
@@ -185,7 +202,7 @@
         activeFlowId = '';
         q('colabOAuthCode').value = '';
         if (q('colabOAuthLabel')) q('colabOAuthLabel').value = '';
-        if (data.providers) render(data);
+        if (data.providers) renderProviderState(data);
         if (data.credentials) {
           lastExportedCreds = data.credentials;
           q('colabOAuthDownload').hidden = false;

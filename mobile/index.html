@@ -1,3 +1,130 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Koma Studio</title></head>
-<body><header><strong>Koma Studio</strong><select id="servers" aria-label="服务器"></select><button id="add">添加</button><button id="remove">移除</button><button id="share">导入分享</button><button id="notify">队列通知</button></header><p id="status" role="status">添加你的 Koma Studio HTTPS 地址</p><button id="open">打开选中的工作台</button><script type="module" src="/src/main.js"></script></body></html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <title>Koma Studio</title>
+    <link rel="stylesheet" href="/src/style.css">
+    <script type="module" src="/src/main.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1><span class="mark" aria-hidden="true"></span>Koma Studio</h1>
+        <button id="manage" aria-haspopup="dialog" hidden>
+          <svg aria-hidden="true"><use href="/src/icons.svg#server"/></svg>管理服务器
+        </button>
+      </header>
+
+      <section class="workspace" aria-labelledby="workspace-name">
+        <p id="current-label" class="caption" hidden>当前工作台</p>
+        <h2 id="workspace-name">正在读取服务器…</h2>
+        <p id="address" dir="ltr"></p>
+        <button class="primary" id="add" aria-haspopup="dialog" hidden>
+          <svg aria-hidden="true"><use href="/src/icons.svg#plus"/></svg>添加服务器
+        </button>
+        <button class="primary" id="open" hidden>
+          打开工作台<svg aria-hidden="true"><use href="/src/icons.svg#arrow-right"/></svg>
+        </button>
+        <button class="primary" id="retry" hidden>重新读取</button>
+        <p class="hint" id="login" hidden>
+          <svg aria-hidden="true"><use href="/src/icons.svg#lock-keyhole"/></svg>在工作台内登录，Cookie 仅保存在本机
+        </p>
+      </section>
+
+      <section class="tools" aria-labelledby="tools-title">
+        <h2 id="tools-title" class="caption">快捷操作</h2>
+        <button class="tool" id="share" disabled>
+          <svg aria-hidden="true"><use href="/src/icons.svg#image-down"/></svg>
+          <span class="details">
+            <strong>分享图片</strong>
+            <span id="share-info" aria-live="polite">PNG、JPEG 或 WebP，最大 32 MiB</span>
+          </span>
+          <span class="action">导入</span>
+        </button>
+        <button class="tool" id="notify" disabled>
+          <svg aria-hidden="true"><use href="/src/icons.svg#bell"/></svg>
+          <span class="details">
+            <strong>队列通知</strong>
+            <span>最长 5 小时，可在通知栏停止</span>
+          </span>
+          <span class="action">开启</span>
+        </button>
+        <p id="status" role="status" aria-atomic="true"></p>
+      </section>
+
+      <fieldset>
+        <legend class="caption">外观</legend>
+        <div class="themes">
+          <label>
+            <input type="radio" name="theme" value="system" checked>
+            <span><svg aria-hidden="true"><use href="/src/icons.svg#monitor"/></svg>跟随系统</span>
+          </label>
+          <label>
+            <input type="radio" name="theme" value="light">
+            <span><svg aria-hidden="true"><use href="/src/icons.svg#sun"/></svg>浅色</span>
+          </label>
+          <label>
+            <input type="radio" name="theme" value="dark">
+            <span><svg aria-hidden="true"><use href="/src/icons.svg#moon"/></svg>深色</span>
+          </label>
+        </div>
+      </fieldset>
+    </main>
+
+    <dialog id="manager" aria-labelledby="manager-title">
+      <header>
+        <h2 id="manager-title">管理服务器 <small id="count"></small></h2>
+        <button class="icon" aria-label="关闭" title="关闭" data-close>
+          <svg aria-hidden="true"><use href="/src/icons.svg#x"/></svg>
+        </button>
+      </header>
+      <ul id="servers"></ul>
+      <template id="server-row">
+        <li>
+          <button class="choose">
+            <span class="selection"><svg aria-hidden="true"><use href="/src/icons.svg#check"/></svg></span>
+            <span class="details"><strong></strong><span dir="ltr"></span></span>
+          </button>
+          <button class="icon remove" title="移除服务器">
+            <svg aria-hidden="true"><use href="/src/icons.svg#trash-2"/></svg>
+          </button>
+        </li>
+      </template>
+      <p role="alert"></p>
+      <button class="primary" id="add-another" aria-haspopup="dialog">
+        <svg aria-hidden="true"><use href="/src/icons.svg#plus"/></svg>添加服务器
+      </button>
+    </dialog>
+
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form novalidate>
+        <h2 id="editor-title">添加服务器</h2>
+        <label for="url">工作台地址</label>
+        <input id="url" type="url" placeholder="https://example.com/koma" inputmode="url" autocapitalize="none" spellcheck="false" aria-describedby="url-hint" required autofocus>
+        <p class="hint" id="url-hint">仅支持 HTTPS，可包含 /koma 或 /koma-colab 路径</p>
+        <label for="name">服务器名称 <small>选填</small></label>
+        <input id="name" type="text" maxlength="80" placeholder="我的工作台">
+        <p role="alert"></p>
+        <footer>
+          <button type="button" data-close>取消</button>
+          <button class="primary" type="submit">添加</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="remove-name remove-address">
+      <h2 id="confirm-title">从本机移除服务器？</h2>
+      <div class="details">
+        <strong id="remove-name"></strong>
+        <span id="remove-address" dir="ltr"></span>
+      </div>
+      <p role="alert"></p>
+      <footer>
+        <button data-close autofocus>取消</button>
+        <button id="remove">移除</button>
+      </footer>
+    </dialog>
+  </body>
+</html>

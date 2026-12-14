@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="edge-tools">
 <head>
   <base href="__BASE__/">
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f5f8fa">
   <title>配置创作引擎 · Koma Studio</title>
   <link rel="stylesheet" href="studio.css">
   <script src="studio.js"></script>
@@ -11,117 +12,171 @@
   <script defer src="setup.js"></script>
 </head>
 <body class="koma-setup">
-  <header class="setup-header"><a href="./" class="setup-brand">K<span>KOMA STUDIO</span></a><nav aria-label="面板导航"><a href="./">工作台</a><a href="admin">引擎管理</a><a href="cloudflare">连接状态</a><a href="logout">退出</a></nav></header>
+  <header class="edge-header nav-in">
+    <a class="edge-wordmark" href="./">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16 3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94"/></svg>
+      Koma Studio
+    </a>
+    <nav aria-label="面板导航">
+      <a href="./">工作台</a>
+      <a href="admin">引擎管理</a>
+      <a href="setup" aria-current="page">配置引擎</a>
+      <a href="cloudflare">连接状态</a>
+    </nav>
+    <span class="nav-sp" hidden></span>
+    <a class="edge-signout" href="logout">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>退出
+    </a>
+  </header>
   <main>
-    <div class="setup-heading"><span class="setup-caption">你的创作空间 / 首次配置</span><h1>选择你要用的 GPU。</h1><p>Colab 和 Kaggle 可以只配置一个，也可以同时使用。配置一次，之后在工作台直接开机和生成。</p></div>
-    <div class="setup-storage" id="storageState" role="status">正在检查图片与设置存储…</div>
+    <div class="edge-heading">
+      <h1>配置引擎</h1>
+      <p id="storageState" role="status">正在检查图片与设置存储…</p>
+    </div>
     <form id="setupForm">
       <div class="setup-providers">
-        <section class="setup-card" aria-labelledby="colabTitle">
-          <div class="setup-card-heading"><h2 id="colabTitle">Colab</h2><span id="colabState" class="setup-state">读取中</span></div>
-          <p>使用你的 Google 账户申请运行时，支持自动开关机；支持网页端直接 OAuth2 PKCE 授权，也支持跨部署统一导入/导出便携凭据。</p>
+        <section aria-labelledby="colabTitle">
+          <div class="setup-title">
+            <h2 id="colabTitle">Colab</h2>
+            <span id="colabState" class="setup-state">读取中</span>
+          </div>
+          <div id="colabAccountsBox" hidden>
+            <div class="setup-title"><h3>已保存的账号</h3><span id="colabAccountsCount">0</span></div>
+            <div id="colabAccountsList"></div>
+          </div>
 
-          <div class="setup-oauth-box">
-            <div class="setup-oauth-head"><strong>网页直接授权（OAuth2 PKCE）</strong><span id="colabOAuthClientState" class="setup-mini-tag">检测中</span></div>
+          <div class="setup-oauth">
+            <div class="setup-title"><h3>Google 网页授权</h3><span id="colabOAuthClientState">检测中</span></div>
             <details id="colabClientDetails">
-              <summary>配置 Colab OAuth Client JSON</summary>
-              <p>生成链接需要 Google Colab CLI 随包提供的 OAuth Client JSON。这里需要的是 <code>oauth_config.json</code>，不是授权后导出的 <code>colab-credentials.json</code>。</p>
-              <details class="setup-help-details">
-                <summary>如何获取正确的 OAuth Client JSON</summary>
-                <p>此授权流程使用 Google Colab CLI 的官方 OAuth Client 和 Google SDK 回调。自行新建 Google Cloud OAuth Client 会因回调地址不匹配而出现 <code>redirect_uri_mismatch</code>。</p>
-                <p>Windows PowerShell 中运行以下命令安装 CLI、复制随包提供的 JSON，然后把它粘贴到下方输入框：</p>
+              <summary>配置 OAuth Client JSON</summary>
+              <label class="setup-field" for="colabClientJson">Google Colab CLI 的 oauth_config.json</label>
+              <textarea id="colabClientJson" rows="3" spellcheck="false" autocomplete="off" placeholder="粘贴包含 installed.client_id 和 installed.client_secret 的 JSON"></textarea>
+              <label class="setup-check"><input id="colabSaveClient" type="checkbox" checked>加密保存 Client 配置，供下次授权使用</label>
+              <details>
+                <summary>如何获取 OAuth Client JSON？</summary>
+                <p>网页授权使用 Google Colab CLI 的 OAuth2 PKCE 回调。请使用随包的 <code>oauth_config.json</code>，自行创建的 Client 可能触发 <code>redirect_uri_mismatch</code>。</p>
+                <p>在 Windows PowerShell 中运行下列命令，复制配置后粘贴到上方输入框。</p>
                 <pre class="setup-command"><code>uv tool install google-colab-cli==0.8.0
 $cli = Join-Path (uv tool dir) 'google-colab-cli'
 $json = Get-ChildItem -LiteralPath $cli -Filter oauth_config.json -Recurse | Select-Object -First 1
 if (-not $json) { throw '找不到 colab_cli/oauth_config.json' }
 Get-Content -Raw -LiteralPath $json.FullName | Set-Clipboard</code></pre>
-                <p>粘贴的 JSON 应包含 <code>installed.client_id</code> 和 <code>installed.client_secret</code>。Client JSON 含客户端密钥，请勿公开分享。</p>
+                <p>Client JSON 含客户端密钥，请妥善保管。已有 <code>colab-credentials.json</code> 可直接在下方导入。</p>
               </details>
-              <textarea id="colabClientJson" rows="3" placeholder='粘贴 google-colab-cli 的 oauth_config.json（含 installed.client_id 和 installed.client_secret）'></textarea>
-              <label class="setup-inline-check"><input id="colabSaveClient" type="checkbox" checked> 加密保存 Client 配置以供后续一键生成链接</label>
-              <details class="setup-help-details">
-                <summary>如何用 Wrangler 配置 KOMA_COLAB_OAUTH_CLIENT（可选）</summary>
-                <ol>
-                  <li>在项目的 <code>cloudflare</code> 目录打开终端，并确认已运行过 <code>npm run setup</code>，目录中存在部署配置 <code>wrangler.deploy.jsonc</code>。</li>
-                  <li>运行下方命令。Wrangler 提示输入 Secret 值时，粘贴上一步复制的 OAuth Client JSON 全文并按 Enter。</li>
-                </ol>
+              <details>
+                <summary>通过 Wrangler 配置 Client</summary>
+                <p>在已运行 <code>npm run setup</code> 的 <code>cloudflare</code> 目录执行下列命令，按提示粘贴 OAuth Client JSON 全文并按 Enter。</p>
                 <pre class="setup-command"><code>npx wrangler secret put KOMA_COLAB_OAUTH_CLIENT --config wrangler.deploy.jsonc</code></pre>
-                <p>Secret 会保存在 Cloudflare Worker，不必写入仓库或提交 Git。Worker Secret 优先于页面保存的配置，可覆盖此前保存的错误 Client。命令完成后刷新本页，清空输入框后即可生成授权链接，页面状态应显示“Client 已就绪”。也可保持默认勾选，将输入框内 Client 配置加密保存到 Worker。</p>
+                <p>Worker Secret 优先于页面保存的配置。刷新本页，确认显示「Client 已就绪」后，留空输入框即可生成授权链接。</p>
               </details>
             </details>
             <div class="setup-btn-row">
-              <button type="button" id="colabOAuthStart" class="setup-btn-secondary">1. 生成 Google 授权链接</button>
+              <button type="button" id="colabOAuthStart" class="setup-btn-secondary">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>生成 Google 授权链接
+              </button>
               <a id="colabOAuthLink" class="setup-btn-link" target="_blank" rel="noreferrer" hidden>打开 Google 授权页 ↗</a>
             </div>
             <div id="colabOAuthStep2" hidden>
-              <label class="setup-field">账号备注（可选，例如 Pro主号 / 备用号）<input id="colabOAuthLabel" placeholder="留空则自动使用 Google 邮箱" autocomplete="off"></label>
-              <label class="setup-field">2. 粘贴 Google 页面显示的授权码（支持完整链接或 Code）<input id="colabOAuthCode" placeholder="4/0A... 或 Google 返回的链接" autocomplete="off"></label>
+              <label class="setup-field">Google 授权码<input id="colabOAuthCode" placeholder="授权码或 Google 返回的完整链接" autocomplete="off"></label>
+              <label class="setup-field">账号备注（可选）<input id="colabOAuthLabel" placeholder="默认使用 Google 邮箱" autocomplete="off"></label>
               <div class="setup-btn-row">
                 <button type="button" id="colabOAuthExchange" class="setup-btn-primary">完成授权并保存</button>
-                <button type="button" id="colabOAuthDownload" class="setup-btn-secondary" hidden>下载便携 colab-credentials.json</button>
+                <button type="button" id="colabOAuthDownload" class="setup-btn-secondary" hidden>
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>下载便携 colab-credentials.json
+                </button>
               </div>
             </div>
-            <p class="setup-file-status" id="colabOAuthMessage" role="status" aria-live="polite"></p>
+            <p class="setup-feedback" id="colabOAuthMessage" role="status" aria-live="polite"></p>
           </div>
 
-          <div id="colabAccountsBox" class="setup-oauth-box" hidden>
-            <div class="setup-oauth-head"><strong>已保存的 Colab 账号（多账号切换）</strong><span id="colabAccountsCount" class="setup-mini-tag">0</span></div>
-            <div id="colabAccountsList"></div>
-          </div>
-
-          <div class="setup-oauth-box">
-            <div class="setup-oauth-head"><strong>Colab 算力调度策略</strong></div>
-            <label class="setup-field">GPU 卡型偏好
-              <select id="colabAccelerator">
-                <option value="T4">NVIDIA T4（15 GB · 免费默认）</option>
-                <option value="L4">NVIDIA L4（22.5 GB · Pro 推荐）</option>
-                <option value="G4">NVIDIA G4（24 GB）</option>
-                <option value="V100">NVIDIA V100（16 GB）</option>
-                <option value="A100">NVIDIA A100（40 GB · Pro+）</option>
-                <option value="H100">NVIDIA H100（80 GB · 旗舰）</option>
-              </select>
-            </label>
-            <label class="setup-field">显存下限防降级（GB）
-              <select id="colabMinVram">
-                <option value="0">不限（接受平台任意分配）</option>
-                <option value="15">≥ 15 GB</option>
-                <option value="20">≥ 20 GB（防降级为 T4）</option>
-                <option value="36">≥ 36 GB（确保 A100+）</option>
-                <option value="70">≥ 70 GB（确保 H100）</option>
-              </select>
-            </label>
-            <label class="setup-inline-check"><input id="colabHighRam" type="checkbox"> 启用 High-RAM 高内存实例（shape=hm）</label>
-            <label class="setup-inline-check"><input id="colabAutoQueue" type="checkbox"> 自动排队抢卡（无卡或降级释放后自动退避重试）</label>
-            <label class="setup-inline-check"><input id="colabDualPort" type="checkbox"> 双端口 ComfyUI 并发（8188 + 8189）</label>
-          </div>
-
-          <label class="setup-file">或导入已有便携凭据（colab-credentials.json）<input id="colabFile" type="file" accept=".json,application/json"></label>
-          <p class="setup-file-status" id="colabFileStatus" role="status">尚未选择文件</p>
-
+          <label class="setup-field">或导入 colab-credentials.json
+            <input id="colabFile" type="file" accept=".json,application/json" aria-describedby="colabFileStatus">
+          </label>
+          <p class="setup-feedback" id="colabFileStatus" role="status">尚未选择文件</p>
           <details id="colabExportDetails">
-            <summary>导出当前便携凭据（同步到 VPS / Docker，需验证面板密码）</summary>
-            <p>导出最小化 4 字段 <code>colab-credentials.json</code>，可直接导入到任意 Koma Studio 部署中。</p>
+            <summary>导出当前凭据</summary>
+            <p>验证面板密码后下载 <code>colab-credentials.json</code>，供其他部署导入。</p>
             <div class="setup-btn-row">
-              <input id="colabExportPassword" type="password" class="setup-inline-input" placeholder="输入面板登录密码复验" autocomplete="current-password">
-              <button type="button" id="colabExportBtn" class="setup-btn-secondary">验证并下载 JSON</button>
+              <input id="colabExportPassword" type="password" aria-label="面板登录密码" placeholder="面板登录密码" autocomplete="current-password">
+              <button type="button" id="colabExportBtn" class="setup-btn-secondary">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>验证并下载 JSON
+              </button>
             </div>
-            <p class="setup-file-status" id="colabExportMessage" role="status" aria-live="polite"></p>
+            <p class="setup-feedback" id="colabExportMessage" role="status" aria-live="polite"></p>
           </details>
-
-          <details><summary>命令行导出方式（备用）</summary><p>在任意安装 Python 的机器上运行（无 keyring 依赖，VPS/SSH 同样适用）：</p><code class="setup-command">python scripts/authorize_colab.py --no-keyring</code><p>导入导出的 <code>colab-credentials.json</code> 即可。自动管理需要可刷新的账户凭据，临时访问令牌和服务账户不能使用。</p></details>
+          <details>
+            <summary>通过命令行导出凭据</summary>
+            <p>在本地或 VPS 项目根目录运行下列命令，再导入生成的 <code>colab-credentials.json</code>。自动管理需要可刷新的 Google 用户凭据。</p>
+            <code class="setup-command">python scripts/authorize_colab.py --no-keyring</code>
+          </details>
         </section>
 
-        <section class="setup-card" aria-labelledby="kaggleTitle"><div class="setup-card-heading"><h2 id="kaggleTitle">Kaggle</h2><span id="kaggleState" class="setup-state">读取中</span></div><p>使用你的 Kaggle GPU 额度；也用于读取你授权访问的模型数据集。</p><label class="setup-file">导入 kaggle.json<input id="kaggleFile" type="file" accept=".json,application/json"></label><p class="setup-file-status" id="kaggleFileStatus" role="status">尚未选择文件</p><label class="setup-field">用于运行的项目名<input id="kaggleKernel" placeholder="用户名/koma-cloudflare" autocomplete="off"></label><details><summary>如何获取凭据？</summary><p>打开 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a>，在 API 中创建 API Token（KGAT_...）或下载 <code>kaggle.json</code>。先在 Kaggle 完成手机验证并确认可用 GPU 额度。</p><p>项目名默认使用“你的用户名/koma-cloudflare”。请给此部署独立的名字，避免覆盖其他运行中的项目。</p></details></section>
-      </div>
-      <section class="setup-models">
-        <div><h2>模型来源</h2><p>默认从 Hugging Face 下载 MOSS 生图所需的 4 个文件，约 15.83 GiB。使用 Colab 时只需 Google 授权。已有兼容的 Kaggle 数据集时，可填入“用户名/数据集名”。</p></div>
         <div>
-          <label class="setup-field">Kaggle 数据集（可选）<input id="modelDataset" placeholder="留空使用公开 MOSS 模型" autocomplete="off"></label>
-          <label class="setup-field"><input id="workflowModels" type="checkbox"> 只下载当前工作流的依赖</label>
+          <section aria-labelledby="kaggleTitle">
+            <div class="setup-title">
+              <h2 id="kaggleTitle">Kaggle</h2>
+              <span id="kaggleState" class="setup-state">读取中</span>
+            </div>
+            <label class="setup-field">导入 kaggle.json
+              <input id="kaggleFile" type="file" accept=".json,application/json" aria-describedby="kaggleFileStatus">
+            </label>
+            <p class="setup-feedback" id="kaggleFileStatus" role="status">尚未选择文件</p>
+            <label class="setup-field">运行项目名<input id="kaggleKernel" placeholder="用户名/koma-cloudflare" autocomplete="off"></label>
+            <details>
+              <summary>如何获取 Kaggle 凭据？</summary>
+              <p>在 <a href="https://www.kaggle.com/settings" target="_blank" rel="noreferrer">Kaggle 设置</a> 的 API 中创建 Legacy API Key，下载含 <code>username</code> 和 <code>key</code> 的 <code>kaggle.json</code>。</p>
+              <p>完成账号验证并确认 GPU 额度。请为当前部署设置独立项目名，避免覆盖已有项目。</p>
+            </details>
+          </section>
+          <section class="setup-models" aria-labelledby="modelsTitle">
+            <h2 id="modelsTitle">模型来源</h2>
+            <p>默认从 Hugging Face 下载 MOSS 的 4 个模型文件，约 15.83 GiB。</p>
+            <label class="setup-field">Kaggle 数据集（可选）<input id="modelDataset" placeholder="用户名/数据集名" autocomplete="off"></label>
+            <label class="setup-check"><input id="workflowModels" type="checkbox">只下载当前工作流的依赖</label>
+          </section>
+        </div>
+      </div>
+      <section class="setup-gpu" aria-labelledby="gpuTitle">
+        <h2 id="gpuTitle">Colab 算力偏好</h2>
+        <div class="setup-hardware">
+          <label class="setup-field">GPU 卡型
+            <select id="colabAccelerator">
+              <option value="T4">NVIDIA T4（15 GB）</option>
+              <option value="L4">NVIDIA L4（22.5 GB）</option>
+              <option value="G4">NVIDIA G4（24 GB）</option>
+              <option value="V100">NVIDIA V100（16 GB）</option>
+              <option value="A100">NVIDIA A100（40 GB）</option>
+              <option value="H100">NVIDIA H100（80 GB）</option>
+            </select>
+          </label>
+          <div>
+            <label class="setup-field" for="colabMinVram">显存下限（GB）</label>
+            <input id="colabMinVram" type="number" inputmode="numeric" min="0" max="160" step="1" required
+                   list="colabVramPresets" aria-describedby="colabVramHint">
+            <datalist id="colabVramPresets">
+              <option value="0" label="不限"></option>
+              <option value="15" label="≥ 15 GB"></option>
+              <option value="20" label="≥ 20 GB"></option>
+              <option value="36" label="≥ 36 GB"></option>
+              <option value="70" label="≥ 70 GB"></option>
+            </datalist>
+            <p id="colabVramHint">0–160 的整数，0 表示不限。</p>
+          </div>
+        </div>
+        <div class="setup-options">
+          <label class="setup-check"><input id="colabHighRam" type="checkbox">High-RAM 高内存实例</label>
+          <label class="setup-check"><input id="colabAutoQueue" type="checkbox">无卡或显存不足时自动排队重试</label>
+          <label class="setup-check"><input id="colabDualPort" type="checkbox">ComfyUI 双端口并发（8188 + 8189）</label>
         </div>
       </section>
-      <div class="setup-save"><button type="submit" id="saveSetup">保存配置</button><a href="./">返回工作台 ↗</a><span id="setupMessage" role="status" aria-live="polite"></span></div>
-      <p class="setup-note">凭据加密保存，页面只显示配置状态。重新导入或网页重新授权可更新凭据；本页保存不会自动申请 GPU。</p>
+      <div class="setup-save">
+        <button type="submit" id="saveSetup" class="setup-btn-primary">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7M7 3v4a1 1 0 0 0 1 1h7"/></svg>保存配置
+        </button>
+        <a href="./">返回工作台</a>
+        <span id="setupMessage" role="status" aria-live="polite"></span>
+      </div>
+      <p class="setup-note">可单独配置任一平台，也可同时配置。凭据加密保存，GPU 在开机时申请。</p>
     </form>
   </main>
 </body>

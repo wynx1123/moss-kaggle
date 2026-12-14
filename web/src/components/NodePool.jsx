@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Download, Plus, RefreshCw } from 'lucide-react';
-import { StudioApi } from '../api.js';
+import { Activity, Download, Plus, RefreshCw, Route, Save } from 'lucide-react';
+import { readEdgeConfig, StudioApi } from '../api.js';
 import { notebookChannel, providerLabels, notebookChannels, channelDraft } from '../notebookChannels.js';
 import { NotebookChannelPicker, NotebookChannelHelp } from './NotebookChannels.jsx';
 
@@ -24,6 +24,117 @@ const base = {
   api_key: '',
 };
 
+const nodeProviders = ['external', 'kaggle', 'colab', ...new Set(notebookChannels.map(item => item.provider))];
+const tasks = { image: '生图', video: '视频', llm: '对话' };
+const profileTasks = {
+  hybrid: ['image', 'video', 'llm'],
+  'image-lite': ['image'],
+  video: ['video', 'image'],
+  'llm-only': ['llm'],
+};
+
+function defaultDraft(provider) {
+  const channel = notebookChannels.find(item => item.provider === provider && item.instance_type === 'gpu')
+    || notebookChannels.find(item => item.provider === provider);
+  return channel ? { ...base, ...channelDraft(channel) } : { ...base, provider: provider || base.provider };
+}
+
+function usesPlatformRuntime(provider) {
+  return provider === 'kaggle' || provider === 'colab';
+}
+
+function unsupportedProfile(node, isCloudflare) {
+  return isCloudflare && node.managed && node.deploy_profile === 'llm-only';
+}
+
+function nodePayload(draft, previous, isCloudflare) {
+  const { provider, managed, enabled, capabilities, vram_gb, cost_per_hour, max_concurrency, deploy_profile } = draft;
+  const payload = {
+    name: draft.name.trim(), provider, managed, enabled, capabilities,
+    vram_gb, cost_per_hour, max_concurrency,
+  };
+  if (!payload.name || !nodeProviders.includes(provider)) throw new Error('请填写节点名称并选择有效的平台');
+  // Older managed nodes inherit their deployment profile from the model dataset.
+  if (deploy_profile) payload.deploy_profile = deploy_profile;
+  const channel = notebookChannel(draft);
+  if (channel) payload.instance_type = channel.instance_type;
+
+  if (managed) {
+    if (unsupportedProfile(draft, isCloudflare)) throw new Error('请为 Cloudflare 托管节点选择其他部署角色');
+    const { account_id, accelerator, high_ram, auto_queue, min_vram_gb, dual_port } = draft;
+    Object.assign(payload, { account_id, accelerator, high_ram, auto_queue, min_vram_gb, dual_port });
+    if (draft.model_dataset != null) payload.model_dataset = draft.model_dataset.trim();
+    if (previous?.url) payload.url = '';
+  } else {
+    // The Worker merges the previous record before validating a provider change.
+    if (isCloudflare && previous?.model_dataset) {
+      throw new Error('请先在托管 Colab 节点中清空模型数据集并保存，再切换接入方式');
+    }
+    if (previous?.managed) payload.account_id = '';
+    if (!isCloudflare || !usesPlatformRuntime(provider)) {
+      payload.url = draft.url?.trim() || '';
+      if (payload.url && draft.api_key?.trim()) payload.api_key = draft.api_key.trim();
+    }
+  }
+  return payload;
+}
+
+function RoutePreview({ isCloudflare, busy, run }) {
+  const [task, setTask] = useState('image');
+  const [result, setResult] = useState(null);
+  // The Worker filters image support only when mode is explicitly 'image'.
+  const allowStrategy = !isCloudflare || task !== 'image';
+
+  function preview(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const models = fields.get('models').split(/[,，]/).map(name => name.trim()).filter(Boolean);
+    setResult(null);
+    void run(async () => {
+      if (models.length > 20 || models.some(name => name.length > 240)) {
+        throw new Error('最多指定 20 个模型，每个名称最多 240 个字符');
+      }
+      const data = await StudioApi.studioAction('nodes', '', 'route', {
+        mode: fields.get('strategy') || task,
+        needs_video: task === 'video',
+        needs_llm: task === 'llm',
+        min_vram: Number(fields.get('minVram')),
+        ...(models.length ? { preferred_models: models } : {}),
+      });
+      setResult(data.item?.name || '暂无');
+    });
+  }
+
+  return (
+    <form className="ms-stack" onSubmit={preview} onChange={() => setResult(null)}>
+      <div className="ms-media-fields">
+        <label>任务类型
+          <select className="ms-select" disabled={busy} value={task} onChange={event => setTask(event.target.value)}>
+            {Object.entries(tasks).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
+        <label>最低显存 GB
+          <input className="ms-input" disabled={busy} name="minVram" type="number" min="0" max="2048" step="any" defaultValue="16" required />
+        </label>
+        {allowStrategy && <label>调度策略
+          <select className="ms-select" name="strategy" disabled={busy}>
+            <option value="">默认</option>
+            <option value="balanced">均衡</option>
+            <option value="cheapest">成本优先</option>
+          </select>
+        </label>}
+        <label>优先匹配模型
+          <input className="ms-input" name="models" disabled={busy} placeholder="可选，多个模型名用逗号分隔" />
+        </label>
+      </div>
+      <div className="ms-row">
+        <button type="submit" className="ms-btn" disabled={busy}><Route size={15} /> 选择可用节点</button>
+        {result && <span role="status">匹配节点：{result}</span>}
+      </div>
+    </form>
+  );
+}
+
 function statusLabel(value) {
   const status = value?.status && typeof value.status === 'object' ? value.status : value;
   if (status?.phase === 'off') return status.confirmed === true ? '已确认释放' : '尚未确认运行时状态';
@@ -45,7 +156,7 @@ function nodeSubtitle(node, accounts) {
       ? ''
       : ch
         ? `${ch.backend.toUpperCase()} 直连`
-        : '直连网关';
+        : node.url ? '直连网关' : '平台运行时';
   return [platform, modeLabel, node.enabled ? '已启用' : '已停用'].filter(Boolean).join(' · ');
 }
 
@@ -70,15 +181,13 @@ async function checkPendingJobs(id) {
 }
 
 export default function NodePool({ onToast, onCreate, notebookProvider, deployment, onOpenDownload, onOpenProbe, onOpenTemplates }) {
+  const isCloudflare = useMemo(() => readEdgeConfig().deployment === 'cloudflare', []);
   const [items, setItems] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [draft, setDraft] = useState(null);
   const [states, setStates] = useState({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [minVram, setMinVram] = useState(16);
-  const [mode, setMode] = useState('image');
-  const [route, setRoute] = useState(null);
   const [showAllNodes, setShowAllNodes] = useState(false);
 
   const load = async () => {
@@ -139,13 +248,14 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
     };
   }, [items]);
 
-  const createDefaultDraft = () => {
-    if (notebookProvider) {
-      const ch = notebookChannels.find(c => c.provider === notebookProvider && c.instance_type === 'gpu')
-        || notebookChannels.find(c => c.provider === notebookProvider);
-      if (ch) return { ...base, ...channelDraft(ch) };
-    }
-    return { ...base };
+  const changeProvider = provider => {
+    const next = defaultDraft(provider);
+    setDraft({
+      ...next, id: draft.id, name: draft.name || next.name,
+      enabled: draft.enabled, cost_per_hour: draft.cost_per_hour, max_concurrency: draft.max_concurrency,
+      vram_gb: next.instance_type ? next.vram_gb : draft.vram_gb,
+      capabilities: next.instance_type ? next.capabilities : draft.capabilities,
+    });
   };
 
   const visibleItems = useMemo(() => {
@@ -284,7 +394,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
           </div>
           <div className="ms-row" style={{ gap: 6 }}>
             {notebookProvider && onOpenProbe && channelSummary.count > 0 && <button type="button" className="ms-btn ms-btn-sm" onClick={onOpenProbe}><Activity size={13} /> 负载</button>}
-            <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => setDraft(createDefaultDraft())}>
+            <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => setDraft(defaultDraft(notebookProvider))}>
               <Plus size={13} /> 新增节点
             </button>
             <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => run(() => refreshNodes(true))}>
@@ -295,6 +405,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
 
         {visibleItems.map(node => {
           const online = isOnline(node);
+          const blockedProfile = unsupportedProfile(node, isCloudflare);
           const vramTotal = node.health?.vram_total_gb ?? node.health?.vram_gb ?? node.vram_gb ?? 0;
           const vramUsed = node.health?.vram_used_gb;
           const latency = node.health?.latency_ms;
@@ -309,6 +420,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
                   )}
                 </div>
                 <small>{nodeSubtitle(node, accounts)}</small>
+                {blockedProfile && <small className="ms-alert warn">纯 LLM 部署仅支持 Python 托管，请更换角色后启动。</small>}
                 <small className="ms-mono">
                   {vramUsed != null ? `${Number(vramUsed).toFixed(1)} / ${Number(vramTotal).toFixed(1)} GB 显存` : `${vramTotal} GB 显存`}
                   {' · '}
@@ -340,12 +452,13 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
                     <Download size={13} /> 模型下载
                   </button>
                 )}
-                <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => setDraft({ ...base, ...node, api_key: '' })}>
+                <button type="button" className="ms-btn ms-btn-sm" disabled={busy}
+                  onClick={() => setDraft({ ...base, ...node, deploy_profile: node.deploy_profile, api_key: '' })}>
                   编辑
                 </button>
                 {node.managed ? (
                   <>
-                    <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => power(node, 'on')}>启动节点</button>
+                    <button type="button" className="ms-btn ms-btn-sm" disabled={busy || blockedProfile} onClick={() => power(node, 'on')}>启动节点</button>
                     <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => power(node, 'off')}>释放节点</button>
                     <button
                       type="button"
@@ -403,11 +516,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
           onSubmit={event => {
             event.preventDefault();
             void run(async () => {
-              const payload = { ...draft };
-              if (!payload.api_key) delete payload.api_key;
-              payload.capabilities = Array.isArray(payload.capabilities)
-                ? payload.capabilities
-                : String(payload.capabilities).split(',').map(item => item.trim()).filter(Boolean);
+              const payload = nodePayload(draft, items.find(node => node.id === draft.id), isCloudflare);
               if (draft.id) await StudioApi.updateStudioItem('nodes', draft.id, payload);
               else await StudioApi.createStudioItem('nodes', payload);
               setDraft(null);
@@ -418,31 +527,16 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
         >
           <h3>{draft.id ? '编辑节点' : '新增节点'}</h3>
           <div className="ms-media-fields">
-            {field('name', '节点名称', 'text', { required: true })}
+            {field('name', '节点名称', 'text', { required: true, maxLength: 120 })}
             <label>
               平台
               <select
                 className="ms-select"
                 value={draft.provider}
-                onChange={event => {
-                  const provider = event.target.value;
-                  const channel = notebookChannels.find(item => item.provider === provider && item.instance_type === 'gpu')
-                    || notebookChannels.find(item => item.provider === provider);
-                  if (channel) {
-                    setDraft({
-                      ...channelDraft(channel),
-                      ...(draft.id ? { id: draft.id } : {}),
-                      name: draft.name || channel.label,
-                    });
-                  } else {
-                    const next = { ...draft, provider, managed: false };
-                    delete next.instance_type;
-                    setDraft(next);
-                  }
-                }}
+                onChange={event => changeProvider(event.target.value)}
               >
-                {Object.entries(providerLabels).map(([provider, label]) => (
-                  <option key={provider} value={provider}>{label}</option>
+                {nodeProviders.map(provider => (
+                  <option key={provider} value={provider}>{providerLabels[provider]}</option>
                 ))}
               </select>
             </label>
@@ -463,12 +557,25 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
                 </select>
               </label>
             )}
-            {field('vram_gb', '显存 GB（非内存）', 'number')}
-            {field('cost_per_hour', '每小时成本', 'number')}
-            {field('max_concurrency', '最大并发', 'number', { min: 1, max: 8 })}
-            {field('capabilities', '能力标签（image,video,llm）', 'text', {
-              value: Array.isArray(draft.capabilities) ? draft.capabilities.join(', ') : draft.capabilities,
-            })}
+            {field('vram_gb', '显存 GB', 'number', { max: isCloudflare ? 10000 : 2048 })}
+            {field('cost_per_hour', '每小时成本', 'number', { max: isCloudflare ? 10000 : 1000000 })}
+            {field('max_concurrency', '最大并发', 'number', { min: 1, max: 8, step: 1, required: true })}
+            <div role="group" aria-label="节点能力">
+              <span>节点能力</span>
+              <div className="ms-row">
+                {Object.entries(tasks).map(([key, label]) => (
+                  <label key={key} className="ms-row">
+                    <input type="checkbox" checked={draft.capabilities.includes(key)} onChange={event => {
+                      const capabilities = event.target.checked
+                        ? [...draft.capabilities, key]
+                        : draft.capabilities.filter(item => item !== key);
+                      setDraft({ ...draft, capabilities });
+                    }} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </div>
           </div>
           <NotebookChannelHelp node={draft} />
           {draft.provider === 'colab' && toggle('managed', '由工作台管理 Colab 生命周期')}
@@ -494,25 +601,29 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
                   部署角色预设
                   <select
                     className="ms-select"
-                    value={draft.deploy_profile || 'hybrid'}
+                    value={draft.deploy_profile || ''}
                     onChange={event => {
-                      const dp = event.target.value;
-                      setDraft({
-                        ...draft,
-                        deploy_profile: dp,
-                        capabilities: dp === 'llm-only' ? ['llm'] : dp === 'video' ? ['video', 'image'] : dp === 'image-lite' ? ['image'] : ['image', 'video', 'llm'],
-                      });
+                      const profile = event.target.value;
+                      setDraft({ ...draft, deploy_profile: profile, capabilities: profileTasks[profile] });
                     }}
                   >
+                    {!draft.deploy_profile && <option value="" disabled>沿用服务端默认角色</option>}
                     <option value="hybrid">全能混合（生图 + 视频 + LLM）</option>
-                    <option value="llm-only">纯大模型（跳过 ComfyUI · 免 Kaggle 凭据）</option>
+                    <option value="llm-only" disabled={isCloudflare}>
+                      {isCloudflare ? '纯大模型（仅 Python 托管）' : '纯大模型（跳过 ComfyUI）'}
+                    </option>
                     <option value="image-lite">轻量生图（按需下载工作流）</option>
                     <option value="video">视频精修（优先高显存卡）</option>
                   </select>
                 </label>
-                {field('min_vram_gb', '最低显存 GB', 'number')}
-                {field('model_dataset', '模型数据集（owner/name，可选）')}
+                {field('min_vram_gb', '最低显存 GB', 'number', { max: isCloudflare ? 2048 : 160 })}
+                {field('model_dataset', '模型数据集', 'text', {
+                  placeholder: 'huggingface 或 owner/name', maxLength: 160,
+                })}
               </div>
+              {isCloudflare && draft.deploy_profile === 'video' && <p className="ms-hint">视频精修模式按工作流下载模型，忽略指定的数据集。</p>}
+              {unsupportedProfile(draft, isCloudflare) && <p className="ms-alert warn">请选择 Cloudflare 支持的部署角色。</p>}
+              {!isCloudflare && draft.deploy_profile === 'llm-only' && <p className="ms-hint">纯大模型启动需要服务端已设置 KOMA_COLAB_LLM_CONFIG。</p>}
               <div className="ms-row">
                 {toggle('high_ram', 'High-RAM')}
                 {toggle('auto_queue', '自动排队')}
@@ -521,43 +632,29 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
               {!accounts.length && <p className="ms-hint">请先在 Colab 账户配置中完成 Google 授权。</p>}
               <p className="ms-hint">每个节点独立记录账户、分配请求与运行时所有权。释放后持续等待官方确认。</p>
             </>
+          ) : isCloudflare && usesPlatformRuntime(draft.provider) ? (
+            <p className="ms-hint">使用 {providerLabels[draft.provider]} 平台运行时</p>
           ) : (
             <div className="ms-media-fields">
-              {field('url', 'API 地址', 'url', { required: true })}
-              {field('api_key', 'API Key（留空保留）', 'password', { autoComplete: 'new-password' })}
+              {field('url', 'API 地址', 'url', {
+                required: draft.enabled && !usesPlatformRuntime(draft.provider),
+                placeholder: usesPlatformRuntime(draft.provider) ? '留空使用当前主引擎' : isCloudflare ? '公网 HTTPS 地址' : 'HTTP 或 HTTPS 地址',
+              })}
+              {field('api_key', 'API Key（留空保留）', 'password', { autoComplete: 'new-password', disabled: !draft.url?.trim() })}
             </div>
           )}
           {toggle('enabled', '启用节点')}
           <div className="ms-row">
-            <button type="submit" className="ms-btn ms-btn-primary" disabled={busy}>保存节点</button>
+            <button type="submit" className="ms-btn ms-btn-primary" disabled={busy || unsupportedProfile(draft, isCloudflare)}><Save size={15} /> 保存节点</button>
             <button type="button" className="ms-btn" disabled={busy} onClick={() => setDraft(null)}>取消</button>
           </div>
         </form>
       )}
 
-      {notebookProvider ? (
-        <details className="ms-card">
-          <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: '0.88rem' }}>高级：路由预检（模拟任务调度匹配）</summary>
-          <div className="ms-stack" style={{ marginTop: 10 }}>
-            <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <label>最低显存<input className="ms-input" type="number" min="0" value={minVram} onChange={event => setMinVram(event.target.value)} /></label>
-              <label>任务类型<select className="ms-select" value={mode} onChange={event => setMode(event.target.value)}>{['image', 'video', 'llm'].map(value => <option key={value}>{value}</option>)}</select></label>
-              <button type="button" className="ms-btn" disabled={busy} onClick={() => run(async () => setRoute(await StudioApi.studioAction('nodes', '', 'route', { min_vram: Number(minVram), needs_video: mode === 'video', needs_llm: mode === 'llm', mode })))}>选择可用节点</button>
-            </div>
-            {route && <div role="status" className="ms-alert info">匹配节点：{route.item?.name || '暂无'}</div>}
-          </div>
-        </details>
-      ) : (
-        <div className="ms-card ms-stack">
-          <h3>路由预检</h3>
-          <div className="ms-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <label>最低显存<input className="ms-input" type="number" min="0" value={minVram} onChange={event => setMinVram(event.target.value)} /></label>
-            <label>任务类型<select className="ms-select" value={mode} onChange={event => setMode(event.target.value)}>{['image', 'video', 'llm'].map(value => <option key={value}>{value}</option>)}</select></label>
-            <button type="button" className="ms-btn" disabled={busy} onClick={() => run(async () => setRoute(await StudioApi.studioAction('nodes', '', 'route', { min_vram: Number(minVram), needs_video: mode === 'video', needs_llm: mode === 'llm', mode })))}>选择可用节点</button>
-          </div>
-          {route && <div role="status" className="ms-alert info">匹配节点：{route.item?.name || '暂无'}</div>}
-        </div>
-      )}
+      <details className="ms-card ms-fold" open={!notebookProvider}>
+        <summary>路由预检</summary>
+        <RoutePreview isCloudflare={isCloudflare} busy={busy} run={run} />
+      </details>
     </div>
   );
 }

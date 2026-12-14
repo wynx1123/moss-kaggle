@@ -756,7 +756,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemp
             {/* 3-Tab Script Output */}
             <div className="ms-tpl-code-section">
               <div className="ms-tpl-code-head">
-                <div className="ms-operations-tabs" role="tablist" aria-label="脚本输出视图">
+                <div className="ms-settings-tabs" role="tablist" aria-label="脚本输出视图">
                   <button type="button" role="tab" aria-selected={codeTab === 'shell'} className={codeTab === 'shell' ? 'active' : ''} onClick={() => setCodeTab('shell')}>
                     <Terminal size={13} style={{ verticalAlign: -2, marginRight: 5 }} /> 一键平台命令
                   </button>

@@ -13,7 +13,10 @@ export function createDemoFetch({state=createDemoState(),persist=()=>{},videoUrl
     if(path.startsWith('/files/')||/\/thumbnail$|\/preview$/.test(path)){const name=decodeURIComponent(path.split('/').filter(Boolean).find(part=>/^koma_/.test(part)) || '');return new Response(demoSvg(Number(name.match(/\d+/)?.[0])%3),{headers:{'content-type':'image/svg+xml'}});}
     if(path==='/api/status')return json({phase:state.phase,runtime_provider:'kaggle',gpu_name:'离线演示 · 40 GB',single_panel_switch:true,queue_depth:state.queue.filter(item=>item.status==='queued').length});
     if(path==='/api/power'){state.phase=body.action==='stop'?'off':'ready';save();return json({ok:true,phase:state.phase});}
-    if(path==='/api/power-settings')return json({auto_start:true,idle_minutes:30,max_runtime_minutes:180,...body});
+    if (path === '/api/power-settings') {
+      if (method === 'POST') { state.policy = body; save(); }
+      return json({settings: {auto_start: true, idle_minutes: 30, startup_minutes: 20, max_runtime_minutes: 120, ...state.policy}});
+    }
     if(path==='/api/recent-results')return json({available:true,items:[]});
     if(path==='/api/engine-setup'||path.startsWith('/api/engine-setup/'))return json({editable:false,current_provider:'kaggle',demo:true,message:'离线演示使用本地样例；连接真实服务器后可配置平台凭据。'});
     if(path==='/api/artist-library'){if(method==='PUT')state.artists=body.entries || [];save();return json({entries:state.artists,revision:1});}
@@ -25,8 +28,23 @@ export function createDemoFetch({state=createDemoState(),persist=()=>{},videoUrl
     if(path==='/api/gallery/batch'){const targets=body.items || [];for(const target of targets){const item=state.gallery.find(entry=>entry.name===target.name);if(item){if(body.action==='delete')state.gallery=state.gallery.filter(entry=>entry!==item);else if(body.action==='move')item.project=body.project || '';else if(body.action==='tag')item.tags=body.tags || [];else if(body.action==='favorite')item.favorite=body.favorite!==false;}}save();return json({ok:true});}
     if(path==='/api/gallery'){if(method==='POST'){const found=state.gallery.find(item=>item.name===body.name);if(found)Object.assign(found,body);else state.gallery.unshift(body);save();return json({ok:true,item:found || body});}return json({items:state.gallery,projects:state.projects,total:state.gallery.length});}
     if(path.startsWith('/api/gallery/')){const name=decodeURIComponent(path.split('/').find(part=>/^koma_/.test(part)) || '');const item=state.gallery.find(entry=>entry.name===name);if(method==='DELETE')state.gallery=state.gallery.filter(entry=>entry!==item);else if(item)Object.assign(item,body);save();return json({ok:true,item});}
-    if(path==='/api/queue'){if(method==='POST'){for(const entry of body.items || [])state.queue.unshift({id:id(),title:entry.title,snapshot:entry.snapshot,status:'queued',createdAt:Date.now(),progress:null});save();}const now=Date.now();for(const job of state.queue){if(['queued','running'].includes(job.status)&&now-job.createdAt>1800){const result=asset(job.snapshot.job_type==='video'||job.snapshot.media_type==='video');Object.assign(result,{prompt:job.snapshot.prompt,parent_id:job.snapshot.parent_id,operation:job.snapshot.operation || 'txt2img'});job.status='done';job.result=result;}else if(job.status==='queued')job.status='running';}save();return json({items:state.queue,concurrency:1,max_concurrency:2,durable:true});}
-    if(path==='/api/queue/settings')return json({concurrency:body.concurrency,max_concurrency:2});
+    if(path==='/api/queue'){if(method==='POST'){for(const entry of body.items || [])state.queue.unshift({id:id(),title:entry.title,snapshot:entry.snapshot,status:'queued',createdAt:Date.now(),progress:null});save();}const now=Date.now();for(const job of state.queue){if(['queued','running'].includes(job.status)&&now-job.createdAt>1800){const result=asset(job.snapshot.job_type==='video'||job.snapshot.media_type==='video');Object.assign(result,{prompt:job.snapshot.prompt,parent_id:job.snapshot.parent_id,operation:job.snapshot.operation || 'txt2img'});job.status='done';job.result=result;}else if(job.status==='queued')job.status='running';}save();return json({items:state.queue,concurrency:state.concurrency || 1,max_concurrency:2,durable:true});}
+    if (path === '/api/queue/settings') {
+      state.concurrency = body.concurrency;
+      save();
+      return json({concurrency: state.concurrency, max_concurrency: 2});
+    }
+    if (path === '/api/workflows/credentials') {
+      const configured = state.downloadAccess || {huggingface: false, civitai: false, github: false};
+      if (method === 'PUT') {
+        for (const key of Object.keys(configured)) {
+          if (key in body) configured[key] = Boolean(body[key]);
+        }
+        state.downloadAccess = configured;
+        save();
+      }
+      return json({configured});
+    }
     if(path==='/api/queue/clear'){state.queue=state.queue.filter(job=>['queued','running'].includes(job.status));save();return json({ok:true});}
     if(path.startsWith('/api/queue/')){const [,jobId,action]=path.slice('/api/'.length).split('/');const job=state.queue.find(entry=>entry.id===jobId);if(job){if(method==='DELETE')state.queue=state.queue.filter(entry=>entry!==job);else if(action==='cancel')job.status='cancelled';else if(action==='retry'){job.status='queued';job.createdAt=Date.now();}}save();return json({ok:true});}
     if(path==='/api/workflows')return json({...state.workflows,online:true,runtime_verified:true,sync_state:state.workflows.active?'active':'builtin'});
@@ -42,7 +60,15 @@ export function createDemoFetch({state=createDemoState(),persist=()=>{},videoUrl
       return json({available:true,ffmpeg:true,ffprobe:true,media_workflows:workflows});
     }
     if(path==='/api/video/extract-frames'||path==='/api/video/stitch'){const item=asset(path.endsWith('stitch'));item.parent_id=body.source_media?body.source_media.provider+':'+body.source_media.name:undefined;item.operation=path.endsWith('stitch')?'stitch':'extract';save();return json({ok:true,items:[item]});}
-    if(path==='/api/studio/settings'){if(method==='PUT')Object.assign(state.settings,body.settings || body);save();return json({settings:state.settings});}
+    if (path === '/api/studio/settings' || path === '/api/studio/cache/config') {
+      if (method === 'PUT') {
+        for (const [group, updates] of Object.entries(body.settings || body)) {
+          if (['cache', 'budgets', 'llm'].includes(group)) Object.assign(state.settings[group], updates);
+        }
+        save();
+      }
+      return json({ok: true, settings: state.settings});
+    }
     if(path==='/api/studio/chat'){const hasImage=(body.messages || []).some(msg=>Array.isArray(msg.content)&&msg.content.some(part=>part?.type==='image_url'));const text=hasImage?'### 分镜 1：画面解析\n正向：anime illustration matching uploaded reference image, vibrant lighting, detailed outfit\n负向：blurry, lowres\n\n已接收到你的参考图片（离线演示模式由本地脚本模拟响应；连接真实视觉模型后可精准识别画面）。':'### 分镜 1：雨后山谷\n正向：anime landscape, a traveller in a red coat, misty mountains, slow camera push, cinematic lighting\n负向：blurry, lowres\n\n### 分镜 2：远山的光\n正向：same traveller, warm rim light, wide shot, gentle wind\n负向：inconsistent outfit\n\n离线演示使用本地脚本回复；连接真实模型后可自由对话。';const encoder=new TextEncoder();return new Response(new ReadableStream({start(controller){for(const chunk of text.match(/.{1,16}|\n/g) || [])controller.enqueue(encoder.encode('data: '+JSON.stringify({choices:[{delta:{content:chunk}}]})+'\n\n'));controller.enqueue(encoder.encode('data: [DONE]\n\n'));controller.close();}}),{headers:{'content-type':'text/event-stream'}});}
     if(path.startsWith('/api/studio/llm/')){if(path.endsWith('/start'))state.llm={state:'running',running:true};if(path.endsWith('/stop'))state.llm={state:'stopped',running:false};save();return json(state.llm);}
     if(path.startsWith('/api/studio/cache/'))return json({ok:true,used_gb:2.4,items:[],message:'离线演示缓存状态'});

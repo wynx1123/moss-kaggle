@@ -200,7 +200,7 @@ async function exercise(browser, mobile, cached = false) {
     await page.route('**/api/studio/loras/check', route => route.abort(), { times: 1 });
     await submit.click();
     await expect(modal.getByRole('alert')).toContainText('LoRA 核验失败');
-    await expect(page.locator('.ms-nav-btn.active')).toContainText('创作台');
+    await expect(page.locator('.ms-nav-btn.active:visible')).toContainText('创作台');
     assert.equal(state.queue.length, 2);
     base.instance = 'gpu-2';
     await submit.click();
@@ -210,7 +210,7 @@ async function exercise(browser, mobile, cached = false) {
     base.instance = 'gpu-1';
     await submit.click();
     await expect(modal).toHaveCount(0);
-    await expect(page.locator('.ms-nav-btn.active')).toContainText('任务队列');
+    await expect(page.locator('.ms-nav-btn.active:visible')).toContainText('任务队列');
     assert.equal(state.queue.length, 4);
     assert.equal(state.queue[1].snapshot.basePrompt, 'rainy night, neon reflections');
     for (const job of state.queue.slice(0, 2)) {

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle, Clock, Database, Layers } from 'lucide-react';
+import { ListOrdered, RotateCcw, Square, Trash2, Copy, CheckCircle2, AlertCircle, Clock, Database } from 'lucide-react';
+
+import QueueConcurrency from '../components/QueueConcurrency.jsx';
 
 function snapshotSummary(snapshot = {}) {
   if (snapshot.job_type === 'seedvr2') return 'SeedVR2 · ' + (snapshot.target_short_edge ? '短边 '+snapshot.target_short_edge+'px' : (snapshot.scale || 2)+'×') + ' · ' + (snapshot.media_type === 'video' ? '视频精修' : '单图精修');
@@ -42,32 +44,7 @@ export default function QueuePage({
         </div>
         <div className="ms-row" style={{ gap: 8, flexWrap: 'wrap' }}>
           {durable && onChangeConcurrency && (
-            <div
-              className="ms-row"
-              style={{
-                gap: 4,
-                padding: '3px 4px 3px 10px',
-                borderRadius: 999,
-                background: 'var(--ms-surface-solid)',
-                border: '1px solid var(--ms-border)',
-              }}
-            >
-              <span style={{ fontSize: '0.78rem', color: 'var(--ms-ink-2)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Layers size={13} /> 并发
-              </span>
-              {[1, 2].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={`ms-btn ms-btn-sm ${concurrency === n ? 'ms-btn-primary' : 'ms-btn-ghost'}`}
-                  style={{ borderRadius: 999 }}
-                  title={n === 2 && maxConcurrency < 2 ? '需在「GPU 引擎」开启双端口并发（8188+8189）后生效 2 路并发' : ''}
-                  onClick={() => void onChangeConcurrency(n)}
-                >
-                  {n === 1 ? '单路' : '双端口 2×'}
-                </button>
-              ))}
-            </div>
+            <QueueConcurrency concurrency={concurrency} maxConcurrency={maxConcurrency} onChange={onChangeConcurrency} />
           )}
           {finished.length > 0 && (
             <button type="button" className="ms-btn ms-btn-sm" onClick={onClearFinished}>

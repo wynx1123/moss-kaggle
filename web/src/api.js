@@ -158,6 +158,10 @@ export async function generateWithProgress(payload, { signal, onProgress, onHear
 }
 
 export const StudioApi = {
+  getPreferences: () => apiRequest('api/settings'),
+  savePreferences: settings => apiRequest('api/settings', { method: 'PUT', json: { settings } }),
+  applyCacheConfig: payload => apiRequest('api/studio/cache/config', { method: 'PUT', json: payload }),
+  getWorkflowCredentials: () => apiRequest('api/workflows/credentials'),
   getStudioSettings: () => apiRequest('api/studio/settings'),
   getExternal: () => apiRequest('api/studio/external'),
   saveExternal: (kind, config) => apiRequest(`api/studio/external/${kind}`, config ? { method: 'PUT', json: config } : { method: 'DELETE' }),

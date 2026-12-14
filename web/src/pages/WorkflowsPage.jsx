@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
 import WorkflowForm from '../components/WorkflowForm.jsx';
+import DownloadCredentials, { pendingCredentials } from '../components/settings/DownloadCredentials.jsx';
 
 const SYNC_LABELS = {
   active: '已保存 · GPU 已确认生效',
@@ -31,7 +32,9 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
   const [uploadJson, setUploadJson] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const [sourceEdits, setSourceEdits] = useState({ models: {}, nodes: {} });
-  const [tokens, setTokens] = useState({ huggingface: '', civitai: '', github: '' });
+  const [tokens, setTokens] = useState({});
+  const [savingTokens, setSavingTokens] = useState(false);
+  const [credentialsRevision, setCredentialsRevision] = useState(0);
   const [installJob, setInstallJob] = useState(null);
 
   useEffect(() => {
@@ -114,13 +117,17 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
     }
   };
 
+  const saveSources = async () => {
+    const models = Object.fromEntries(Object.entries(sourceEdits.models).filter(([, v]) => String(v || '').trim()));
+    const nodes = Object.fromEntries(Object.entries(sourceEdits.nodes).filter(([, v]) => String(v || '').trim()));
+    await StudioApi.saveWorkflowSources(selectedName, { models, nodes });
+  };
+
   const handleSaveSources = async () => {
     if (!selectedName) return;
     setBusy(true);
     try {
-      const cleanModels = Object.fromEntries(Object.entries(sourceEdits.models).filter(([, v]) => String(v || '').trim()));
-      const cleanNodes = Object.fromEntries(Object.entries(sourceEdits.nodes).filter(([, v]) => String(v || '').trim()));
-      await StudioApi.saveWorkflowSources(selectedName, { models: cleanModels, nodes: cleanNodes });
+      await saveSources();
       await inspectByName(selectedName);
       onToast?.('下载来源已保存', 'good');
     } catch (err) {
@@ -130,34 +137,22 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
     }
   };
 
-  const handleSaveTokens = async () => {
-    const clean = Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim()));
-    if (!Object.keys(clean).length) {
-      onToast?.('请先填写需要保存的令牌', 'bad');
-      return;
-    }
-    setBusy(true);
-    try {
-      await StudioApi.saveWorkflowCredentials(clean);
-      setTokens({ huggingface: '', civitai: '', github: '' });
-      onToast?.('下载访问令牌已加密保存', 'good');
-    } catch (err) {
-      onToast?.(err.message, 'bad');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleInstall = async () => {
-    if (!selectedName) return;
+    if (!selectedName || busy || savingTokens) return;
     setBusy(true);
     try {
-      await handleSaveSources();
-      const access = Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim()));
-      const job = await StudioApi.installWorkflowDeps(selectedName, access);
-      setTokens({ huggingface: '', civitai: '', github: '' });
-      setInstallJob(job);
+      const access = pendingCredentials(tokens);
+      await saveSources();
+      try {
+        const job = await StudioApi.installWorkflowDeps(selectedName, access);
+        setTokens({});
+        setInstallJob(job);
+      } finally {
+        // Both backends can persist credentials before the install request finishes.
+        if (Object.keys(access).length) setCredentialsRevision(previous => previous + 1);
+      }
       onToast?.('已提交依赖自动补齐任务', 'good');
+      await inspectByName(selectedName);
     } catch (err) {
       onToast?.(err.message, 'bad');
     } finally {
@@ -460,7 +455,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
                 <button
                   type="button"
                   className="ms-btn ms-btn-primary ms-btn-sm"
-                  disabled={busy || !workflowState.online}
+                  disabled={busy || savingTokens || !workflowState.online}
                   onClick={handleInstall}
                 >
                   <Wrench size={13} /> 自动补齐依赖
@@ -468,37 +463,17 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
               </div>
 
               <details>
-                <summary className="ms-row" style={{ cursor: 'pointer', fontSize: '0.82rem', color: 'var(--ms-ink-2)' }}>
-                  <KeyRound size={14} /> 私有模型/仓库下载令牌（HF / Civitai / GitHub，不随导出泄露）
+                <summary className="ms-row" style={{ cursor: 'pointer', fontSize: '0.82rem', color: 'var(--ms-ink-2)', marginBottom: 10 }}>
+                  <KeyRound size={14} /> 下载权限（Hugging Face / Civitai / GitHub）
                 </summary>
-                <div className="ms-grid-3" style={{ marginTop: 10 }}>
-                  <input
-                    type="password"
-                    className="ms-input ms-mono"
-                    placeholder="Hugging Face Token (hf_...)"
-                    value={tokens.huggingface}
-                    onChange={(e) => setTokens((prev) => ({ ...prev, huggingface: e.target.value }))}
-                  />
-                  <input
-                    type="password"
-                    className="ms-input ms-mono"
-                    placeholder="Civitai API Token"
-                    value={tokens.civitai}
-                    onChange={(e) => setTokens((prev) => ({ ...prev, civitai: e.target.value }))}
-                  />
-                  <input
-                    type="password"
-                    className="ms-input ms-mono"
-                    placeholder="GitHub PAT"
-                    value={tokens.github}
-                    onChange={(e) => setTokens((prev) => ({ ...prev, github: e.target.value }))}
-                  />
-                </div>
-                <div className="ms-row" style={{ marginTop: 8 }}>
-                  <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={handleSaveTokens}>
-                    加密保存令牌
-                  </button>
-                </div>
+                <DownloadCredentials
+                  value={tokens}
+                  onChange={setTokens}
+                  onToast={onToast}
+                  disabled={busy}
+                  onSavingChange={setSavingTokens}
+                  refreshKey={credentialsRevision}
+                />
               </details>
 
               {installJob && installJob.state !== 'idle' && (

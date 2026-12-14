@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Sparkles, ListOrdered, Layers, Image as ImageIcon, Cpu, Palette, LogOut,
-  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity, FileCode2,
-} from 'lucide-react';
+import { Square, ChevronRight } from 'lucide-react';
+import StudioNavigation from './components/StudioNavigation.jsx';
+import CreationToolbar from './components/CreationToolbar.jsx';
+import SettingsCenter from './pages/SettingsCenter.jsx';
+import { providerLabels } from './notebookChannels.js';
 import {
   StudioApi,
   extractFilenameFromUrl,
@@ -28,19 +29,15 @@ import VideoPage from './pages/VideoPage.jsx';
 import ChatPage from './pages/ChatPage.jsx';
 import ExternalImages from './pages/ExternalImages.jsx';
 import ExternalSettings from './components/ExternalSettings.jsx';
-import { services } from './externalApi.js';
 import CharacterCards from './components/CharacterCards.jsx';
 import { creativePrompt, normalizeWorkflowForm } from './studioUtils.js';
 import { isVideoMedia } from './mediaUtils.js';
 import { reuseVideoSettings } from './videoConfig.js';
-import { videoTemplates } from './videoTemplates.js';
 import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
-import EnginePage from './pages/EnginePage.jsx';
 import ProbePage from './pages/ProbePage.jsx';
 import TemplatesPage from './pages/TemplatesPage.jsx';
-import { llmTemplates, platformTemplates, providerLabels } from './notebookChannels.js';
 import MossLayoutModal from './components/MossLayoutModal.jsx';
 import BatchParserModal from './components/BatchParserModal.jsx';
 import PromptLibraryDrawer from './components/PromptLibraryDrawer.jsx';
@@ -86,6 +83,9 @@ export default function App() {
   const isCloudflare = edgeConfig.deployment === 'cloudflare';
 
   const [tab, setTab] = useState('draw');
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [tab]);
   const [creationMode, setCreationMode] = useState('image');
   const [external, setExternal] = useState(null);
   const [externalError, setExternalError] = useState('');
@@ -435,7 +435,7 @@ export default function App() {
       return;
     }
     if (!status?.single_panel_switch && !engineSetup?.editable) {
-      addToast(`当前部署仅启用了 ${providerLabels[currentProvider] || currentProvider}，请前往引擎配置页启用双平台`, 'bad');
+      addToast(`当前部署仅启用了 ${providerLabels[currentProvider] || currentProvider}，请前往渠道设置启用双平台`, 'bad');
       setTab('engine');
       return;
     }
@@ -910,8 +910,10 @@ export default function App() {
   const handleChangeQueueConcurrency = async (nextConc) => {
     try {
       const res = await StudioApi.saveQueueSettings(nextConc);
-      setQueueConcurrency(Number(res.concurrency || nextConc));
-      addToast(nextConc === 2 ? '已切换为双端口 2× 并发队列模式' : '已切换为单路顺序队列模式', 'good');
+      const saved = Number(res.concurrency || nextConc);
+      setQueueConcurrency(saved);
+      if (res.max_concurrency) setQueueMaxConcurrency(Number(res.max_concurrency));
+      addToast(saved === 2 ? '已保存双路并发设置' : '已保存单路队列设置', 'good');
     } catch (err) {
       addToast('并发设置保存失败：' + err.message, 'bad');
     }
@@ -1269,29 +1271,28 @@ export default function App() {
     }
   };
 
-  const openAppearance = () => {
-    if (typeof window !== 'undefined' && window.KomaAppearance?.open) {
-      window.KomaAppearance.open();
-    } else {
-      const btn = document.getElementById('btnAppearance');
-      if (btn) btn.click();
+  async function handleApplyCharacter(card) {
+    setCharacterCard({ ...card, token: Date.now() });
+    if (creationMode === 'image') {
+      const reference = card.reference_images?.[0];
+      const item = galleryItems.find(entry => entry.provider === reference?.provider && entry.name === reference?.name);
+      if (item) await handleSendImageToEdit(item);
+      setForm(previous => ({
+        ...previous,
+        prompt: appendTagDedup(previous.prompt, card.prompt),
+        negative_prompt: appendTagDedup(previous.negative_prompt, card.negative_prompt),
+      }));
+      const slots = (card.loras || []).map(lora => ({
+        lora_name: lora.name,
+        strength_model: lora.strength ?? 1,
+        strength_clip: lora.strength ?? 1,
+        enabled: true,
+        character_card_id: card.id,
+      }));
+      setLoraSlots(previous => [...previous.filter(slot => !slot.character_card_id), ...slots]);
     }
-  };
-
-  const templateCount = useMemo(
-    () => llmTemplates.length + videoTemplates.length + platformTemplates.reduce((sum, p) => sum + (p.recipes?.length || 0), 0),
-    [],
-  );
-
-  const navItems = [
-    { id: 'draw', label: '创作台', icon: Sparkles },
-    { id: 'queue', label: '任务队列', icon: ListOrdered, badge: (activeJob ? 1 : 0) + queuedCount || null },
-    { id: 'workflows', label: '工作流', icon: Layers, badge: workflowState.names?.length || null },
-    { id: 'templates', label: '模板库', icon: FileCode2, badge: templateCount || null },
-    { id: 'gallery', label: '作品图库', icon: ImageIcon, badge: galleryItems.length || null },
-    { id: 'probe', label: '负载探针', icon: Activity },
-    { id: 'engine', label: 'GPU 引擎', icon: Cpu },
-  ];
+    addToast(`已挂载角色卡「${card.name}」`, 'good');
+  }
 
   const phase = status?.phase || 'checking';
   const phaseShort = (typeof window !== 'undefined' && window.KomaRuntimeStatus?.phaseLabel)
@@ -1312,7 +1313,6 @@ export default function App() {
     initialView.current = true;
   }, [direct, currentProvider, engineSetup, isCloudflare, phase, status, poolNodes.length, tab]);
   const onlinePoolNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && n.health?.online), [poolNodes]);
-  const totalOnlineMachines = (phase === 'ready' ? 1 : 0) + onlinePoolNodes.length;
   const mediaSelectableNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && ((n.capabilities || []).includes('image') || (n.capabilities || []).includes('video'))), [poolNodes]);
   const llmSelectableNodes = useMemo(() => poolNodes.filter(n => n.enabled !== false && (n.capabilities || []).includes('llm')), [poolNodes]);
 
@@ -1323,148 +1323,27 @@ export default function App() {
         setRoutes(previous => ({ ...previous, [kind]: false }));
         addToast(item ? '已保存，请在创作页选择外部服务' : '已移除外部服务', 'good');
       }}/>}
-      {/* Desktop Sidebar */}
-      <aside className="ms-sidebar">
-        <div className="ms-brand">
-          <div className="ms-brand-title">
-            <strong>Koma Studio</strong>
-            <span>{isCloudflare ? '画格工坊 · Edge' : '画格工坊 · Atelier'}</span>
-          </div>
-          <span className="ms-ver-pill">v2.3</span>
-        </div>
-
-        {/* Multi-Platform Live Status Pill */}
-        <div className="ms-gpu-pill" onClick={() => setTab(onlinePoolNodes.length > 0 ? 'probe' : 'engine')} style={{ cursor: 'pointer' }}>
-          <div className="ms-gpu-pill-top">
-            <span className="ms-row" style={{ gap: 6 }}>
-              <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} />
-              {totalOnlineMachines > 1 ? totalOnlineMachines + ' 台在线' : onlinePoolNodes[0]?.name || providerLabels[currentProvider] || currentProvider}
-            </span>
-            <span className="ms-tag">{totalOnlineMachines > 0 ? '在线' : phaseShort}</span>
-          </div>
-          <span className="ms-gpu-pill-sub">
-            {totalOnlineMachines > 1
-              ? [
-                  ...(phase === 'ready' ? [providerLabels[currentProvider] || currentProvider] : []),
-                  ...onlinePoolNodes.map(n => n.name),
-                ].join(' · ')
-              : (status?.detail || (phase === 'off' ? '点击进入引擎页启动或接入节点' : '实时状态已同步'))}
-          </span>
-        </div>
-
-        {/* Main Navigation */}
-        <nav className="ms-nav">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`ms-nav-btn ${tab === item.id ? 'active' : ''}`}
-                onClick={() => setTab(item.id)}
-              >
-                <Icon size={17} />
-                <span>{item.label}</span>
-                {item.badge != null && <span className="ms-nav-badge">{item.badge}</span>}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Footer Shortcuts */}
-        <div className="ms-sidebar-foot">
-          <button className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setExternalOpen(true)}><Sliders size={14}/> 外部 API 设置</button>
-          <div className="ms-foot-row">
-            <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={openAppearance}>
-              <Palette size={14} /> 主题壁纸
-            </button>
-            <a className="ms-btn ms-btn-ghost ms-btn-sm" href="admin"><ShieldCheck size={14} /> 管理</a>
-          </div>
-          {isCloudflare && (
-            <div className="ms-foot-row">
-              <a className="ms-btn ms-btn-ghost ms-btn-sm" href="setup"><Sliders size={14} /> 配置引擎</a>
-              <a className="ms-btn ms-btn-ghost ms-btn-sm" href="cloudflare"><Cloud size={14} /> 连接状态</a>
-            </div>
-          )}
-          <a className="ms-btn ms-btn-ghost ms-btn-sm" href="logout" style={{ justifyContent: 'flex-start' }}>
-            <LogOut size={14} /> 退出登录
-          </a>
-        </div>
-      </aside>
-
-      {/* Mobile Top Bar */}
-      <header className="ms-mobile-header">
-        <div className="ms-row" style={{ gap: 8, minWidth: 0 }}>
-          <strong style={{ fontFamily: 'var(--ms-display)', fontSize: '1.05rem', letterSpacing: '0.01em' }}>Koma</strong>
-          <button className="ms-btn ms-btn-ghost ms-btn-sm" type="button" onClick={() => setTab('engine')}>
-            <Cpu size={14} /> {providerLabels[notebookEntry?.provider || currentProvider] || currentProvider}
-          </button>
-        </div>
-        <div className="ms-row" style={{ gap: 5 }}>
-          <button
-            type="button"
-            className="ms-chip"
-            style={{ padding: '3px 8px', fontSize: '0.72rem' }}
-            onClick={() => setTab(totalOnlineMachines > 0 ? 'probe' : 'engine')}
-          >
-            <span className={`ms-dot ${totalOnlineMachines > 0 ? 'ready' : phase}`} style={{ width: 6, height: 6 }} />
-            {totalOnlineMachines > 0 ? `${totalOnlineMachines} 台在线` : phaseShort}
-          </button>
-          <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setExternalOpen(true)} aria-label="外部 API 设置">API</button>
-          <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" style={{ padding: 5 }} onClick={openAppearance} aria-label="外观设置">
-            <Palette size={15} />
-          </button>
-        </div>
-      </header>
-
-      {/* Main View Area */}
+      <StudioNavigation
+        tab={tab} onNavigate={setTab} currentProvider={currentProvider}
+        phase={phase} phaseShort={phaseShort} status={status} onlineNodes={onlinePoolNodes}
+        queueCount={jobs.filter(job => job.status === 'running').length + queuedCount}
+      />
       <main className="ms-main">
         {tab === 'draw' && (
-          <div className="ms-creation-bar">
-            <div className="ms-creation-tabs" role="tablist" aria-label="创作工坊">
-              {[['image','图像'],['video','视频'],['seedvr2','精修'],['chat','对话']].map(([id,label],index)=>(
-                <button key={id} type="button" role="tab" aria-selected={creationMode===id} className={creationMode===id?'active':''} onClick={()=>setCreationMode(id)}>
-                  {label}<span>{String(index+1).padStart(2,'0')}</span>
-                </button>
-              ))}
-            </div>
-            {['chat', 'image'].includes(creationMode) && <div className="ms-route-bar">
-              {external?.[creationMode] && <label className="ms-route-picker"><span>{creationMode === 'chat' ? '对话' : '生图'}来源</span>
-                <select className="ms-select" value={routes[creationMode] ? 'external' : 'node'} onChange={event => setRoutes({ ...routes, [creationMode]: event.target.value === 'external' })}>
-                  <option value="node">平台节点</option>
-                  <option value="external">{services[creationMode][external[creationMode].protocol][0]} · {external[creationMode].model}</option>
-                </select></label>}
-              <button className="ms-btn ms-btn-sm" onClick={() => setExternalOpen(true)}><Sliders size={13}/> 外部 API{externalCount ? ` · ${externalCount} 张处理中` : ''}</button>
-            </div>}
-            {poolNodes.length > 0 && !routes[creationMode] && <div className="ms-route-bar" aria-label="多平台并行算力分配">
-              <label className="ms-route-picker">
-                <span>生图/视频</span>
-                <select className="ms-select" value={mediaNodeId} onChange={e => selectMediaNode(e.target.value)}>
-                  <option value="">自动调度（默认）</option>
-                  <option value="primary">主引擎 · {providerLabels[currentProvider] || currentProvider}{phase === 'ready' ? '（在线）' : ''}</option>
-                  {mediaSelectableNodes.map(n => (
-                    <option key={n.id} value={n.id}>
-                      {n.name}{n.health?.online ? `（在线 · ${n.health?.vram_total_gb ?? n.health?.vram_gb ?? n.vram_gb ?? 0}G）` : '（离线）'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="ms-route-picker">
-                <span>LLM 对话</span>
-                <select className="ms-select" value={llmNodeId} onChange={e => selectLlmNode(e.target.value)}>
-                  <option value="">自动调度（默认）</option>
-                  <option value="primary">主引擎 · {providerLabels[currentProvider] || currentProvider}{phase === 'ready' ? '（在线）' : ''}</option>
-                  {llmSelectableNodes.map(n => (
-                    <option key={n.id} value={n.id}>
-                      {n.name}{n.health?.online ? '（在线）' : '（离线）'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>}
-          </div>
+          <CreationToolbar
+            mode={creationMode} onMode={setCreationMode} external={external} routes={routes}
+            onRoute={(mode, enabled) => setRoutes(previous => ({ ...previous, [mode]: enabled }))}
+            onOpenExternal={() => setExternalOpen(true)} externalCount={externalCount}
+            nodes={creationMode === 'chat' ? llmSelectableNodes : mediaSelectableNodes}
+            selectedNode={creationMode === 'chat' ? llmNodeId : mediaNodeId}
+            onSelectNode={creationMode === 'chat' ? selectLlmNode : selectMediaNode}
+            currentProvider={currentProvider} phase={phase}
+          >
+            {creationMode !== 'chat' && !routes[creationMode] && (
+              <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={handleApplyCharacter} />
+            )}
+          </CreationToolbar>
         )}
-        {tab === 'draw' && creationMode !== 'chat' && !routes[creationMode] && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
         {tab === 'draw' && creationMode === 'chat' && <div className={externalChat ? 'ms-external-chat' : ''}>
           {externalChat && <p className="ms-alert info">本次对话的历史和附件会发送至 {externalChat.base_url} · {externalChat.model}</p>}
           <ChatPage external={externalChat} llmNodeId={llmNodeId} status={status} llmNodes={poolKnown ? llmSelectableNodes : undefined} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
@@ -1610,8 +1489,18 @@ export default function App() {
           />
         )}
 
-        {tab === 'engine' && (
-          <EnginePage
+        {(tab === 'settings' || tab === 'engine') && (
+          <SettingsCenter
+            key={tab}
+            channels={tab === 'engine'}
+            onNavigate={setTab}
+            onConsumeTemplate={() => setPrefillLlmTemplate(null)}
+            onOpenCloudConfig={() => setCloudModalOpen(true)}
+            cloudConfig={cloudGalleryConfig}
+            durable={durableQueue}
+            concurrency={queueConcurrency}
+            maxConcurrency={queueMaxConcurrency}
+            onChangeConcurrency={handleChangeQueueConcurrency}
             onExternalSettings={() => setExternalOpen(true)}
             onCreate={(mode, nodeId = '') => {
               setRoutes(previous => ({ ...previous, [mode]: false }));
@@ -1644,24 +1533,12 @@ export default function App() {
             onSavePolicy={async (nextPolicy) => {
               const saved = await StudioApi.savePowerSettings(nextPolicy);
               setPowerData(saved);
+              return saved;
             }}
             onToast={addToast}
           />
         )}
       </main>
-
-      {/* Mobile Bottom Navigation */}
-      <nav className="ms-mobile-nav">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <button key={item.id} type="button" className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>
-              <Icon size={18} />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
 
       {/* Global Floating SSE Task Progress Dock */}
       {activeJob && tab !== 'queue' && (
@@ -1678,7 +1555,7 @@ export default function App() {
               <button type="button" className="ms-btn ms-btn-ghost ms-btn-sm" onClick={() => setTab('queue')}>
                 队列 <ChevronRight size={13} />
               </button>
-              <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" onClick={() => handleCancelJob(activeJob.id)}>
+              <button type="button" className="ms-btn ms-btn-danger ms-btn-sm" aria-label="取消任务" onClick={() => handleCancelJob(activeJob.id)}>
                 <Square size={11} />
               </button>
             </div>
