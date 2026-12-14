@@ -178,6 +178,8 @@ def test_tunnel_failure_rolls_back_just_our_children(tmp_path, monkeypatch, reus
 
     def start(name, command, cwd, env, health_url, *, work):
         assert '--lowvram' not in command
+        if name == 'panel':
+            assert env['KOMA_VIDEO_MODEL'] == 'MiniMax H3 FL2VA'
         children.append(name)
         return name
 

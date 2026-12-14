@@ -345,6 +345,7 @@ def launch(args, hardware):
         if args.panel and 'panel' not in reused:
             panel_env, _ = panel_env_for(work, GATEWAY, key, provider='amd', base_env=env, disable_queue_worker=False)
             panel_env.pop('KOMA_DISABLE_QUEUE_WORKER', None)
+            panel_env['KOMA_VIDEO_MODEL'] = 'MiniMax H3 FL2VA'
             panel_env['KOMA_STUDIO_DB'] = str(work / 'panel-data/studio.sqlite3')
             children.append(start('panel', [str(python), '-m', 'uvicorn', 'panel.panel:app', '--host', '127.0.0.1',
                                             '--port', '8081'], ROOT, panel_env, 'http://127.0.0.1:8081/healthz', work=work))
