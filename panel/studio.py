@@ -1446,6 +1446,13 @@ class StudioService:
         for key in ('stop', 'seed', 'frequency_penalty', 'presence_penalty', 'stream_options'):
             if key in body:
                 forwarded[key] = body[key]
+        template_kwargs = body.get('chat_template_kwargs', {})
+        if not isinstance(template_kwargs, dict):
+            raise StudioError(400, 'chat_template_kwargs 应为对象')
+        if 'enable_thinking' in template_kwargs:
+            forwarded['chat_template_kwargs'] = {
+                'enable_thinking': _boolean(template_kwargs['enable_thinking'], 'chat_template_kwargs.enable_thinking'),
+            }
         requirements = body.get('route_requirements')
         selected_node_id = body.get('node_id')
         if selected_node_id == 'primary':

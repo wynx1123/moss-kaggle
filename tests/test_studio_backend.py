@@ -588,6 +588,42 @@ def test_chat_protocol_relay_and_persistence(studio_env, monkeypatch, stream):
     assert panel.STUDIO.llm_active == 0
 
 
+@pytest.mark.parametrize('path', ['/api/studio/chat', '/v1/chat/completions'])
+@pytest.mark.parametrize('options,expected', [
+    ({}, {}),
+    ({'chat_template_kwargs': {'unknown': True}}, {}),
+    ({'chat_template_kwargs': {'enable_thinking': False, 'other': 1}},
+     {'chat_template_kwargs': {'enable_thinking': False}}),
+    ({'chat_template_kwargs': {'enable_thinking': True}},
+     {'chat_template_kwargs': {'enable_thinking': True}}),
+])
+def test_chat_forwards_only_thinking_option(studio_env, monkeypatch, path, options, expected):
+    panel, client = studio_env
+    monkeypatch.setitem(panel.STATE, 'url', 'http://gpu.example')
+    original = httpx.AsyncClient
+    messages = [{'role': 'user', 'content': 'hi'}]
+
+    def handler(request):
+        assert json.loads(request.content) == {'messages': messages, 'model': 'qwen', 'stream': False, **expected}
+        return httpx.Response(200, json={'choices': [{'message': {'content': 'hello'}}]})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs))
+    result = client.post(path, json={'messages': messages, 'model': 'qwen', 'unknown': True, **options})
+    assert result.status_code == 200, result.text
+
+
+@pytest.mark.parametrize('options', [None, [], False, {'enable_thinking': None}, {'enable_thinking': 0},
+                                     {'enable_thinking': 'false'}])
+def test_chat_rejects_invalid_thinking_option_before_routing(studio_env, monkeypatch, options):
+    panel, client = studio_env
+    monkeypatch.setattr(panel.STUDIO, 'gateway', lambda: pytest.fail('invalid chat reached gateway'))
+    result = client.post('/v1/chat/completions', json={
+        'messages': [{'role': 'user', 'content': 'hi'}], 'chat_template_kwargs': options,
+    })
+    assert result.status_code == 400
+    assert 'chat_template_kwargs' in result.json()['error']['message']
+
+
 def test_llm_controls_proxy_settings(studio_env, monkeypatch):
     panel, client = studio_env
     monkeypatch.setitem(panel.STATE, 'url', 'http://gpu.example')
