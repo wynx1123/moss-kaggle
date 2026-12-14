@@ -8,6 +8,7 @@ import io
 import json
 import math
 from pathlib import Path
+import re
 import time
 
 import httpx
@@ -15,6 +16,10 @@ import httpx
 
 MODES = ('ready', 'llm', 'image')
 IMAGE_SIZE = 256
+PUBLIC_TUNNEL = re.compile(
+    r'https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:radeon\.firstdg\.ai|trycloudflare\.com)/?',
+    re.ASCII | re.IGNORECASE,
+)
 
 
 class VerificationError(RuntimeError):
@@ -92,6 +97,59 @@ async def _chat(client, health):
     if not isinstance(content, str) or content.strip() != '391':
         raise VerificationError('unexpected_reply')
     return {'math_passed': True}
+
+
+async def _verify_public_llm(url, key, model, timeout):
+    start = time.monotonic()
+    async with httpx.AsyncClient(base_url=url, follow_redirects=False, trust_env=False, timeout=timeout) as client:
+        anonymous_status = None
+        while True:
+            try:
+                if anonymous_status is None:
+                    async with client.stream('GET', 'v1/models') as response:
+                        if response.status_code in (502, 503, 504):
+                            raise VerificationError(f'http_{response.status_code}')
+                        if response.status_code not in (401, 403):
+                            raise VerificationError('anonymous_access_not_denied')
+                        anonymous_status = response.status_code
+                    client.headers['Authorization'] = 'Bearer ' + key
+                models = await _request(client, 'v1/models')
+                break
+            except VerificationError as exc:
+                if str(exc) not in ('http_502', 'http_503', 'http_504'):
+                    raise
+            except httpx.TransportError:
+                pass
+            await asyncio.sleep(1)
+
+        entries = models.get('data')
+        if not isinstance(entries, list) or not any(
+            isinstance(item, dict) and item.get('id') == model for item in entries
+        ):
+            raise VerificationError('missing_model')
+        # A timed-out inference can still be running. Only retry the reads above.
+        result = await _chat(client, {'loaded_llm': model})
+        return {'ok': True, 'anonymous_status': anonymous_status, 'model_listed': True,
+                **result, 'seconds': round(time.monotonic() - start, 3)}
+
+
+def verify_public_llm(url, key, model, *, timeout=60):
+    """Require a protected, working LLM on the HTTPS origin issued by the tunnel launcher."""
+    if not isinstance(url, str) or not PUBLIC_TUNNEL.fullmatch(url):
+        raise VerificationError('invalid_public_tunnel')
+    _validate_node(url, key)
+    if (not isinstance(model, str) or not model.strip() or type(timeout) not in (int, float)
+            or not 0 < timeout < math.inf):
+        raise VerificationError('invalid_options')
+    try:
+        return asyncio.run(asyncio.wait_for(_verify_public_llm(url, key, model, timeout), timeout))
+    except VerificationError:
+        raise
+    except (asyncio.TimeoutError, httpx.TimeoutException):
+        raise VerificationError('public_timeout') from None
+    except Exception:
+        # Never include request data or raw transport errors in deployment logs.
+        raise VerificationError('request_failed') from None
 
 
 async def _image(client, health):
