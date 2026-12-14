@@ -103,6 +103,27 @@ python scripts/benchmark_llm.py --work ./koma-notebook-runtime --repeats 2 --out
 
 ## 4. 导入、导出和分享模板
 
+### 一条命令生成分享包
+
+在本机项目根目录运行[分享包生成器](../scripts/build_amd_llm_release.py)。请选择尚不存在的输出目录。若已有独立网页构建，可追加 `--web-dist output/amd-release/web`。
+
+```sh
+python scripts/build_amd_llm_release.py --output-dir output/amd-share
+```
+
+生成器会比对笔记本内嵌 ZIP 和独立启动包的 SHA256 及完整内容。构建成功后，分享 `output/amd-share/koma-amd-share.zip` 和命令输出的 `sha256` 即可。压缩包只收录以下文件，不会扫描整个目录。模型权重由实例在启动时下载。
+
+| 文件 | 用法 |
+| --- | --- |
+| `koma-amd-q5.ipynb`、`koma-amd-q5.zip` | 解压后，按第 1 步选择笔记本或终端启动 |
+| `koma-q5.template.json`、`koma-q6.template.json`、`koma-vision.template.json` | 分别对应 35B Q5、35B Q6 和 4B 视觉模型，可单独导入或用于 `--template-file` |
+| `koma-amd-templates.json` | 在「部署模板库」一次导入三个模型 |
+| `README.txt`、`SHA256SUMS` | 中文上手说明和其余七个文件的 SHA256 校验清单 |
+
+接收方先核对外层分享包的 SHA256，再解压到新目录。在 Linux 上进入解压目录运行 `sha256sum -c SHA256SUMS`，确认全部通过。分享时保留原始压缩包，避免将后续生成的节点文件、地址、日志或凭据打包。
+
+### 单独导出或导入 JSON
+
 在工作台「部署模板库」选择模型，点击「导出 JSON」。接收方通过「导入自定义模板 (.json)」加载。与内置 ID 同名时会添加 `-custom` 后缀。选择 AMD 后，可直接使用「AMD 公网部署与接入」生成的命令，其中已包含模板内容。
 
 也可以在本机项目根目录用命令行导出并检查模板。导出时请选择尚不存在的文件名。分享前检查说明、仓库、下载地址、文件大小和 SHA256，移除私人路径、令牌或带签名的链接。
