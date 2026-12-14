@@ -14,11 +14,35 @@ from media_runtime import checked_bindings, infer_bindings, patch_graph, validat
 from model_cache import CacheError, ModelCache
 from video_support import MediaError, controlled_path, extract_frames, probe, run_ffmpeg, stitch, tool
 from workflow_forms import apply_workflow_values, describe_form
-from workflow_support import WorkflowError
+from workflow_support import WorkflowError, normalize_workflow
 from test_regressions import KEY, services
 
 AUTH = {'Authorization':'Bearer '+KEY}
 FIXTURES = Path(__file__).parent/'fixtures'
+H3_WORKFLOW = Path(__file__).resolve().parents[1] / 'workflows' / 'minimax-h3-t2v.json'
+
+
+def test_h3_workflow_matches_pinned_model_manifest():
+    bundle = normalize_workflow(json.loads(H3_WORKFLOW.read_text(encoding='utf-8')))
+    graph = bundle['workflow']
+    manifest = json.loads(H3_WORKFLOW.with_suffix('.manifest.json').read_text(encoding='utf-8'))
+    assert {node['class_type'] for node in graph.values()} == set(manifest['runtime_nodes']['core_nodes'])
+    assert graph['13']['inputs']['images'] == ['11', 0]
+    assert graph['13']['inputs']['audio'] == ['12', 0]
+    assert graph['14']['inputs']['video'] == ['13', 0]
+    assert graph['14']['inputs']['codec'] == 'auto'
+    profiles = manifest['model_profiles']
+    for profile in profiles.values():
+        assert sum(file['bytes'] for file in profile['files']) == profile['weight_bytes_total']
+        for file in profile['files']:
+            assert len(bytes.fromhex(file['sha256'])) == 32
+            assert file['url'].endswith('/'.join([manifest['derived_from']['model_revision'], file['folder'], file['filename']]))
+    files = profiles['int8_convrot_candidate']['files']
+    assert bundle['sources']['models'] == {file['folder'] + '/' + file['filename']: file['url'] for file in files}
+    assert {file['filename'] for file in files} == {
+        value for node in graph.values() for key, value in node['inputs'].items()
+        if key in {'unet_name', 'clip_name', 'vae_name'}
+    }
 
 
 @pytest.fixture
