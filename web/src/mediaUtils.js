@@ -17,11 +17,18 @@ export function acceptsMediaFile(file) {
 }
 
 export function formatDuration(seconds) {
-  if (!Number.isFinite(Number(seconds)) || Number(seconds) < 0) return '—';
+  if (seconds == null || seconds === '' || !Number.isFinite(Number(seconds)) || Number(seconds) < 0) return '—';
+  if (Number(seconds) > 0 && Number(seconds) < 1) return Number(seconds).toFixed(2) + ' 秒';
   const total = Math.floor(Number(seconds));
   const sec = String(total % 60).padStart(2, '0');
   const min = Math.floor(total / 60);
   return min >= 60 ? `${Math.floor(min / 60)}:${String(min % 60).padStart(2, '0')}:${sec}` : `${min}:${sec}`;
+}
+
+export function gallerySourceLabel(item) {
+  if (item?.provider === 'imported') return '导入';
+  if (isVideoMedia(item) && item.operation === 't2v' && (item.wf === 'minimax-h3-t2v' || item.profile === 'minimax-h3')) return 'MiniMax H3';
+  return item?.provider === 'colab' ? 'Colab' : 'Kaggle';
 }
 
 export function mediaReference(item) {

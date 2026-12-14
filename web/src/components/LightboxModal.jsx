@@ -21,7 +21,7 @@ import {
   Film,
   Scissors,
 } from 'lucide-react';
-import { isVideoMedia, formatDuration } from '../mediaUtils.js';
+import { isVideoMedia, formatDuration, gallerySourceLabel } from '../mediaUtils.js';
 import GlassConfirmModal from './GlassConfirmModal.jsx';
 import LineagePanel from './LineagePanel.jsx';
 import { formatShareLink, parseTagInput } from '../galleryUtils.js';
@@ -61,13 +61,15 @@ export default function LightboxModal({
   const [copiedFmt, setCopiedFmt] = useState('');
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [cloudDeleteConfirmOpen, setCloudDeleteConfirmOpen] = useState(false);
+  const [playbackError, setPlaybackError] = useState(false);
 
   useEffect(() => {
     setTagDraft('');
     setCopiedFmt('');
     setDeleteConfirmOpen(false);
     setCloudDeleteConfirmOpen(false);
-  }, [item?.provider, item?.name]);
+    setPlaybackError(false);
+  }, [item?.provider, item?.name, item?.url]);
 
   useEffect(() => {
     if (!item) return undefined;
@@ -97,8 +99,7 @@ export default function LightboxModal({
   const preferredFormat = cloudConfig?.link_format || 'url';
   const previewSrc = item.previewUrl || item.url;
   const video = isVideoMedia(item);
-  const providerLabel =
-    item.provider === 'colab' ? 'Colab' : item.provider === 'imported' ? '导入' : 'Kaggle';
+  const providerLabel = gallerySourceLabel(item);
 
   const handleProjectChange = async (nextProject) => {
     if (!canEditMeta || !onUpdateMetadata) return;
@@ -197,7 +198,12 @@ export default function LightboxModal({
           <div className="ms-modal-body">
             <div className="ms-draw-grid" style={{ gridTemplateColumns: 'minmax(0, 1.32fr) minmax(290px, 0.9fr)' }}>
               <div className="ms-stage" style={{ minHeight: 440 }}>
-                {video ? <video key={`${item.provider}:${item.name}`} src={item.url} poster={item.thumbUrl || undefined} controls playsInline preload="metadata" style={{ maxHeight: '72vh', width: '100%' }} aria-label="视频作品预览" /> : <img
+                {video ? <div className="ms-stack" style={{ width: '100%' }}>
+                  <video key={`${item.provider}:${item.name}`} src={item.url} poster={item.thumbUrl || undefined} controls playsInline preload="metadata"
+                    onError={() => setPlaybackError(true)} onCanPlay={() => setPlaybackError(false)}
+                    style={{ maxHeight: '72vh', width: '100%' }} aria-label="视频作品预览" />
+                  {playbackError && <p role="alert" className="ms-alert warn">浏览器无法播放这段视频，请下载原文件查看。</p>}
+                </div> : <img
                   key={`${item.provider || 'kaggle'}:${item.name || ''}:${previewSrc || ''}`}
                   src={previewSrc}
                   alt={item.basePrompt || item.prompt || ''}
@@ -296,7 +302,7 @@ export default function LightboxModal({
                 )}
 
                 {/* Cloud Gallery (0-RTT/JSimages / R2) Section */}
-                {canEditMeta && (
+                {canEditMeta && !video && (
                   <div className="ms-cloud-box">
                     <div className="ms-row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
                       <span className="ms-row" style={{ gap: 6, fontSize: '0.82rem', fontWeight: 650 }}>

@@ -315,6 +315,10 @@ export default function App() {
     };
   }, [currentProvider, edgeConfig]);
 
+  const openMediaPreview = useCallback(item => {
+    setLightboxItem(isVideoMedia(item) ? hydrateGalleryItem(item) : item);
+  }, [hydrateGalleryItem]);
+
   const refreshProjects = useCallback(async () => {
     try {
       const data = await StudioApi.listProjects();
@@ -639,7 +643,7 @@ export default function App() {
   };
 
   const handleSendToMedia = (item, kind = 'video') => {
-    setMediaIntent({ item, kind, token: Date.now() });
+    setMediaIntent({ item, kind, asSource: true, token: Date.now() });
     setCreationMode(kind);
     setTab('draw');
   };
@@ -1473,7 +1477,7 @@ export default function App() {
             setSessionHistory(previous => mergeSingleResultIntoHistory(previous, image, { maxItems: 30 }));
             void refreshGallery();
           }}/>
-        {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} mediaNodeId={mediaNodeId} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={setLightboxItem} onGoTab={setTab} onToast={addToast}/>}
+        {tab === 'draw' && ['video','seedvr2'].includes(creationMode) && <VideoPage intent={mediaIntent} characterCard={characterCard} initialKind={creationMode} galleryItems={galleryItems} workflowState={workflowState} mediaNodeId={mediaNodeId} status={status} durable={durableQueue} onSubmit={handleSubmitMedia} onImportFiles={handleImportGalleryFiles} onOpenLightbox={openMediaPreview} onGoTab={setTab} onToast={addToast}/>}
         {tab === 'draw' && creationMode === 'image' && !externalImage && (
           <DrawPage
             form={form}
@@ -1532,7 +1536,7 @@ export default function App() {
             onRetryJob={handleRetryQueueJob}
             onReuseSnapshot={handleReuseMetadata}
             onClearFinished={handleClearFinishedJobs}
-            onOpenLightbox={setLightboxItem}
+            onOpenLightbox={openMediaPreview}
           />
         )}
 
@@ -1802,7 +1806,7 @@ export default function App() {
 
       <LightboxModal
         item={lightboxItem}
-        onSelectItem={setLightboxItem}
+        onSelectItem={openMediaPreview}
         projects={galleryProjects}
         cloudConfig={cloudGalleryConfig}
         onClose={() => setLightboxItem(null)}

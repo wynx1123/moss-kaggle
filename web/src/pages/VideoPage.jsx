@@ -50,11 +50,16 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
     if (refs.length) setReferences(refs.slice(0,form.mode==='storyboard'?6:1));
   }, [characterCard?.token]);
   useEffect(() => { try { localStorage.setItem('koma.media.draft.v1', JSON.stringify(form)); } catch {} }, [form]);
+  // Clear the previous text-only draft before applying an incoming clip.
+  useEffect(() => {
+    if (!textToVideo) return;
+    setReferences([]); setSource(null); setSelection('');
+  }, [textToVideo]);
   useEffect(() => {
     if (!intent?.item) return;
     const item = intent.item;
     setError('');
-    if (item.job_type === 'video' || item.job_type === 'seedvr2') {
+    if (!intent.asSource && (item.job_type === 'video' || item.job_type === 'seedvr2')) {
       awaitingDefaults.current=false;
       const next = { ...DEFAULT, ...item, bindings: Object.keys(item.bindings || {}).length ? JSON.stringify(item.bindings,null,2) : '', target_mode: item.target_short_edge ? 'short-edge' : 'scale' };
       setForm(next);
@@ -62,10 +67,17 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
       setSource(item.source_media ? galleryItems.find(entry=>assetKey(entry)===assetKey(item.source_media)) || null : null);
       return;
     }
-    if (intent.kind === 'seedvr2') { setSource(item); patch('job_type','seedvr2'); }
-    else if (isVideoMedia(item)) { setSource(item); patch('mode','continuation'); patch('job_type','video'); }
-    else { setReferences([item]); patch('mode','ref2v'); patch('job_type','video'); }
-    if (item.prompt || item.basePrompt) patch('prompt',item.basePrompt || item.prompt);
+    // A queue result can carry job_type even when explicitly sent as media.
+    // Do not restore its original text-only workflow on top of the new task.
+    modeChosenFor.current=mediaNodeId;
+    awaitingDefaults.current=false;
+    const refine=intent.kind==='seedvr2';
+    const video=isVideoMedia(item);
+    setSelection(''); setSeconds('');
+    setSource(refine || video ? item : null);
+    setReferences(refine || video ? [] : [item]);
+    setForm(previous=>({...previous,job_type:refine?'seedvr2':'video',mode:video?'continuation':'ref2v',
+      wf:'',bindings:'',prompt:item.basePrompt || item.prompt || previous.prompt}));
   }, [intent?.token]);
   const refreshCapabilities = async () => {
     const requestId=++capabilityRequest.current;
@@ -95,10 +107,6 @@ export default function VideoPage({ intent, characterCard, initialKind='video', 
     if (textToVideo || intent?.item || references.length || source || selection || busy==='import' || form.bindings) return;
     setForm(previous=>({...previous,...textToVideoDefaults(workflow),profile:'minimax-h3',mode:'t2v',wf:workflow.name,bindings:''}));
   }, [mediaNodeId, initialKind, form.job_type, activeCapabilities, textToVideo, intent?.item, references, source, selection, busy, form.bindings]);
-  useEffect(() => {
-    if (!textToVideo) return;
-    setReferences([]); setSource(null); setSelection('');
-  }, [textToVideo]);
   useEffect(() => {
     if (!textToVideo || !h3Workflows.length || workflows.includes(form.wf)) return;
     const workflow=h3Workflows[0];

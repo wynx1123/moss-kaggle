@@ -96,6 +96,12 @@ export function resolveGalleryThumbUrl(item, statusProvider = 'kaggle', edgeConf
   if (!item) return '';
   if (globalThis.KOMA_DEMO_MODE && globalThis.KOMA_DEMO_IMAGE) return globalThis.KOMA_DEMO_IMAGE(item.poster_name || item.name);
   if (isVideoMedia(item)) {
+    // The gallery knows the mounted provider path and can serve a fallback
+    // poster even when the generated clip has no separate PNG record.
+    const suffix = '/api/gallery/' + encodeURIComponent(item.provider || statusProvider) + '/' + encodeURIComponent(item.name) + '/thumbnail';
+    for (const path of [item.poster_url, item.thumbnail_url]) {
+      if (typeof path === 'string' && /^\/(?!\/)[^\\\s?#]*$/.test(path) && path.endsWith(suffix)) return path;
+    }
     if (!/^koma_\d{1,13}_[0-9a-f]{8}\.png$/i.test(item.poster_name || '')) return '';
     return resolveGalleryThumbUrl({ ...item, name: item.poster_name, media_type: 'image', mime_type: 'image/png' }, statusProvider, edgeConfig);
   }

@@ -25,7 +25,7 @@ import {
   Loader2,
   Film,
 } from 'lucide-react';
-import { acceptsMediaFile, isVideoMedia, formatDuration } from '../mediaUtils.js';
+import { acceptsMediaFile, isVideoMedia, formatDuration, gallerySourceLabel } from '../mediaUtils.js';
 import GlassConfirmModal from '../components/GlassConfirmModal.jsx';
 import {
   collectGalleryTags,
@@ -773,11 +773,11 @@ export default function GalleryPage({
                   onClick={() => runBatchAction('zip', (targets) => onBatchZip(targets))}
                 >
                   {batchBusy === 'zip' ? <Loader2 size={13} className="ms-spin" /> : <Archive size={13} />}
-                  打包 ZIP（原图+JSON）
+                  打包 ZIP（原文件+JSON）
                 </button>
               )}
 
-              {onBatchCloudPush && (
+              {onBatchCloudPush && !selectedItems.some(isVideoMedia) && (
                 <button
                   type="button"
                   className="ms-btn ms-btn-sm"
@@ -855,8 +855,7 @@ export default function GalleryPage({
             const checked = selectedKeys.has(k);
             const video = isVideoMedia(item);
             const thumbSrc = item.thumbUrl || (!video ? item.url : '');
-            const providerLabel =
-              item.provider === 'colab' ? 'Colab' : item.provider === 'imported' ? '导入' : 'Kaggle';
+            const providerLabel = gallerySourceLabel(item);
             const itemTags = Array.isArray(item.tags) ? item.tags : [];
 
             return (

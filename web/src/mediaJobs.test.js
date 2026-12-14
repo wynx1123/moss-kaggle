@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildMediaSnapshot, parseMediaBindings } from './mediaJobs.js';
-import { acceptsMediaFile, formatDuration, isVideoMedia, mediaReference } from './mediaUtils.js';
+import { acceptsMediaFile, formatDuration, isVideoMedia, mediaReference, gallerySourceLabel } from './mediaUtils.js';
 import { StudioApi, resolveGalleryImageUrl, resolveGalleryThumbUrl, resolveGalleryPreviewUrl, extractFilenameFromUrl } from './api.js';
 import { createDemoFetch } from './demoMock.js';
 import { matchingVideoWorkflows, textToVideoDefaults } from './videoConfig.js';
@@ -109,6 +109,36 @@ test('video gallery URLs use posters for thumbnails and originals for playback',
   assert.deepEqual(filterGalleryItems([image,video],{mediaFilter:'image'}),[image]);
   assert.equal(acceptsMediaFile({name:'film.mp4',type:''}),true);assert.equal(acceptsMediaFile({name:'private.txt',type:'text/plain'}),false);
   assert.equal(formatDuration(75.5),'1:15');assert.equal(formatDuration(3605),'1:00:05');
+});
+
+test('mounted video gallery preserves the provider poster path and plays the original file', () => {
+  const item = { ...video, provider:'kaggle', operation:'t2v', wf:'minimax-h3-t2v', poster_name:'' };
+  const suffix = '/api/gallery/kaggle/' + item.name + '/thumbnail';
+  for (const prefix of ['', '/koma', '/studio/amd']) {
+    const result = { ...item, url:prefix+'/files/'+item.name, preview_url:prefix+suffix.replace('thumbnail','preview') };
+    assert.equal(resolveGalleryThumbUrl({...result, poster_url:prefix+suffix}), prefix+suffix);
+    assert.equal(resolveGalleryThumbUrl({...result, thumbnail_url:prefix+suffix}), prefix+suffix);
+    assert.equal(resolveGalleryPreviewUrl(result), result.url);
+  }
+  for (const prefix of ['https://other.host', '//other.host', '/\\other.host', '/?foo=', '/#other']) {
+    assert.equal(resolveGalleryThumbUrl({...item, poster_url:prefix+suffix}), '');
+  }
+  assert.equal(gallerySourceLabel(item),'MiniMax H3');
+  assert.equal(gallerySourceLabel({...item,provider:'imported'}),'导入');
+  assert.equal(gallerySourceLabel(video),'Colab');
+  assert.equal(formatDuration(22/24),'0.92 秒');
+  assert.equal(formatDuration(null),'—');
+});
+
+test('demo queue results use the demo video and poster even without a file URL', t => {
+  for (const [key, value] of Object.entries({ KOMA_DEMO_MODE:true, KOMA_DEMO_VIDEO:'blob:sample', KOMA_DEMO_IMAGE:name=>'demo/'+name })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
+    globalThis[key] = value;
+  }
+  assert.equal(resolveGalleryPreviewUrl(video), 'blob:sample');
+  assert.equal(resolveGalleryImageUrl(video), 'blob:sample');
+  assert.equal(resolveGalleryThumbUrl(video), 'demo/'+video.poster_name);
 });
 
  test('P1-3 native short-edge binding retains scale for GPU dimension conversion',()=>{
