@@ -4,6 +4,8 @@
 
 算力池另支持 **魔搭 ModelScope（CPU / NVIDIA / AMD）** 和 **AMD Radeon Cloud** Notebook 渠道，提供启动脚本、连接文件导入、实际显存检测与任务分发。平台开机和销毁由用户在平台操作；接入步骤与平台限制见 [Notebook 渠道指南](docs/NOTEBOOK_CHANNELS.md)。
 
+在 AMD 上生成带声音的视频，可按 [MiniMax H3 FL2VA 部署指南](docs/AMD_H3_QUICKSTART.md) 上传单个 Notebook。点击 **Run All** 后，下载私有连接文件并拖到 Windows 启动脚本，或从「模板库 → 视频生成」接入已有工作台。内置实测的快速预览和默认画质两档，支持单独分享参数。
+
 已有 AMD 实例时，按 [Qwen3.5 快速部署指南](docs/AMD_QUICKSTART.md) 上传单个 `.ipynb`，点击 **Run All** 即可部署默认的 35B-A3B Uncensored Q5 并生成公网连接。私下下载 `node.json`，拖到 Windows 接入脚本或导入已有工作台。指南也介绍了内置预设、128 路下载、测速、ZIP 和 JSON 模板分享。
 
 ## 视频、对话与算力工作台

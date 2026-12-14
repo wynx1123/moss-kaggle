@@ -93,6 +93,7 @@
   "docker-compose.yml",
   "docker/entrypoint.py",
   "docker/healthcheck.py",
+  "docs/AMD_H3_QUICKSTART.md",
   "docs/AMD_QUICKSTART.md",
   "docs/API_COMPATIBILITY.md",
   "docs/CIVITAI_LORA_PLAN.md",
