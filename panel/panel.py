@@ -52,7 +52,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from koma_security import verify_discovery, verify_identity
 from koma_power import PowerStore, power_proof, policy_proof, validate_policy
-from workflow_support import MAX_BYTES, WorkflowError
+from workflow_support import MAX_BYTES, WorkflowError, normalize_workflow
 if __package__:
     from .workflow_library import WorkflowLibrary, LibraryError
     from .artist_library import ArtistLibrary, ArtistLibraryConflict
@@ -2844,24 +2844,59 @@ async def api_video_validate(req: Request):
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status, headers=headers)
 
 
-@app.get('/api/video/capabilities')
-async def api_video_capabilities():
-    if not STATE.get('url'):
-        return JSONResponse({'available': False, 'error': 'GPU 尚未就绪'}, status_code=503)
+def _video_node_json(node_id, path, limit):
+    url, headers, node = STUDIO.gateway(node_id=node_id)
+    if node and (not node.get('enabled', True) or 'video' not in node.get('capabilities', [])):
+        raise StudioError(409, '所选节点未启用视频生成')
     try:
-        def fetch():
-            with httpx.Client(timeout=12, follow_redirects=False) as client:
-                response = client.get(STATE['url'].rstrip('/') + '/media/capabilities', headers=gateway_headers())
+        with httpx.Client(timeout=12, follow_redirects=False) as client:
+            with client.stream('GET', url.rstrip('/') + path, headers=headers) as response:
                 if response.status_code != 200:
-                    raise QueueError(502, 'GPU 媒体能力检查暂不可用')
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise ValueError
-                return payload
-        payload = await asyncio.to_thread(fetch)
-        return JSONResponse(payload)
-    except (httpx.HTTPError, ValueError, QueueError):
-        return JSONResponse({'available': False, 'error': 'GPU 媒体能力检查暂不可用'}, status_code=502)
+                    raise QueueError(404 if response.status_code == 404 else 502, '节点未返回所需的视频配置')
+                data = bytearray()
+                for chunk in response.iter_bytes(65536):
+                    if len(data) + len(chunk) > limit:
+                        raise QueueError(502, '节点视频配置超过大小限制')
+                    data.extend(chunk)
+        payload = json.loads(data)
+        if not isinstance(payload, dict):
+            raise ValueError
+        return payload
+    except QueueError:
+        raise
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise QueueError(502, '节点视频配置暂不可用') from None
+
+
+def _queue_workflow(snapshot):
+    name = snapshot['wf']
+    if snapshot.get('job_type') != 'video' or snapshot.get('mode') != 't2v':
+        return WORKFLOW_LIBRARY.export(name)
+    node_id = (snapshot.get('route_requirements') or {}).get('node_id')
+    # The selected node advertises the actual installed weight variant. Do
+    # not substitute a same-named local INT8 template for a remote BF16 one.
+    if not node_id or node_id == 'primary':
+        try:
+            return WORKFLOW_LIBRARY.export(name)
+        except LibraryError as exc:
+            if exc.status != 404 or not STATE.get('url'):
+                raise
+    path = '/workflow/export/' + urllib.parse.quote(name, safe='')
+    raw = _video_node_json(node_id, path, MAX_BYTES)
+    try:
+        return normalize_workflow(raw)
+    except WorkflowError:
+        raise QueueError(502, '节点返回的视频工作流格式无效') from None
+
+
+@app.get('/api/video/capabilities')
+async def api_video_capabilities(node_id: str = ''):
+    try:
+        payload = await asyncio.to_thread(_video_node_json, node_id, '/media/capabilities', 65536)
+        return JSONResponse(payload, headers={'Cache-Control': 'no-store'})
+    except (StudioError, QueueError) as exc:
+        return JSONResponse({'available': False, 'error': exc.message}, status_code=exc.status,
+                            headers={'Cache-Control': 'no-store'})
 
 
 def _video_operation_sync(operation, body):
@@ -2931,8 +2966,8 @@ async def api_queue_enqueue(req: Request):
         body = await _read_json(req)
         entries = body.get('items') if isinstance(body.get('items'), list) else [body]
         entries = await asyncio.to_thread(STUDIO.queue_parameters, entries)
-        created = QUEUE_STORE.enqueue(entries, provider=_gallery_provider(),
-                                      media_workflow_resolver=WORKFLOW_LIBRARY.export)
+        created = await asyncio.to_thread(QUEUE_STORE.enqueue, entries, provider=_gallery_provider(),
+                                          workflow_resolver=_queue_workflow)
         QUEUE_WAKE.set()
         return JSONResponse({'ok': True, 'items': created, 'queue': QUEUE_STORE.list_jobs()}, headers={'Cache-Control': 'no-store'})
     except (EngineSetupError, QueueError, StudioError) as exc:

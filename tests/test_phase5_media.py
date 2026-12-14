@@ -19,6 +19,7 @@ from panel.media_cache import MEDIA_CHUNK_BYTES, valid_video_file
 from panel.queue_store import QueueError, QueueStore, validate_snapshot
 from test_image_cache import PNG, mock_http
 from test_regressions import services  # noqa: F401
+from test_studio_backend import node, studio_env  # noqa: F401
 
 
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -387,6 +388,72 @@ def test_queue_api_freezes_media_workflow_and_retry_keeps_original(media_env, mo
     assert retry.json()['item']['snapshot']['workflow_bundle']['workflow']['1']['class_type'] == 'Original'
     forged = client.post('/api/queue', json={**VIDEO_SNAPSHOT, 'workflow_bundle': bundle})
     assert forged.status_code == 400
+
+
+def test_h3_selected_gpu_supplies_capabilities_and_frozen_video_without_primary(studio_env, monkeypatch):
+    panel, client = studio_env
+    selected = node(panel.STUDIO.store, url='https://video.example', capabilities=['video'])
+    route = {'node_id': selected['id'], 'mode': 'video', 'needs_video': True}
+    snapshot = {**H3_SNAPSHOT, 'route_requirements': route, 'steps': 12}
+    bundle = json.loads((FIXTURES.parents[1] / 'workflows/minimax-h3-t2v.json').read_text(encoding='utf-8'))
+    capabilities = {'ffmpeg': True, 'media_workflows': [{'name': snapshot['wf'], 'modes': ['t2v'], 'ready': True}]}
+    monkeypatch.setattr(panel.STUDIO, 'emit', lambda *args: None)
+    calls = []
+
+    def handler(request):
+        assert request.url.host == 'video.example'
+        assert request.headers['authorization'] == 'Bearer private-test-key'
+        calls.append(request.url.path)
+        if request.url.path == '/media/capabilities':
+            return httpx.Response(200, json=capabilities)
+        if request.url.path == '/workflow/export/local-h3':
+            assert not panel.QUEUE_STORE._lock._is_owned()
+            return httpx.Response(200, json=bundle)
+        if request.url.path == '/health':
+            return httpx.Response(200, json={'status': 'ok', 'capabilities': ['video'], 'comfy_ready': True})
+        if request.url.path == '/media/generate':
+            body = json.loads(request.content)
+            assert body['workflow_bundle'] == bundle and body['mode'] == 't2v'
+            return httpx.Response(200, json={'images': [{'name': MP4_NAME, 'operation': 't2v', 'steps': 12,
+                                   'size': '512x896', 'duration_sec': 1, 'fps': 5, 'frame_count': 5}]})
+        assert request.url.path == '/files/' + MP4_NAME
+        return httpx.Response(200, content=MP4)
+
+    mock_http(monkeypatch, handler)
+    assert client.get('/api/video/capabilities?node_id=primary').status_code == 503
+    assert client.get('/api/video/capabilities?node_id=' + selected['id']).json() == capabilities
+    result = client.post('/api/queue', json={'items': [snapshot, snapshot]})
+    assert result.status_code == 200, result.text
+    assert 'private-test-key' not in result.text
+    assert all(row['snapshot']['workflow_bundle'] == bundle for row in result.json()['items'])
+    first = panel.QUEUE_STORE.claim_next(federation=True, node_slots={selected['id']: 1})
+    panel._execute_queue_job_sync(first, threading.Event())
+    completed = panel.QUEUE_STORE.get_job(first['id'])
+    assert completed['status'] == 'done', completed
+    item, = client.get('/api/gallery').json()['items']
+    assert item['operation'] == 't2v' and item['size'] == '512x896' and item['steps'] == 12
+    assert calls == ['/media/capabilities', '/workflow/export/local-h3', '/health', '/media/generate', '/files/' + MP4_NAME]
+
+
+def test_h3_node_failures_do_not_fall_back_or_accept_client_workflows(studio_env, monkeypatch):
+    panel, client = studio_env
+    selected = node(panel.STUDIO.store, url='https://video.example', capabilities=['video'])
+    disabled = node(panel.STUDIO.store, url='https://disabled.example', enabled=False)
+    monkeypatch.setitem(panel.STATE, 'url', 'https://primary.example')
+    calls = []
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(302, headers={'location':'https://redirected.example'}, text='upstream secret')
+    mock_http(monkeypatch, handler)
+    for node_id, status in [('missing', 404), (disabled['id'], 409), (selected['id'], 502)]:
+        snapshot = {**H3_SNAPSHOT, 'route_requirements': {'node_id': node_id, 'mode': 'video'}}
+        for response in [client.get('/api/video/capabilities?node_id=' + node_id),
+                         client.post('/api/queue', json=snapshot)]:
+            assert response.status_code == status, response.text
+            assert 'upstream secret' not in response.text
+    forged = {**snapshot, 'workflow_bundle': {'workflow': {}}}
+    assert client.post('/api/queue', json={'items': [snapshot, forged]}).status_code == 400
+    assert calls == ['video.example', 'video.example'] and not panel.QUEUE_STORE.list_jobs()['items']
 
 
 def test_video_operation_proxies_stage_owned_files_and_cache_results(media_env, monkeypatch):

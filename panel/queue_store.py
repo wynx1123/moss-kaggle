@@ -403,25 +403,38 @@ class QueueStore:
             row = conn.execute('SELECT * FROM generation_queue WHERE id = ?', (job_id,)).fetchone()
             return self._row_to_item(row) if row else None
 
-    def enqueue(self, entries: list[dict[str, Any]], *, provider: str = 'kaggle', media_workflow_resolver=None) -> list[dict[str, Any]]:
+    def enqueue(self, entries: list[dict[str, Any]], *, provider: str = 'kaggle', workflow_resolver=None) -> list[dict[str, Any]]:
         if not isinstance(entries, list) or not entries:
             raise QueueError(400, '至少需要提交一个生成任务')
         if len(entries) > MAX_QUEUE_BATCH:
             raise QueueError(400, f'单次批量入队最多 {MAX_QUEUE_BATCH} 个任务')
         prov = 'colab' if provider == 'colab' else 'kaggle'
+        # A selected node may host the only copy of a workflow. Fetch each
+        # version once per batch, before acquiring the SQLite writer lock.
+        snapshots = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise QueueError(400, '队列任务项格式无效')
+            snap = validate_snapshot(entry.get('snapshot') if 'snapshot' in entry else entry)
+            if snap.get('wf') and not isinstance(snap['wf'], str):
+                raise QueueError(400, '工作流名称必须是字符串')
+            if snap.get('wf') and workflow_resolver is not None and 'workflow_bundle' in snap:
+                raise QueueError(400, '命名工作流内容由服务端冻结，请只提交已保存的工作流名称')
+            snapshots.append(snap)
+        frozen = {}
+        for snap in snapshots:
+            if snap.get('wf') and workflow_resolver is not None:
+                node_id = (snap.get('route_requirements') or {}).get('node_id')
+                key = (snap['wf'], snap.get('mode'), node_id)
+                if key not in frozen:
+                    frozen[key] = workflow_resolver(snap)
+                snap['workflow_bundle'] = copy.deepcopy(frozen[key])
+            if snap.get('workflow_bundle') and snap.get('_locked_values'):
+                snap['workflow_bundle']['locked_values'] = snap.pop('_locked_values')
         base_ms = _now_ms()
         created: list[dict[str, Any]] = []
         with self._lock, self._connect() as conn:
-            for idx, entry in enumerate(entries):
-                if not isinstance(entry, dict):
-                    raise QueueError(400, '队列任务项格式无效')
-                snap = validate_snapshot(entry.get('snapshot') if 'snapshot' in entry else entry)
-                if snap.get('wf') and media_workflow_resolver is not None:
-                    if 'workflow_bundle' in snap:
-                        raise QueueError(400, '命名工作流内容由服务端冻结，请只提交已保存的工作流名称')
-                    snap['workflow_bundle'] = copy.deepcopy(media_workflow_resolver(snap['wf']))
-                if snap.get('workflow_bundle') and snap.get('_locked_values'):
-                    snap['workflow_bundle']['locked_values'] = snap.pop('_locked_values')
+            for idx, (entry, snap) in enumerate(zip(entries, snapshots)):
                 raw_title = str(entry.get('title') or snap.get('title') or '').strip()
                 default_title = (f"Koma SeedVR2 · {snap['media_type']}" if snap.get('job_type') == 'seedvr2'
                                  else f"Koma {'视频' if snap.get('job_type') == 'video' else '生图'} · {snap['width']}×{snap['height']}")
