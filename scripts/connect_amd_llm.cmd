@@ -22,8 +22,11 @@ if not "%~2"=="" goto :usage
 if not exist "%NODE%" goto :usage
 if exist "%NODE%\*" goto :usage
 
-set "PY=.venv\Scripts\python.exe"
 set "PY_ARGS="
+if defined MODE set "H3_VENV=output\amd-h3\private\venv"
+if defined MODE set "PY=%H3_VENV%\Scripts\python.exe"
+if defined MODE if exist "%PY%" goto :probe
+set "PY=.venv\Scripts\python.exe"
 if exist "%PY%" goto :probe
 set "PY=server-data\launcher-venv\Scripts\python.exe"
 if exist "%PY%" goto :probe
@@ -44,14 +47,46 @@ if errorlevel 1 goto :need_python
 rem Check by binding only. Never contact, open, or stop an unknown listener.
 "%PY%" %PY_ARGS% -I -X utf8 -c "import socket; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1); s.bind(('127.0.0.1',%PORT%))" >nul 2>&1
 if errorlevel 1 goto :busy
+if not defined MODE goto :launch
+
+rem Only H3 can install dependencies, after validating the path and port.
+set "H3_CHECK=import httpx, uvicorn, fastapi, multipart, PIL, anyio, websockets, requests, imageio_ffmpeg; from pydantic import model_validator"
+"%PY%" %PY_ARGS% -X utf8 -c "%H3_CHECK%" >nul 2>&1
+if not errorlevel 1 goto :launch
+if not exist "requirements.txt" goto :install_failed
+echo 正在为 H3 工作台准备独立 Python 环境，首次安装可能需要几分钟。
+if exist "%H3_VENV%\Scripts\python.exe" goto :install_h3
+"%PY%" %PY_ARGS% -I -X utf8 -m venv "%H3_VENV%"
+if errorlevel 1 goto :install_failed
+
+:install_h3
+set "PY=%H3_VENV%\Scripts\python.exe"
+set "PY_ARGS="
+"%PY%" -I -X utf8 -c "import pathlib, sys; sys.exit(sys.prefix == sys.base_prefix or pathlib.Path(sys.prefix) != pathlib.Path(sys.argv[1]).absolute())" "%H3_VENV%"
+if errorlevel 1 goto :install_failed
+set "PIP_CONFIG_FILE=nul"
+"%PY%" -I -X utf8 -m pip --version >nul 2>&1
+if errorlevel 1 "%PY%" -I -X utf8 -m ensurepip
+if errorlevel 1 goto :install_failed
+"%PY%" -I -X utf8 -m pip --isolated --require-virtualenv --disable-pip-version-check --no-input install -r requirements.txt
+if errorlevel 1 goto :install_failed
+"%PY%" -I -X utf8 -c "%H3_CHECK%" >nul 2>&1
+if errorlevel 1 goto :install_failed
+
+:launch
 echo 正在验证 AMD 节点。工作台运行期间请保留此窗口。
 "%PY%" %PY_ARGS% -X utf8 -u "scripts\connect_amd_llm.py" %MODE% --node-file "%NODE%" --work "%WORK%" --port %PORT%
 set "RC=%ERRORLEVEL%"
 if "%RC%"=="0" goto :done
+if defined MODE goto :pause
 "%PY%" %PY_ARGS% -X utf8 -c "import httpx, uvicorn, fastapi, multipart, PIL" >nul 2>&1
 if not errorlevel 1 goto :pause
 echo 缺少 Python 依赖，请在项目根目录运行下列命令后重试。
 echo "%PY%" %PY_ARGS% -m pip install -r requirements.txt
+goto :pause
+
+:install_failed
+echo H3 独立环境安装失败，请检查 requirements.txt、网络和目录权限后重试。
 goto :pause
 
 :busy
