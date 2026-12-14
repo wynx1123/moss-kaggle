@@ -1,8 +1,26 @@
 # 在 AMD Radeon Cloud 上部署 Qwen3.5 并接入 Koma Studio
 
-已有 48 GiB 显存的 AMD 实例，建议从 **Qwen3.5-35B-A3B Uncensored Q5_K_M** 开始。云端需要 Linux、ROCm 版 PyTorch、Python 3.11 或更高版本。已有可信启动包和完整 SHA256 时，直接从第 2 步开始。生图与 LoRA 见文末的独立用法。
+已有 48 GiB 显存的 AMD 实例，建议从 **Qwen3.5-35B-A3B Uncensored Q5_K_M** 开始。云端需要 Linux、ROCm 版 PyTorch、Python 3.11 或更高版本。首次部署内置模型推荐单文件笔记本，使用外部 JSON 模板或仅在实例内运行时可选 ZIP。生图与 LoRA 见文末。
 
-## 1. 在本机构建 ZIP
+## 1. 在已开机的实例上部署
+
+### 推荐 · 上传一个笔记本并点击 Run All
+
+已有可信的 `.ipynb` 和完整 SHA256 时，直接上传即可。也可以在本机项目根目录运行[笔记本生成器](../scripts/build_amd_llm_notebook.py)。
+
+```sh
+python scripts/build_amd_llm_notebook.py --output koma-amd-q5.ipynb
+```
+
+生成器拒绝覆盖已有文件。默认使用 Q5，生成其他内置预设时可追加 `--llm-preset qwen3.5-4b-vision` 等参数，并换一个输出文件名。运行 `python scripts/build_amd_llm_notebook.py --help` 查看可选 ID。已有独立网页构建时，可加 `--web-dist output/amd-release/web`。
+
+1. 用 Ego 进入已开机实例的 JupyterLab，在私人目录点击 **Upload Files** 或拖入 `.ipynb`。在该目录的终端运行 `sha256sum koma-amd-q5.ipynb`，与生成结果中的 `sha256` 核对。`bundle_sha256` 是内嵌 ZIP 的摘要，由笔记本自动核对。
+2. 打开笔记本，选择带 ROCm 版 PyTorch 的 Python 3.11+ 内核。确认平台允许公网调用后点击 **Run All**。笔记本会在当前目录写入或复用内容完全相同的 `koma-amd-q5.zip`，以最多 128 路下载并校验模型，完成推理自检并为认证网关生成临时公网连接。编译与下载进度可查看输出提示的私有 `.log` 文件。
+3. 等待单元显示「部署就绪」。在 JupyterLab 文件栏打开提示的 `koma-amd-<ZIP 摘要前 12 位>/koma-notebook-runtime`，右键 `node.json` 选择 **Download**，私下保存到本机。直接进入第 2 步接入工作台，无需另传 ZIP。
+
+**节点文件含网关密钥。** 公网地址、连接码、`node.json`、`node.token`、`access.json`、`panel-access.json`、启动日志和整个运行目录都应保密。避免录屏、公开日志、聊天转发或提交到 Git。分享时使用未运行的原始笔记本或核对过的模板。断线后保留实例与缓存，在原目录重新运行即可，详见下文「断线与重试」。
+
+### 可选 · 构建 ZIP 并在终端启动
 
 在项目根目录运行以下命令，使用仓库自带的面板资源。构建器只打包清单内的文件，模型由实例直接下载。
 
@@ -22,8 +40,6 @@ cd ..
 python scripts/build_amd_test_bundle.py --web-dist output/amd-release/web --output output/amd-release/koma-amd-q5.zip
 ```
 
-## 2. 上传并生成公网连接
-
 用 Ego 进入已开机实例的 JupyterLab，在私人目录点击 **Upload Files** 或拖入 ZIP。在这个目录打开终端，先核对以下命令的输出与构建时的完整 SHA256 一致。
 
 ```bash
@@ -42,9 +58,7 @@ python koma-amd-q5.zip --llm-preset qwen35-35b-a3b-uncensored-q5 --download-conn
 - `node_file` 指向私有的 `node.json`。用 Ego 在 JupyterLab 文件栏找到它，右键选择 **Download**，保存到本机。
 - `--tunnel` 只把含密钥的连接码写入私有文件。若需要复制连接码，在私人终端将它换成 `--connect`，构建输出中的 `llm_launch_command` 使用这种方式。两个参数互斥。首次仅在实例内使用可省略两者，通过平台私有端口预览打开 8081。
 
-**只分享核对过的模型模板。** 公网地址、连接码、`node.json`、`node.token`、`access.json`、`panel-access.json` 和整个运行目录都应保密。避免录屏、公开日志、聊天转发或提交到 Git。
-
-## 3. 在本机接入
+## 2. 在本机接入
 
 ### 启动独立工作台
 
@@ -63,7 +77,11 @@ python scripts/connect_amd_llm.py --node-file output/amd-q35/private/node.json -
 
 打开「GPU 引擎」→「AMD」→「对话」→「接入已有网关」，导入 `node.json`。若云端使用了 `--connect`，也可以粘贴完整的 `koma-node://` 连接码，点击「验证并接入」。在对话页选择该节点，发送一道简单算术题，确认能收到回答。
 
-## 4. 选择模型并测速
+### 选择回答模式
+
+在支持回答模式的工作台中，对话页确认当前节点已加载下表中的 35B-A3B Uncensored Q5 或 Q6 后，默认使用「快速回答」。需要更多推理时可切换到「深度思考」，等待时间可能更长。
+
+## 3. 选择模型并测速
 
 | 内置预设 ID | 模型文件 | 上下文 | 适合的任务 |
 | --- | ---: | ---: | --- |
@@ -71,13 +89,19 @@ python scripts/connect_amd_llm.py --node-file output/amd-q35/private/node.json -
 | `qwen35-35b-a3b-uncensored-q6` | 26.56 GiB | 65,536 | 用更高位宽复测自己的文本任务 |
 | `qwen3.5-4b-vision` | 3.03 GiB | 8,192 | 轻量图文，体积包含视觉投影文件 |
 
-磁盘还需留出依赖、编译和缓存空间。W7900D 使用 Q8_0 KV 缓存对照测试时，Q5 与 Q6 通过实例本机网关分别测得 84.02 和 79.75 tokens/s 的端到端中位数，两者均通过 6 次基础检查。4B 通过了单独的红色方块识别测试，文本检查通过 4/6。这些短题只能初筛，请用实际任务评估输出质量。当前 Q5 自动优化参数和引擎解码速度见 [AMD 实测记录](AMD_QWEN35_BENCHMARK.md)。
+磁盘还需留出依赖、编译和缓存空间。W7900D 使用新版 ZIP 加载独立 Q5 模板时，引擎解码约 96 tokens/s，实例本机网关和公网端到端中位数分别为 85.41 和 51.36 tokens/s。实际公网速度受网络和回答长度影响。Q5 与 Q6 均通过 6 次基础检查。4B 通过了单独的红色方块识别测试，文本检查通过 4/6。这些短题只能初筛，请用实际任务评估输出质量。各组参数及同条件对照见 [AMD 实测记录](AMD_QWEN35_BENCHMARK.md)。
 
-测速时，在云端原上传目录执行构建输出的 `llm_benchmark_command`，并在末尾加上 `--repeats 2 --output q5-report.json`。脚本会通过实例本机网关分别测试中文、Python 和 JSON 各两次。换模型请换报告名，避免覆盖。查看 `summary.cases` 中每项的通过次数、引擎解码速度和端到端速度。退出码 2 表示收到了回答但有基础检查未通过。
+两种部署方式都可以在云端的 `koma-amd-<ZIP 摘要前 12 位>` 目录打开终端，运行以下命令。这个目录是 `koma-notebook-runtime` 的上一级。
 
-**换模型前先确认节点无任务**。在「GPU 引擎」→「高级管理」→「模型与预算」选中目标节点，点击「停止 LLM」。回到原上传目录，用同一份 ZIP 将第 2 步命令的预设 ID 换成目标 ID 后运行。启动器会保护正在运行的其他模型。保留实例和缓存即可。
+```bash
+python scripts/benchmark_llm.py --work ./koma-notebook-runtime --repeats 2 --output q5-report.json
+```
 
-## 5. 导入、导出和分享模板
+使用 ZIP 构建结果中的 `llm_benchmark_command` 时，请在原上传目录执行，并在末尾加上 `--repeats 2 --output q5-report.json`。脚本会通过实例本机网关分别测试中文、Python 和 JSON 各两次。换模型请换报告名，避免覆盖。查看 `summary.cases` 中每项的通过次数、引擎解码速度和端到端速度。退出码 2 表示收到了回答但有基础检查未通过。
+
+**换模型前先确认节点无任务**。在「GPU 引擎」→「高级管理」→「模型与预算」选中目标节点，点击「停止 LLM」。使用笔记本时，展开代码单元，将首行 `PRESET` 改为 `AMD_PRESETS` 中的目标 ID，再点击 **Run All**。使用 ZIP 时，在原上传目录更换启动命令的 `--llm-preset` 值后运行。保留实例和缓存即可。
+
+## 4. 导入、导出和分享模板
 
 在工作台「部署模板库」选择模型，点击「导出 JSON」。接收方通过「导入自定义模板 (.json)」加载。与内置 ID 同名时会添加 `-custom` 后缀。选择 AMD 后，可直接使用「AMD 公网部署与接入」生成的命令，其中已包含模板内容。
 
@@ -96,8 +120,8 @@ python koma-amd-q5.zip --template-file ./q5.template.json --download-connections
 
 ## 断线与重试
 
-- **启动中断**时，回到原上传目录，用同一份 ZIP 和原参数重试。启动器会检查已有文件并尝试复用。运行目录为 `koma-amd-<ZIP 摘要前 12 位>/koma-notebook-runtime`，其中 `llm-bootstrap.json`、`llm-download.json` 和 `llm-smoke.json` 分别记录启动、下载及自检信息。更换 ZIP 内容会创建新目录，遇到端口占用请先核对原服务归属。
-- **公网连接失效**时，临时地址没有固定有效期。若平台提供 `rc-tunnel`，可先运行 `rc-tunnel status`。在云端重跑原命令并保留 `--tunnel` 或 `--connect`。启动器优先复用有效的 8000 隧道。省略参数不会关闭旧隧道，归属不明时先排查，避免误停其他任务。
+- **启动中断**时，先确认原任务已退出，再回到原上传目录，重新点击 **Run All** 或用同一份 ZIP 和原参数重试。运行目录中的 `llm-bootstrap.json`、`llm-download.json` 和 `llm-smoke.json` 分别记录启动、下载及自检信息。若笔记本提示 ZIP 同名冲突，请保留旧文件，在新的私人目录中运行。遇到端口占用请先核对原服务归属。
+- **公网连接失效**时，若平台提供 `rc-tunnel`，可先运行 `rc-tunnel status`。临时地址没有固定有效期。在云端重跑原笔记本或原命令，终端方式保留 `--tunnel` 或 `--connect`。启动器优先复用有效的 8000 隧道。省略参数不会关闭旧隧道，归属不明时先排查，避免误停其他任务。
 - **地址发生变化**后，重新下载最新 `node.json`。若使用独立工作台，按 Ctrl+C 关闭原本机窗口中的服务，再用新文件启动。已有工作台可选「接入方式」→「重新接入 · 原节点」，再导入新文件，保留原节点 ID 和调度设置。
 - **需要继续使用实例**时，保留机器和缓存，检查平台计费及自动销毁期限。普通断线和换模型都无需删除实例。下载问题见 [模型下载诊断](MODEL_DOWNLOAD_DIAGNOSIS.md)。
 
