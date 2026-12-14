@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, Check, Copy, Cpu, Download, FileCode2, Play, Plus,
-  RefreshCw, Search, ShieldAlert, Sparkles, Terminal, Trash2, Upload, Eye,
+  Check, Copy, Cpu, Download, FileCode2, Play,
+  Search, ShieldAlert, Sparkles, Terminal, Trash2, Upload, Eye,
 } from 'lucide-react';
 import {
   buildBootstrapCommand,
@@ -14,7 +14,9 @@ import {
   platformRecipeOptions,
 } from '../notebookChannels.js';
 
-const CUSTOM_TEMPLATES_KEY = 'koma.custom_templates.v1';
+import {
+  CUSTOM_TEMPLATES_KEY, loadCustomTemplates, normalizeImportedTemplates, templateForExport,
+} from '../templateSharing.js';
 
 const CAPABILITY_LABELS = {
   chat: '对话',
@@ -31,76 +33,6 @@ function formatGiB(bytes) {
   if (!Number.isFinite(n) || n <= 0) return '—';
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GiB`;
   return `${(n / 1024 ** 2).toFixed(0)} MiB`;
-}
-
-function loadCustomTemplates() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(CUSTOM_TEMPLATES_KEY) || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function validateGgufEntry(entry, label = '文件') {
-  if (!entry || typeof entry !== 'object') {
-    throw new Error(`${label}必须为对象`);
-  }
-  if (!entry.filename || !String(entry.filename).toLowerCase().endsWith('.gguf')) {
-    throw new Error(`${label}必须为 .gguf 文件`);
-  }
-  if (!Number.isInteger(entry.size) || entry.size < 1) {
-    throw new Error(`${entry.filename} 缺少有效的正整数字节数 size`);
-  }
-  if (entry.sha256 && !/^[a-fA-F0-9]{64}$/.test(entry.sha256)) {
-    throw new Error(`${entry.filename} 的 sha256 必须为 64 位十六进制`);
-  }
-  if (entry.url && !String(entry.url).startsWith('https://')) {
-    throw new Error(`${entry.filename} 的直链 url 必须使用 HTTPS`);
-  }
-}
-
-function validateImportedTemplate(raw, fallbackName = 'custom-template') {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('模板文件必须为 JSON 对象');
-  }
-  const src = raw.templates && typeof raw.templates === 'object'
-    ? Object.values(raw.templates)[0]
-    : raw;
-  if (!src || typeof src !== 'object') {
-    throw new Error('找不到有效的模板定义字段');
-  }
-  const id = String(src.id || fallbackName).trim().replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 64);
-  if (!id) throw new Error('模板缺少有效 id');
-  if (llmTemplates.some(t => t.id === id)) throw new Error('此 ID 已用于内置模板，请为自定义模板更换 ID。');
-  if (!Array.isArray(src.files) || src.files.length === 0) {
-    throw new Error('模板 files 数组不能为空');
-  }
-  for (const file of src.files) validateGgufEntry(file, '模型文件');
-  if (src.mmproj) validateGgufEntry(src.mmproj, '视觉投影 mmproj');
-  const totalBytes = src.files.reduce((sum, item) => sum + Number(item.size || 0), 0)
-    + Number(src.mmproj?.size || 0);
-  return {
-    ...src,
-    id,
-    title: String(src.title || id),
-    description: String(src.description || ''),
-    sources: Array.isArray(src.sources) && src.sources.length ? src.sources : [src.source || 'modelscope'],
-    source: (Array.isArray(src.sources) && src.sources[0]) || src.source || 'modelscope',
-    model: String(src.model || id),
-    recommended_ram_gb: Number(src.recommended_ram_gb || 8),
-    recommended_vram_gb: Number(src.recommended_vram_gb || 0),
-    context_length: Number(src.context_length || 8192),
-    gpu_layers: Number.isInteger(src.gpu_layers) ? src.gpu_layers : 999,
-    capabilities: Array.isArray(src.capabilities) && src.capabilities.length
-      ? src.capabilities
-      : (src.mmproj ? ['chat', 'vision'] : ['chat']),
-    platforms: Array.isArray(src.platforms) && src.platforms.length
-      ? src.platforms
-      : ['modelscope:cpu', 'modelscope:gpu', 'amd:gpu', 'local:any'],
-    total_bytes: totalBytes,
-    _custom: true,
-  };
 }
 
 export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onToast }) {
@@ -327,10 +259,17 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
   }, [resolvedModelTemplate, localAction, sourceOverride, withPanel, noSmoke]);
 
   const manifestJsonText = useMemo(() => {
-    if (resolvedModelTemplate) return JSON.stringify(resolvedModelTemplate, null, 2);
+    if (resolvedModelTemplate) {
+      const portable = templateForExport(resolvedModelTemplate);
+      if (sourceOverride && portable.sources.includes(sourceOverride)) {
+        portable.source = sourceOverride;
+        portable.sources = [sourceOverride, ...portable.sources.filter(source => source !== sourceOverride)];
+      }
+      return JSON.stringify(portable, null, 2);
+    }
     if (activeEntry?.recipe) return JSON.stringify({ platform: activeEntry.platform, recipe: activeEntry.recipe, image_template: resolvedImageTemplate }, null, 2);
     return '{}';
-  }, [resolvedModelTemplate, resolvedImageTemplate, activeEntry]);
+  }, [resolvedModelTemplate, resolvedImageTemplate, activeEntry, sourceOverride]);
 
   const displayedCode = codeTab === 'shell' ? shellCommand : codeTab === 'local' ? localCliCommand : manifestJsonText;
 
@@ -353,12 +292,14 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
     try {
       if (file.size > 262144) throw new Error('模板 JSON 文件不能超过 256 KB');
       const raw = JSON.parse(await file.text());
-      const tpl = validateImportedTemplate(raw, file.name.replace(/\.json$/i, ''));
-      setCustomTemplates(prev => [tpl, ...prev.filter(item => item.id !== tpl.id)]);
+      const imported = normalizeImportedTemplates(raw, file.name.replace(/(?:\.template)?\.json$/i, ''));
+      const ids = new Set(imported.map(item => item.id));
+      setCustomTemplates(prev => [...imported, ...prev.filter(item => !ids.has(item.id))]);
       setCategory('all');
+      setQuery('');
       setSelectedPlatform('all');
-      setSelectedKey(`model:${tpl.id}`);
-      onToast?.(`已导入自定义模板「${tpl.title}」`, 'good');
+      setSelectedKey('model:' + imported[0].id);
+      onToast?.(imported.length === 1 ? '已导入自定义模板「' + imported[0].title + '」' : '已导入 ' + imported.length + ' 个自定义模板', 'good');
     } catch (err) {
       onToast?.(err.message || '模板导入失败', 'bad');
     }
@@ -661,7 +602,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                 {activeEntry.kind === 'platform' && activeEntry.recipe?.kind !== 'image' && (
                   <label>
                     联动大模型预设（可选）
-                    <select className="ms-select" value={pairedPresetId} onChange={e => setPairedPresetId(e.target.value)}>
+                    <select className="ms-select" value={pairedPresetId} onChange={e => { setPairedPresetId(e.target.value); setSourceOverride(''); }}>
                       {targetPlatformId !== 'colab:gpu' && <option value="">不预设大模型（按当前通道原生流程）</option>}
                       {allModels.filter(m => m.platforms?.includes(targetPlatformId)).map(m => (
                         <option key={m.id} value={m.id}>{m.title} ({formatGiB(m.total_bytes)})</option>
@@ -675,9 +616,9 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onGoEngine, onT
                     下载源覆盖
                     <select className="ms-select" value={sourceOverride} onChange={e => setSourceOverride(e.target.value)}>
                       <option value="">自动故障转移（{(resolvedModelTemplate.sources || []).join(' → ')}）</option>
-                      <option value="modelscope">魔搭 ModelScope 内网优先</option>
-                      <option value="hf-mirror">HF-Mirror 国内镜像</option>
-                      <option value="huggingface">HuggingFace 官方</option>
+                      {resolvedModelTemplate.sources.map(source => <option key={source} value={source}>{({
+                        modelscope: '魔搭 ModelScope 内网优先', 'hf-mirror': 'HF-Mirror 国内镜像', huggingface: 'Hugging Face 官方', url: 'HTTPS 直链',
+                      })[source]}</option>)}
                     </select>
                   </label>
                 )}
