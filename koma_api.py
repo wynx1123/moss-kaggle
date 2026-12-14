@@ -1300,14 +1300,16 @@ def image_url(request: Request, name: str) -> str:
 async def v1_models(request: Request):
     check_auth(request)
     now = int(time.time())
-    return {
-        "object": "list",
-        "data": [
+    models = []
+    if os.environ.get('KOMA_LLM_ONLY') != '1':
+        models.extend([
             {"id": "moss-image", "object": "model", "created": now, "owned_by": "openmoss"},
             {"id": "moss-image-anime", "object": "model", "created": now, "owned_by": "openmoss"},
-        ] + ([{"id": LLM_MANAGER.config['model'], "object": "model", "created": now,
-               "owned_by": "llama.cpp"}] if globals().get('LLM_MANAGER') and LLM_MANAGER.status()['running'] else []),
-    }
+        ])
+    manager = globals().get('LLM_MANAGER')
+    if manager and manager.status()['running']:
+        models.append({"id": manager.config['model'], "object": "model", "created": now, "owned_by": "llama.cpp"})
+    return {"object": "list", "data": models}
 
 
 @app.post("/v1/images/generations")
