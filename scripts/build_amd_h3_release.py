@@ -36,6 +36,8 @@ GUIDE = '''Koma Studio · AMD MiniMax H3 FL2VA 自托管模板
 2. 在已启动的 AMD 实例私人 JupyterLab 目录上传 koma-amd-h3.ipynb，选择带 ROCm 版 PyTorch 的 Python 3.11+ 内核。确认平台允许公网调用后点击 Run All。首次下载约 51.5 GB 权重，支持最多 128 路并发和断点续传。每次运行默认使用 GPU 生成 256×256、22 帧、24 fps、2 步的短片，解码检查画面和音轨，验证公网网关身份及访问限制。
 3. 成功后私下下载 /workspace/koma-h3/node.json。首次本地接入时在解压目录运行 python -m pip install -r requirements.txt。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd。也可以运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。工作台默认监听本机 127.0.0.1:8767，登录文件在 output/amd-h3/private/studio/panel-access.json。打开“视频”页面，输入提示词生成视频。
 
+部分云实例无法回连自己的公网地址。此时 node.json 中 public_verified 为 false，公网接入待本机验证。连接器会校验网关身份、匿名拒绝和授权访问，只有验证成功才启动本机工作台。
+
 也可将 koma-amd-h3.zip 上传到实例私人目录后执行
 python koma-amd-h3.zip --download-connections 128 --tunnel
 
@@ -186,6 +188,7 @@ def _video_config(manifest_bytes: bytes) -> dict:
 LAUNCHER_CELL = r'''
 import base64
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -256,6 +259,9 @@ def deploy(encoded):
         if len(tokens) != 1:
             raise RuntimeError('部署完成，但没有收到连接码。请检查私有日志和节点文件。')
         print(tokens[0])
+    state = work / 'h3-bootstrap.json'
+    if state.is_file() and not json.loads(state.read_text(encoding='utf-8')).get('public_verified'):
+        print('云端无法回连公网网关，待本机连接器验证实例身份和访问权限。')
     print('部署完成，请私下下载', work / 'node.json')
 
 
@@ -271,7 +277,7 @@ def _document(payload: bytes, digest: str) -> dict:
 
 首次部署可设置 TEMPLATE_FILE 指向网页导出的 H3 文生视频参数 JSON。默认工作目录 WORK 为 /workspace/koma-h3，请重用原目录以保留缓存。默认 PRINT_TOKEN = False，需要在私人会话查看连接码时可显式改为 True。连接码、node.json、实例地址和运行日志都应保密。
 
-部署完成后私下下载提示路径中的 node.json。在本机解压分享包并安装 requirements.txt 依赖。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd，或运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。登录本机 127.0.0.1:8767 的工作台，在“视频”页导入参数并输入提示词。
+部署完成后私下下载提示路径中的 node.json。在本机解压分享包并安装 requirements.txt 依赖。Windows 可把 node.json 拖到 scripts/connect_amd_h3.cmd，或运行 python scripts/connect_amd_llm.py --h3 --node-file ./node.json。云端无法回连自己的公网地址时，公网接入待本机验证。连接器始终先核对实例身份、匿名拒绝和授权访问。登录本机 127.0.0.1:8767 的工作台，在“视频”页导入参数并输入提示词。
 
 分享时使用未经运行的原始 Notebook 或 share ZIP。不要分享节点密钥、运行日志或生成视频。请遵守所用权重及上游代码的许可条件。'''
     encoded = base64.b64encode(payload).decode('ascii')

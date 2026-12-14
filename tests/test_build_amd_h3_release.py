@@ -153,6 +153,8 @@ def test_notebook_embeds_checked_zip_and_prints_token_only_on_opt_in(tmp_path, s
     token_cell = (cell.replace('PRINT_TOKEN = False', 'PRINT_TOKEN = True')
                   .replace('WORK = "/workspace/koma-h3"', 'WORK = "custom"')
                   .replace('TEMPLATE_FILE = None', 'TEMPLATE_FILE = "video.json"'))
+    (tmp_path / 'custom').mkdir()
+    (tmp_path / 'custom/h3-bootstrap.json').write_text('{"public_verified":false}')
     def run_with_token(command, **kwargs):
         run(command, **kwargs)
         assert command[5:] == ['--work', str(tmp_path / 'custom'), '--template-file', str(tmp_path / 'video.json'), '--print-token']
@@ -161,7 +163,7 @@ def test_notebook_embeds_checked_zip_and_prints_token_only_on_opt_in(tmp_path, s
         exec(token_cell, {})
     visible = capsys.readouterr().out
     assert 'koma-node://private-token' in visible and 'private-log' not in visible and 'more-log' not in visible
-    assert str(tmp_path / 'custom/node.json') in visible
+    assert str(tmp_path / 'custom/node.json') in visible and '待本机' in visible
 
 
 def test_notebook_never_overwrites_an_unrelated_upload(tmp_path, source_root, monkeypatch):

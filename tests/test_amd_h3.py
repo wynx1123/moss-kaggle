@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 from types import SimpleNamespace
 import urllib.error
 import urllib.request
@@ -191,14 +192,38 @@ def test_tunnel_failure_rolls_back_just_our_children(tmp_path, monkeypatch, reus
     assert children == (['panel'] if reused else ['comfy', 'gateway', 'panel'])
     assert stopped == children[::-1]
     assert (tmp_path / 'node.json').read_text() == 'prior receipt'
-    monkeypatch.setattr(h3, 'verify_tunnel', Mock(return_value='https://node.radeon.firstdg.ai'))
+    monkeypatch.setattr(h3, 'verify_tunnel', Mock(return_value=('https://node.radeon.firstdg.ai', bool(reused))))
     token = h3.launch(args, {'vram_gb': 48})
     node = json.loads((tmp_path / 'node.json').read_bytes())
     assert node['capabilities'] == ['video'] and node['instance_id'] == 'a' * 32
     assert token.startswith('koma-node://') and node['api_key'] not in token
     state = json.loads((tmp_path / 'h3-bootstrap.json').read_bytes())
-    assert state['public_verified'] and state['smoke']['frames'] == 22
+    assert state['public_verified'] == node['public_verified'] == bool(reused)
+    assert state['smoke']['frames'] == 22
     assert not reused or h3.prepare_environment.call_count == 0
+
+
+def test_tunnel_defers_only_unreachable_public_identity(tmp_path, monkeypatch, capsys):
+    instance = 'a' * 32
+    url = 'https://node.radeon.firstdg.ai'
+    (tmp_path / 'tunnel.json').write_text(json.dumps({'url': url}))
+    opener = Mock()
+    monkeypatch.setattr(urllib.request, 'build_opener', lambda *_: opener)
+    monkeypatch.setattr(h3.time, 'sleep', Mock())
+    opener.open.side_effect = [urllib.error.URLError(TimeoutError()), urllib.error.HTTPError(url, 503, '', None, None)]
+    assert h3.verify_tunnel(tmp_path, 'key', instance) == (url, False)
+    assert '待本机' in capsys.readouterr().out
+    assert opener.open.call_count == 2 and all(call.kwargs['timeout'] == 5 for call in opener.open.call_args_list)
+    for error in (urllib.error.URLError(ssl.SSLError()), urllib.error.HTTPError(url, 403, '', None, None)):
+        opener.open.side_effect = error
+        with pytest.raises(urllib.error.URLError):
+            h3.verify_tunnel(tmp_path, 'key', instance)
+    opener.open.side_effect = [io.BytesIO(b'{}')]
+    with pytest.raises(RuntimeError, match='身份'):
+        h3.verify_tunnel(tmp_path, 'key', instance)
+    opener.open.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        h3.check_gateway(h3.GATEWAY, 'key')
 
 
 def test_inspect_clip_decodes_video_and_audio_and_rejects_silent_container(tmp_path):

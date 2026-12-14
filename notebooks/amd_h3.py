@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import ssl
 import subprocess
 import sys
 import sysconfig
@@ -234,6 +235,10 @@ def smoke_test(work, python, key):
             'seconds': round(time.monotonic() - started, 3)}
 
 
+class TunnelUnavailable(RuntimeError):
+    """The cloud host could not reach its own public identity endpoint."""
+
+
 def check_gateway(url, key, instance=None):
     """Require a matching identity before forwarding any bearer token across the tunnel."""
     class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -242,8 +247,17 @@ def check_gateway(url, key, instance=None):
 
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     challenge = secrets.token_hex(16)
-    with opener.open(url + '/identity?challenge=' + challenge, timeout=15) as response:
-        proof = json.loads(response.read(8192))
+    try:
+        with opener.open(url + '/identity?challenge=' + challenge, timeout=5 if instance else 15) as response:
+            proof = json.loads(response.read(8192))
+    except urllib.error.HTTPError as error:
+        if instance and error.code in (500, 502, 503, 504):
+            raise TunnelUnavailable() from error
+        raise
+    except OSError as error:
+        if instance and not isinstance(getattr(error, 'reason', error), ssl.SSLError):
+            raise TunnelUnavailable() from error
+        raise
     if not verify_identity(proof, challenge, 'amd:gpu', key, instance):
         raise RuntimeError('AMD 网关身份校验失败')
     endpoint = url + '/media/capabilities'
@@ -266,14 +280,15 @@ def verify_tunnel(work, key, instance):
     url = json.loads((work / 'tunnel.json').read_text(encoding='utf-8'))['url']
     if not re.fullmatch(r'https://[a-z0-9][a-z0-9.-]*\.(radeon\.firstdg\.ai|trycloudflare\.com)', url):
         raise ValueError('平台返回的公网隧道地址无效')
-    for attempt in range(12):
+    for attempt in range(2):
         try:
             check_gateway(url, key, instance)
-            return url
-        except (OSError, ValueError):
-            if attempt == 11:
-                raise RuntimeError('公网网关未就绪，请检查隧道日志') from None
-            time.sleep(2)
+            return url, True
+        except TunnelUnavailable:
+            if attempt == 0:
+                time.sleep(1)
+    print('云端无法回连公网网关，待本机连接器验证实例身份和访问权限。', flush=True)
+    return url, False
 
 
 def service_ports(work, panel):
@@ -349,16 +364,16 @@ def launch(args, hardware):
             panel_env['KOMA_STUDIO_DB'] = str(work / 'panel-data/studio.sqlite3')
             children.append(start('panel', [str(python), '-m', 'uvicorn', 'panel.panel:app', '--host', '127.0.0.1',
                                             '--port', '8081'], ROOT, panel_env, 'http://127.0.0.1:8081/healthz', work=work))
-        url = GATEWAY
+        url, public_verified = GATEWAY, False
         if args.tunnel:
             children.append(start_tunnel(work))
-            url = verify_tunnel(work, key, instance)
+            url, public_verified = verify_tunnel(work, key, instance)
         receipt = dict(name='AMD Radeon Cloud · MiniMax H3 FL2VA', provider='amd', instance_type='gpu', managed=False,
                        url=url, api_key=key, vram_gb=hardware['vram_gb'], capabilities=['video'], max_concurrency=1,
-                       enabled=True, instance_id=instance)
+                       enabled=True, instance_id=instance, public_verified=public_verified)
         with _publish_connection(work, receipt) as token:
             private_json(work / 'h3-bootstrap.json', dict(phase='ready', workflow=NAME, hardware=hardware,
-                         smoke=smoke, public_verified=args.tunnel, download_connections=args.download_connections))
+                         smoke=smoke, public_verified=public_verified, download_connections=args.download_connections))
             print('部署完成，私有节点文件', work / 'node.json', flush=True)
             return token
     except BaseException:
