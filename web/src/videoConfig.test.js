@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportVideoConfig, importVideoConfig, matchingVideoWorkflows, textToVideoDefaults } from './videoConfig.js';
+import { exportVideoConfig, importVideoConfig, matchingVideoWorkflows, reuseVideoSettings, textToVideoDefaults } from './videoConfig.js';
 
 const form = {
   job_type: 'video', mode: 'ref2v', profile: 'minimax-h3', wf: 'video-workflow',
@@ -29,6 +29,20 @@ test('video workflow selection uses local capabilities, ready status and only na
   assert.deepEqual(matchingVideoWorkflows([workflow, alias], 't2v', 'wan'), []);
   assert.deepEqual(textToVideoDefaults(alias), { width: 832, height: 480, frames: 56, fps: 24, seed: '0', steps: 20 });
   assert.deepEqual(textToVideoDefaults({default_parameters: {steps: 14}}), {width: 512, height: 896, frames: 124, fps: 24, seed: '1', steps: 14});
+});
+
+test('H3 reuse restores gallery dimensions and frame count without stale workflow data', () => {
+  const gallery = {operation: 't2v', media_type: 'video', size: '832x480', frame_count: 56, fps: 24,
+    steps: 12, seed: '18446744073709551615', prompt: 'A boat crosses a lake', wf: 'minimax-h3-t2v',
+    url: '/private/path', bindings: {prompt: 'old'}, route_requirements: {node_id: 'private-node'}};
+  const restored = reuseVideoSettings(gallery);
+  assert.deepEqual(restored, {job_type: 'video', profile: 'minimax-h3', mode: 't2v', wf: gallery.wf,
+    width: 832, height: 480, frames: 56, fps: 24, prompt: gallery.prompt, seed: gallery.seed, steps: 12});
+  assert.deepEqual(reuseVideoSettings({...restored, bindings: {prompt: 'old'}}), restored);
+  const legacy = reuseVideoSettings({operation: 't2v', size: 'bad', frame_count: 12, seed: 0});
+  assert.equal(legacy.width, 512);assert.equal(legacy.height, 896);
+  assert.equal(legacy.frames, 124);assert.equal(legacy.seed, '0');
+  assert.equal(reuseVideoSettings(form), form);
 });
 
 test('video config import rejects invalid envelopes, unknown private fields and unsupported model values', () => {

@@ -1,4 +1,4 @@
-import { getVideoCapabilities, validateVideoRequest } from './videoUtils.js';
+import { getVideoCapabilities, isValidFrameCount, validateVideoRequest } from './videoUtils.js';
 
 const FORMAT = 'koma-video-config';
 const FIELDS = new Set(['profile', 'mode', 'width', 'height', 'frames', 'fps', 'steps', 'cfg_scale', 'vae_tiling', 'offload']);
@@ -12,6 +12,25 @@ export function textToVideoDefaults(workflow) {
     const value = defaults[key] ?? fallback;
     return [key, key === 'seed' ? String(value) : Number(value)];
   }));
+}
+
+/** Gallery results use encoded media metadata. Queue snapshots use generation
+ * parameters. Restore either without persisting source URLs or node settings. */
+export function reuseVideoSettings(item) {
+  if (item?.operation !== 't2v' && item?.mode !== 't2v') return item;
+  const [width, height] = String(item.size || '').split('x').map(Number);
+  const frames = Number(item.frames ?? item.frame_count);
+  const dimension = (value, fallback) => Number.isInteger(value) && value >= 32 && value <= 8192 && value % 32 === 0 ? value : fallback;
+  return {
+    job_type: 'video', profile: 'minimax-h3', mode: 't2v',
+    prompt: String(item.prompt || item.basePrompt || ''), wf: item.wf || '',
+    width: dimension(Number(item.width ?? width), H3_DEFAULTS.width),
+    height: dimension(Number(item.height ?? height), H3_DEFAULTS.height),
+    frames: frames <= 3600 && isValidFrameCount(frames, 'minimax-h3') ? frames : H3_DEFAULTS.frames,
+    fps: H3_DEFAULTS.fps,
+    steps: item.steps ?? H3_DEFAULTS.steps,
+    seed: String(item.seed ?? H3_DEFAULTS.seed),
+  };
 }
 
 export function matchingVideoWorkflows(workflows = [], mode, profile) {

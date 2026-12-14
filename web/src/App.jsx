@@ -32,6 +32,7 @@ import { services } from './externalApi.js';
 import CharacterCards from './components/CharacterCards.jsx';
 import { creativePrompt, normalizeWorkflowForm } from './studioUtils.js';
 import { isVideoMedia } from './mediaUtils.js';
+import { reuseVideoSettings } from './videoConfig.js';
 import QueuePage from './pages/QueuePage.jsx';
 import WorkflowsPage from './pages/WorkflowsPage.jsx';
 import GalleryPage from './pages/GalleryPage.jsx';
@@ -946,9 +947,7 @@ export default function App() {
 
   const handleReuseMetadata = (item) => {
     if (item?.job_type === 'video' || item?.job_type === 'seedvr2' || isVideoMedia(item)) {
-      const reused = item?.operation === 't2v' || item?.mode === 't2v'
-        ? { ...item, job_type: 'video', profile: 'minimax-h3', mode: 't2v', bindings: {} }
-        : item;
+      const reused = reuseVideoSettings(item);
       setMediaIntent({ item: reused, kind: reused.job_type === 'seedvr2' ? 'seedvr2' : 'video', token: Date.now() });
       setCreationMode(item.job_type === 'seedvr2' ? 'seedvr2' : 'video');
       setTab('draw');
