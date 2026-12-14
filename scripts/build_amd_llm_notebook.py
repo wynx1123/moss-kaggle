@@ -42,7 +42,8 @@ def deploy(encoded):
 
     archive = Path.cwd() / ZIP_NAME
     if not os.path.lexists(archive):
-        # Publish a complete file without ever replacing a concurrent upload.
+        # Publish without replacing a concurrent upload. Some mounted filesystems
+        # disable hard links, so fall back to an exclusive create at the target.
         tmp = tempfile.NamedTemporaryFile(dir=archive.parent, delete=False)
         try:
             with tmp:
@@ -51,8 +52,28 @@ def deploy(encoded):
                 os.link(tmp.name, archive)
             except FileExistsError:
                 pass
+            except OSError:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+                try:
+                    descriptor = os.open(archive, flags, 0o600)
+                except FileExistsError:
+                    pass
+                else:
+                    created = os.fstat(descriptor)
+                    try:
+                        with os.fdopen(descriptor, 'wb') as output:
+                            output.write(data)
+                    except BaseException:
+                        try:
+                            current = archive.lstat()
+                            if (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino):
+                                archive.unlink()
+                        except OSError:
+                            pass
+                        raise
         finally:
-            os.unlink(tmp.name)
+            if os.path.lexists(tmp.name):
+                os.unlink(tmp.name)
     info = archive.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or archive.resolve() != archive
             or info.st_size != len(data) or archive.read_bytes() != data):
@@ -63,7 +84,11 @@ def deploy(encoded):
                '--download-connections', '128', '--tunnel']
     with tempfile.NamedTemporaryFile(dir=archive.parent, prefix='koma-amd-', suffix='.log', delete=False) as log:
         print(f'正在部署 {PRESET}，可在当前目录查看私有日志 {Path(log.name).name}', flush=True)
-        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+        try:
+            subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)
+        except subprocess.CalledProcessError:
+            print('部署未完成。详细信息已保留在此目录的私有日志中。确认实例未释放后，可重新运行此单元。')
+            raise
     print(f'部署就绪。请私下下载 koma-amd-{ZIP_SHA256[:12]}/koma-notebook-runtime/node.json')
 
 

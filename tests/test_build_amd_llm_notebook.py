@@ -160,3 +160,51 @@ def test_same_name_conflicts_preserved(upload, tmp_path, monkeypatch, kind):
         assert archive.read_bytes() == original.read_bytes()
     else:
         assert archive.read_bytes() == b'other bundle' and list(tmp_path.iterdir()) == [archive]
+
+
+def test_linkless_filesystem_atomically_publishes_archive(upload, tmp_path, monkeypatch):
+    _, report, cell = upload
+    monkeypatch.chdir(tmp_path)
+    def unsupported_link(source, destination):
+        raise OSError(95, 'hard links are not supported')
+    monkeypatch.setattr(os, 'link', unsupported_link)
+    with patch('subprocess.run') as launch:
+        exec(cell, {})
+    assert launch.call_count == 1
+    archive = tmp_path / builder.ZIP_NAME
+    assert archive.is_file()
+    assert archive.stat().st_nlink == 1
+    assert hashlib.sha256(archive.read_bytes()).hexdigest() == report['bundle_sha256']
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+def test_linkless_publication_race_preserves_other_writer(upload, tmp_path, monkeypatch):
+    _, _, cell = upload
+    monkeypatch.chdir(tmp_path)
+    archive = tmp_path / builder.ZIP_NAME
+    def raced_link(source, destination):
+        raise OSError(95, 'hard links are not supported')
+    real_open = os.open
+    def raced_open(path, flags, *args, **kwargs):
+        if Path(path) == archive and flags & os.O_EXCL:
+            archive.write_bytes(b'other concurrent upload')
+            raise FileExistsError
+        return real_open(path, flags, *args, **kwargs)
+    monkeypatch.setattr(os, 'link', raced_link)
+    monkeypatch.setattr(os, 'open', raced_open)
+    with patch('subprocess.run') as launch, pytest.raises(FileExistsError, match='同名'):
+        exec(cell, {})
+    launch.assert_not_called()
+    assert archive.read_bytes() == b'other concurrent upload'
+
+
+def test_launch_failure_hides_traceback_from_saved_notebook(upload, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with patch('subprocess.run', side_effect=subprocess.CalledProcessError(1, ['private', 'command'])):
+        with pytest.raises(subprocess.CalledProcessError):
+            exec(upload[2], {})
+    visible = capsys.readouterr().out
+    assert '部署未完成' in visible
+    assert '部署就绪' not in visible
+    assert 'node.json' not in visible
+    assert len(list(tmp_path.glob('*.log'))) == 1
