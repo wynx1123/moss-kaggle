@@ -4,6 +4,8 @@
 
 算力池另支持 **魔搭 ModelScope（CPU / NVIDIA / AMD）** 和 **AMD Radeon Cloud** Notebook 渠道，提供启动脚本、连接文件导入、实际显存检测与任务分发。平台开机和销毁由用户在平台操作；接入步骤与平台限制见 [Notebook 渠道指南](docs/NOTEBOOK_CHANNELS.md)。
 
+已有 AMD 实例时，可按 [Qwen3.5 快速部署指南](docs/AMD_QUICKSTART.md) 上传 ZIP、生成公网连接并在 Windows 上双击接入工作台。指南也介绍了 128 路下载、模型测速和 JSON 模板的导入导出。
+
 ## 视频、对话与算力工作台
 
 Phase 5–8 新增视频与 SeedVR2 精修、LLM 对话与分镜联动、CU 预算、角色卡/动态节点表单/作品血缘、多 Colab 节点池、模型缓存、通知和整站 ZIP 迁移。Windows/macOS 启动脚本在 scripts/；Android 构建在 mobile/；独立 LLM Notebook 在 colab/koma_llm.ipynb。实现、用法与尚未完成的真实平台验收见 [逐项核对记录](docs/IMPLEMENTATION_PROGRESS.md)。
