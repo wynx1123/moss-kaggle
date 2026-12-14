@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,12 @@ _REV_RE = re.compile(r'^[A-Za-z0-9_./-]{1,120}$')
 _SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 _SAFE_FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$')
 _MAX_TEMPLATE_FILE_BYTES = 2 * 1024 * 1024
+_PORTABLE_TEMPLATE_FIELDS = (
+    'id', 'title', 'description', 'source', 'sources', 'repo', 'revision', 'revisions',
+    'model', 'recommended_ram_gb', 'recommended_vram_gb', 'context_length',
+    'speculative_type', 'draft_tokens', 'gpu_layers', 'capabilities', 'platforms',
+    'notes', 'files', 'mmproj', 'smoke_tests',
+)
 
 
 def _smoke_image_data_url(width: int = 16, height: int = 16) -> str:
@@ -53,11 +60,13 @@ def _safe_file_entry(raw: dict, *, require_sha: bool = False) -> dict:
     if not isinstance(raw, dict):
         raise ValueError('模板文件项必须为对象')
     raw_name = str(raw.get('filename') or '').strip()
-    if not raw_name or '\\' in raw_name or raw_name.startswith('/'):
+    if (not raw_name or len(raw_name) > 1024 or '\\' in raw_name
+            or raw_name.startswith('/') or any(ord(char) < 32 for char in raw_name)):
         raise ValueError('模板文件名无效：' + raw_name)
+    path_parts = raw_name.split('/')
+    if any(not _SAFE_FILENAME_RE.fullmatch(part) for part in path_parts):
+        raise ValueError('模板文件名只允许安全的相对路径和文件名：' + raw_name)
     posix = PurePosixPath(raw_name)
-    if '..' in posix.parts:
-        raise ValueError('模板文件名不可包含上级路径：' + raw_name)
     basename = posix.name
     if not _SAFE_FILENAME_RE.fullmatch(basename) or not basename.lower().endswith('.gguf'):
         raise ValueError('模板文件必须为有效的 .gguf 文件名：' + raw_name)
@@ -72,8 +81,22 @@ def _safe_file_entry(raw: dict, *, require_sha: bool = False) -> dict:
     entry = {'filename': posix.as_posix(), 'size': size, 'sha256': sha256}
     if raw.get('url'):
         url = str(raw['url']).strip()
-        if not url.startswith('https://'):
-            raise ValueError(f'{basename} 的直链 url 必须使用 HTTPS')
+        try:
+            parsed_url = urlsplit(url)
+            valid_url = (
+                parsed_url.scheme == 'https'
+                and bool(parsed_url.hostname)
+                and parsed_url.username is None
+                and parsed_url.password is None
+                and not parsed_url.query
+                and not parsed_url.fragment
+                and parsed_url.port != 0
+                and not any(ord(char) < 32 or char.isspace() for char in url)
+            )
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            raise ValueError(f'{basename} 的直链 url 必须为不含凭据、查询参数或片段的有效 HTTPS 地址')
         entry['url'] = url
     return entry
 
@@ -262,7 +285,10 @@ def export_template(name_or_path: str | Path, destination: Path | str, *, force:
     if out.exists() and not force:
         raise FileExistsError(f'目标文件已存在（使用 --force 覆盖）：{out}')
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_state(out.parent, out.name, tpl)
+    # Keep exports portable. Runtime-derived fields such as total_bytes and any
+    # private application metadata must not leak into a shared template file.
+    portable = {key: copy.deepcopy(tpl[key]) for key in _PORTABLE_TEMPLATE_FIELDS if key in tpl}
+    save_state(out.parent, out.name, portable)
     return out
 
 

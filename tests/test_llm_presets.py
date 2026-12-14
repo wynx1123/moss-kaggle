@@ -295,6 +295,16 @@ def test_template_catalog_hashes_and_platform_templates_are_valid():
 
 def test_custom_template_export_load_and_validation_rejects_bad_inputs(tmp_path):
     out = llm_presets.export_template('qwen3.5-4b-vision', tmp_path / 'exported.json')
+    exported = json.loads(out.read_text(encoding='utf-8'))
+    assert 'total_bytes' not in exported
+    assert '_custom' not in exported and 'api_key' not in exported
+    source_payload = {**exported, 'total_bytes': 123, '_custom': True,
+                      'api_key': 'must-not-share', 'node_token': 'also-private'}
+    source_file = tmp_path / 'source-with-runtime-fields.json'
+    source_file.write_text(json.dumps(source_payload), encoding='utf-8')
+    shared_file = llm_presets.export_template(source_file, tmp_path / 'shared-template.json')
+    shared_payload = json.loads(shared_file.read_text(encoding='utf-8'))
+    assert not {'total_bytes', '_custom', 'api_key', 'node_token'} & shared_payload.keys()
     loaded = llm_presets.get_template(out, source='hf-mirror', gpu_layers=0, context_length=4096)
     assert loaded['source'] == 'hf-mirror'
     assert loaded['sources'][0] == 'hf-mirror'
@@ -305,12 +315,25 @@ def test_custom_template_export_load_and_validation_rejects_bad_inputs(tmp_path)
 
     for bad in (
         {'id': 'bad-path', 'repo': 'a/b', 'files': [{'filename': '../evil.gguf', 'size': 10}]},
+        {'id': 'bad-path', 'repo': 'a/b', 'files': [{'filename': 'shards/../evil.gguf', 'size': 10}]},
+        {'id': 'bad-path', 'repo': 'a/b', 'files': [{'filename': 'C:/weights.gguf', 'size': 10}]},
+        {'id': 'bad-path', 'repo': 'a/b', 'files': [{'filename': 'shards//weights.gguf', 'size': 10}]},
         {'id': 'bad-ext', 'repo': 'a/b', 'files': [{'filename': 'weights.safetensors', 'size': 10}]},
         {'id': 'bad-sha', 'repo': 'a/b', 'files': [{'filename': 'm.gguf', 'size': 10, 'sha256': 'xyz'}]},
         {'id': 'bad-size', 'repo': 'a/b', 'files': [{'filename': 'm.gguf', 'size': 0}]},
+        {'id': 'bad-url', 'repo': 'a/b', 'sources': ['url'], 'files': [
+            {'filename': 'm.gguf', 'size': 10, 'url': 'https://example.com/model.gguf?token=private'}]},
+        {'id': 'bad-url', 'repo': 'a/b', 'sources': ['url'], 'files': [
+            {'filename': 'm.gguf', 'size': 10, 'url': 'https://user:password@example.com/model.gguf'}]},
     ):
         with pytest.raises(ValueError):
             llm_presets.validate_template(bad)
+
+    nested = {
+        'id': 'nested-shards', 'repo': 'owner/model', 'sources': ['hf-mirror'],
+        'files': [{'filename': 'shards/model-00001-of-00002.gguf', 'size': 10, 'sha256': 'a' * 64}],
+    }
+    assert llm_presets.validate_template(nested)['files'][0]['filename'] == nested['files'][0]['filename']
 
 
 def test_startup_lock_prevents_concurrent_runs_cross_platform(tmp_path):
