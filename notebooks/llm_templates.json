@@ -6,7 +6,7 @@
       "id": "qwen35-35b-a3b-uncensored-q5",
       "verified_platforms": ["amd:gpu"],
       "title": "Qwen3.5-35B-A3B Uncensored · Q5_K_M · 64K · 速度优先",
-      "description": "HauhauCS Aggressive 中文与代码对话，单文件 Q5_K_M，AMD ROCm 全层卸载。实测约 94 tokens/s，基础检查 6/6 通过。",
+      "description": "HauhauCS Aggressive 单文件 Q5_K_M，AMD ROCm 全层卸载。W7900D 实测引擎生成速度约 95–96 tokens/s，3 项基础检查各跑两轮，6/6 通过。",
       "source": "hf-mirror",
       "sources": [
         "hf-mirror",
@@ -28,7 +28,7 @@
         "amd:gpu",
         "local:any"
       ],
-      "notes": "文本模式，单槽，Q8 KV 与 Flash Attention。无审查为权重发布者的版本名称。",
+      "notes": "文本模式，单槽。AMD 显存 ≥47 GiB 且使用 64K 上下文时，Q5 自动启用 Flash Attention、FP16 KV、8 线程、batch 1024 和 ubatch 512。其他环境默认使用 Q8 KV。无审查为权重发布者的版本名称。",
       "files": [
         {
           "filename": "Qwen3.5-35B-A3B-Uncensored-HauhauCS-Aggressive-Q5_K_M.gguf",

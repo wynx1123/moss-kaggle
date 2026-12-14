@@ -176,9 +176,9 @@
           "kind": "llm",
           "verified": true,
           "default_preset": "qwen35-35b-a3b-uncensored-q5",
-          "summary": "HauhauCS Aggressive 在 AMD 实测 Q5_K_M 约 94 tokens/s，Q6_K 约 89 tokens/s。两档均通过 6/6 基础检查。64K 上下文、128 路下载，自检后生成带鉴权的 HTTPS 节点连接码。",
+          "summary": "HauhauCS Aggressive 在 AMD W7900D 上实测引擎生成速度，Q5_K_M 约 95–96 tokens/s，Q6_K 约 89 tokens/s。两档均通过 6/6 基础检查。64K 上下文、128 路下载，自检后生成带鉴权的 HTTPS 节点连接码。",
           "entrypoint": "notebooks/bootstrap.py",
-          "notes": "默认 Q5_K_M 已通过公网验证。未授权请求返回 401，授权后可查询模型并完成推理。可切换 Q6_K 以保留更高量化精度。请只分享模型模板，连接码和节点文件含密钥。",
+          "notes": "AMD 显存 ≥47 GiB 时，64K Q5 自动启用 Flash Attention、FP16 KV、8 线程、batch 1024 和 ubatch 512。其他环境默认使用 Q8 KV。默认 Q5_K_M 已通过公网验证。未授权请求返回 401，授权后可查询模型并完成推理。可切换 Q6_K 以保留更高量化精度。请只分享模型模板，连接码和节点文件含密钥。",
           "default_options": {
             "autoSync": true,
             "tunnel": true,
