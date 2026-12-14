@@ -6,8 +6,10 @@ No platform cookies or account tokens are needed by this gateway.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import configparser
+import concurrent.futures
 import importlib.metadata
 import json
 import os
@@ -156,6 +158,25 @@ def _setup_already_ready(work: Path) -> bool:
         return json.loads(state_file.read_text(encoding='utf-8')).get('status') == 'ready'
     except (OSError, ValueError, TypeError):
         return False
+
+
+async def _prepare_amd_llm_parallel(work, env, backend, name_or_path, **kwargs):
+    """On a cold AMD workspace overlap the build with the usual verified download."""
+    from colab.start_llm import install
+
+    # Wait for the build even when a download fails. The startup lock must not
+    # be released while a worker can still modify the shared build directory.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix='koma-llama-build') as pool:
+        build = asyncio.wrap_future(pool.submit(install, work, backend=backend, env=env.copy()))
+        download = asyncio.create_task(prepare(name_or_path, Path(env['KOMA_MODEL_CACHE']), work, **kwargs))
+        try:
+            executable, config = await asyncio.gather(build, download)
+        finally:
+            if not download.done():
+                download.cancel()
+                await asyncio.gather(download, return_exceptions=True)
+    env['KOMA_LLAMA_SERVER'] = str(executable)
+    return config
 
 
 def main(argv=None):
@@ -307,6 +328,7 @@ def _run(args):
             env['KOMA_SETUP_SKIP_INSTALL'] = '1'
         subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
+    parallel_amd_setup = False
     if args.with_llm:
         if preset_ref:
             env['KOMA_LLAMA_SOURCE'] = 'pypi'
@@ -322,35 +344,38 @@ def _run(args):
         existing_llama = (env.get('KOMA_LLAMA_SERVER') or '').strip()
         if existing_llama and Path(existing_llama).is_file():
             env['KOMA_LLAMA_SERVER'] = existing_llama
+        elif (args.provider == 'amd' and args.llm_only and preset_ref
+              and not (work / 'llama.cpp/build/bin/llama-server').is_file()):
+            parallel_amd_setup = True
         else:
+            # The installer verifies the revision before reusing a local binary.
             from colab.start_llm import install
             env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend'], env=env))
-    env.update(COMFY_URL=comfy_url, COMFY_URLS=comfy_url, KOMA_COMFY_ROOT=str(work / 'ComfyUI'),
-        KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
-        KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',
-        KOMA_KERNEL=args.provider + ':' + args.instance_type,
-        KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
-        KOMA_MODEL_CACHE=env.get('KOMA_MODEL_CACHE') or str(work / 'model-cache'), KOMA_EDGE_JOBS_DIR=str(work / 'jobs'),
-        KOMA_UPSCALE='0', KOMA_LORA='', KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1',
-        KOMA_SAMPLER='euler', KOMA_SCHEDULER='simple')
-    env.setdefault('KOMA_TIMEOUT', '1800')
+    env['KOMA_MODEL_CACHE'] = env.get('KOMA_MODEL_CACHE') or str(work / 'model-cache')
     llm_config = None
     active_tpl = None
     if preset_ref:
-        import asyncio
         active_tpl = get_template(
             preset_ref,
             source=args.llm_source,
             gpu_layers=0 if hardware['backend'] == 'cpu' else None,
         )
-        llm_config = asyncio.run(prepare(
-            preset_ref,
-            Path(env['KOMA_MODEL_CACHE']),
-            work,
-            connections=args.download_connections,
-            source=args.llm_source,
-            template=active_tpl,
-        ))
+        options = dict(connections=args.download_connections, source=args.llm_source, template=active_tpl)
+        if parallel_amd_setup:
+            llm_config = asyncio.run(_prepare_amd_llm_parallel(
+                work, env, channel['backend'], preset_ref, **options,
+            ))
+        else:
+            llm_config = asyncio.run(prepare(preset_ref, Path(env['KOMA_MODEL_CACHE']), work, **options))
+    env.update(COMFY_URL=comfy_url, COMFY_URLS=comfy_url, KOMA_COMFY_ROOT=str(work / 'ComfyUI'),
+        KOMA_COMFY_PID_FILE=str(work / 'comfy.pid'), KOMA_COMFY_LOG=str(work / 'comfy.log'),
+        KOMA_API_KEY=access['api_key'], KOMA_ENABLE_JOBS='1',
+        KOMA_KERNEL=args.provider + ':' + args.instance_type,
+        KOMA_OUT_DIR=str(work / 'api_out'), KOMA_WF_DIR=str(work / 'workflows'),
+        KOMA_EDGE_JOBS_DIR=str(work / 'jobs'),
+        KOMA_UPSCALE='0', KOMA_LORA='', KOMA_DEFAULT_STEPS='8', KOMA_DEFAULT_CFG='1',
+        KOMA_SAMPLER='euler', KOMA_SCHEDULER='simple')
+    env.setdefault('KOMA_TIMEOUT', '1800')
     if args.builtin_models:
         env.update(KOMA_UNET=models['unet'], KOMA_CLIP=models['clip'], KOMA_VAE=models['vae'],
                    KOMA_TURBO_LORA=models['turbo'])
