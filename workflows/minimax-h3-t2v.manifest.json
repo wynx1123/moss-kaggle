@@ -39,6 +39,10 @@
         "pytorch": "2.10.0",
         "text_encoder": "gpu",
         "reserve_vram_gb": 4,
+        "preview_render": {
+          "width": 512, "height": 640, "frames": 73, "fps": 24, "steps": 12,
+          "comfyui_seconds": 111.92, "video_codec": "h264", "audio_codec": "aac"
+        },
         "default_render": {
           "width": 512, "height": 896, "frames": 124, "fps": 24, "steps": 20,
           "comfyui_seconds": 637, "video_codec": "h264", "audio_codec": "aac"
@@ -66,7 +70,7 @@
   },
   "notes": [
     "Weight byte totals exclude runtime allocations, work buffers and video decoding overhead. They are not GPU-memory requirements.",
-    "Only FL2VA INT8 ConvRot was tested on AMD. Timing covers one ComfyUI render, excluding setup, weight downloads and transfer to Studio. Run the included smoke test on each new machine.",
+    "Only FL2VA INT8 ConvRot was tested on AMD. Each time covers a single ComfyUI render with a different prompt, excluding setup, weight downloads and transfer to Studio. Run the included smoke test on each new machine.",
     "The upstream model repository declares license metadata as 'other'; review upstream terms before redistribution."
   ]
 }
