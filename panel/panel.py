@@ -37,6 +37,7 @@ import re
 import struct
 import secrets
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -2936,28 +2937,57 @@ async def api_video_validate(req: Request):
         return JSONResponse({'ok': False, 'error': exc.message}, status_code=exc.status, headers=headers)
 
 
+def _transient_video_get_error(error):
+    # httpx wraps TLS verification errors in ConnectError via the transport.
+    cause = error
+    while cause is not None:
+        if isinstance(cause, ssl.SSLError):
+            return False
+        cause = cause.__cause__
+    return isinstance(error, (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError))
+
+
 def _video_node_json(node_id, path, limit):
     url, headers, node = STUDIO.gateway(node_id=node_id)
     if node and (not node.get('enabled', True) or 'video' not in node.get('capabilities', [])):
         raise StudioError(409, '所选节点未启用视频生成')
-    try:
-        with httpx.Client(timeout=12, follow_redirects=False) as client:
-            with client.stream('GET', url.rstrip('/') + path, headers=headers) as response:
-                if response.status_code != 200:
-                    raise QueueError(404 if response.status_code == 404 else 502, '节点未返回所需的视频配置')
-                data = bytearray()
-                for chunk in response.iter_bytes(65536):
-                    if len(data) + len(chunk) > limit:
-                        raise QueueError(502, '节点视频配置超过大小限制')
-                    data.extend(chunk)
-        payload = json.loads(data)
-        if not isinstance(payload, dict):
-            raise ValueError
-        return payload
-    except QueueError:
-        raise
-    except (httpx.HTTPError, ValueError, RecursionError):
-        raise QueueError(502, '节点视频配置暂不可用') from None
+    # Both Studio requests have a 20 s timeout. Only retry these read-only
+    # lookups, keeping the same node and credentials on each attempt.
+    deadline = time.monotonic() + 15
+    with httpx.Client(follow_redirects=False) as client:
+        for delay in (0, .25, .75):
+            if delay:
+                time.sleep(delay)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            timeout = httpx.Timeout(min(6, remaining), connect=min(3, remaining))
+            try:
+                with client.stream('GET', url.rstrip('/') + path, headers=headers, timeout=timeout) as response:
+                    if response.status_code in (408, 502, 503, 504):
+                        continue
+                    if response.status_code != 200:
+                        raise QueueError(404 if response.status_code == 404 else 502, '节点未返回所需的视频配置')
+                    data = bytearray()
+                    for chunk in response.iter_bytes(65536):
+                        if time.monotonic() >= deadline:
+                            raise QueueError(502, '节点视频配置暂不可用')
+                        if len(data) + len(chunk) > limit:
+                            raise QueueError(502, '节点视频配置超过大小限制')
+                        data.extend(chunk)
+                payload = json.loads(data)
+                if not isinstance(payload, dict):
+                    raise ValueError
+                return payload
+            except httpx.HTTPError as exc:
+                if _transient_video_get_error(exc):
+                    continue
+                break
+            except QueueError:
+                raise
+            except (ValueError, RecursionError):
+                break
+    raise QueueError(502, '节点视频配置暂不可用')
 
 
 def _queue_workflow(snapshot):

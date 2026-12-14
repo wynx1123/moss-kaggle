@@ -5,8 +5,10 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import ssl
 import struct
 import threading
+from types import SimpleNamespace
 import urllib.parse
 import zipfile
 
@@ -492,6 +494,81 @@ def test_h3_selected_gpu_supplies_capabilities_and_frozen_video_without_primary(
     receipt_id = hashlib.sha256(first['id'].encode()).hexdigest()[:32]
     assert calls == ['/media/capabilities', '/workflow/export/local-h3', '/health', '/koma-jobs',
                      '/koma-jobs/' + receipt_id, '/files/' + MP4_NAME]
+
+
+def test_h3_node_reads_retry_transient_failures_before_enqueuing_once(studio_env, monkeypatch):
+    panel, client = studio_env
+    selected = node(panel.STUDIO.store, url='https://video.example', capabilities=['video'])
+    snapshot = {**H3_SNAPSHOT, 'route_requirements': {'node_id': selected['id'], 'mode': 'video'}}
+    bundle = json.loads((FIXTURES.parents[1] / 'workflows/minimax-h3-t2v.json').read_text(encoding='utf-8'))
+    delays, calls = [], []
+    monkeypatch.setattr(panel, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=delays.append, time=panel.time.time))
+
+    class Interrupted(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'x' * 65536
+            raise httpx.RemoteProtocolError('disconnected during export')
+
+    def handler(request):
+        assert request.method == 'GET' and request.url.host == 'video.example'
+        assert request.headers['authorization'] == 'Bearer private-test-key'
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            raise httpx.ConnectError('cold tunnel')
+        if len(calls) == 2:
+            return httpx.Response(503)
+        if len(calls) == 3:
+            return httpx.Response(200, json={'available': True})
+        if len(calls) == 4:
+            return httpx.Response(200, stream=Interrupted())
+        return httpx.Response(200, json=bundle)
+
+    mock_http(monkeypatch, handler)
+    assert client.get('/api/video/capabilities?node_id=' + selected['id']).json() == {'available': True}
+    result = client.post('/api/queue', json=snapshot)
+    assert result.status_code == 200, result.text
+    job, = panel.QUEUE_STORE.list_jobs()['items']
+    assert job['snapshot']['workflow_bundle'] == bundle
+    assert calls == ['/media/capabilities'] * 3 + ['/workflow/export/local-h3'] * 2
+    assert delays == [.25, .75, .25]
+
+
+@pytest.mark.parametrize('elapsed, attempts', [(0, 3), (15, 1)])
+def test_h3_capability_retry_limits_and_sanitizes_errors(media_env, monkeypatch, elapsed, attempts):
+    panel, client = media_env
+    monkeypatch.setitem(panel.STATE, 'url', 'https://owned.example')
+    calls = []
+    monkeypatch.setattr(panel, 'time', SimpleNamespace(monotonic=lambda: len(calls) * elapsed,
+                                                       sleep=lambda _: None, time=panel.time.time))
+
+    def handler(request):
+        calls.append(request.url.path)
+        raise httpx.ReadTimeout('private upstream details')
+
+    mock_http(monkeypatch, handler)
+    response = client.get('/api/video/capabilities')
+    assert response.status_code == 502 and 'private' not in response.text
+    assert calls == ['/media/capabilities'] * attempts
+
+
+@pytest.mark.parametrize('failure', [401, 403, 404, 429, 500, 'tls', 'invalid', 'oversized'])
+def test_h3_capabilities_do_not_retry_permanent_errors(media_env, monkeypatch, failure):
+    panel, client = media_env
+    monkeypatch.setitem(panel.STATE, 'url', 'https://owned.example')
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if failure == 'tls':
+            raise httpx.ConnectError('private details') from ssl.SSLCertVerificationError('invalid certificate')
+        if failure == 'oversized':
+            return httpx.Response(200, content=b'x' * 65537)
+        return httpx.Response(200 if failure == 'invalid' else failure, text='private details')
+
+    mock_http(monkeypatch, handler)
+    response = client.get('/api/video/capabilities')
+    assert response.status_code == (404 if failure == 404 else 502)
+    assert 'private' not in response.text and calls == ['/media/capabilities']
 
 
 def test_h3_node_failures_do_not_fall_back_or_accept_client_workflows(studio_env, monkeypatch):
