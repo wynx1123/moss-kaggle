@@ -232,8 +232,8 @@ function ModelSearch({ catalog, update }) {
       if (!live.current) return;
       if (!data?.items?.length) throw new Error('没找到公开的 GGUF 对话模型，请换个名称或粘贴模型链接。');
       update(data.direct ? { query, repo: data.items[0].repo } : { query, items: data.items });
-    } catch (failure) { setError(failure.message); }
-    finally { setPending(false); }
+    } catch (failure) { if (live.current) setError(failure.message); }
+    finally { if (live.current) setPending(false); }
   };
   return <section className="md-stack" aria-label="搜索对话模型">
     <form className="md-input-row" onSubmit={search}>
@@ -381,7 +381,7 @@ export default function ModelDeployDialog({ initialTarget, nodes, status, onClos
   const node = targets.find(item => item.id === target.id && (!target.provider || item.provider === target.provider));
   useEffect(() => {
     const element = dialog.current;
-    element.showModal();
+    if (!element.open) element.showModal();
     return () => element.close();
   }, []);
   const close = () => { rememberDeployment(null); onClose(); };

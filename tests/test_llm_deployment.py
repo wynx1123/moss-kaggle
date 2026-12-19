@@ -240,3 +240,51 @@ def test_require_auth_and_pinned_single_file(node):
                 assert (await api.request(method, route, json={})).status_code == 401
             assert not node.commands and not node.requests
     asyncio.run(exercise())
+
+
+def test_download_does_not_hold_cache_lock_and_still_blocks_same_destination(node):
+    async def exercise():
+        node.hold = True
+        other = node.cache.root / 'other.safetensors'
+        other.write_bytes(b'unrelated')
+        other_sha = hashlib.sha256(b'unrelated').hexdigest()
+        node.manager.deployment.submit(REQUEST)
+        await asyncio.wait_for(node.entered.wait(), timeout=3)
+        assert not node.cache.lock.locked()
+        fetched = await asyncio.wait_for(
+            node.cache.fetch({'source': 'local', 'filename': 'other.safetensors', 'sha256': other_sha}),
+            timeout=2,
+        )
+        assert fetched['cached'] is True
+        same_dest = f'gguf/{REQUEST["sha256"]}/chat.gguf'
+        with pytest.raises(model_cache.CacheError, match='同名模型正在下载'):
+            await node.cache.fetch({'source': 'local', 'filename': same_dest, 'sha256': REQUEST['sha256']})
+        other.unlink()
+        node.resume.set()
+        await node.manager.deployment.task
+        assert node.manager.deployment.status()['state'] == 'ready'
+    asyncio.run(exercise())
+
+
+def test_rollback_failure_preserves_original_deployment_error(node, monkeypatch):
+    async def exercise():
+        node.answer = '   '
+        original_start = node.manager.start
+        calls = 0
+
+        async def flaky_start(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise llm_runtime.LLMError('恢复旧模型失败')
+            return await original_start(*args, **kwargs)
+
+        monkeypatch.setattr(node.manager, 'start', flaky_start)
+        node.manager.deployment.submit(REQUEST)
+        await node.manager.deployment.task
+        done = node.manager.deployment.status()
+        assert done['state'] == 'failed'
+        assert done['rollback'] == 'failed'
+        assert '自检' in done['error']
+        assert '恢复旧模型失败' not in done['error']
+    asyncio.run(exercise())

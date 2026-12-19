@@ -510,3 +510,16 @@ def test_cli_list_show_and_export(tmp_path, capsys):
     target = tmp_path / 'out.json'
     assert llm_presets.main(['export', 'qwen3.5-4b-vision', str(target)]) == 0
     assert Path(capsys.readouterr().out.strip()).is_file()
+
+
+def test_strata_template_preserves_engine_and_rejects_llama_speculative(tmp_path):
+    tpl = llm_presets.get_template('qwen4-35b-a3b-rp-uncensored-q5-strata')
+    assert tpl['engine'] == 'strata'
+    assert tpl['speculative_type'] == 'none'
+    exported = llm_presets.export_template('qwen4-35b-a3b-rp-uncensored-q5-strata', tmp_path / 'strata.json')
+    assert llm_presets.get_template(exported) == tpl
+    with pytest.raises(ValueError, match='Strata'):
+        llm_presets.validate_template({**tpl, 'speculative_type': 'draft-mtp'})
+    with pytest.raises(ValueError, match='引擎'):
+        llm_presets.validate_template({**tpl, 'engine': 'unknown'})
+

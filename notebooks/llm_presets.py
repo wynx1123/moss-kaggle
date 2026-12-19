@@ -37,7 +37,7 @@ _MAX_TEMPLATE_FILE_BYTES = 2 * 1024 * 1024
 _PORTABLE_TEMPLATE_FIELDS = (
     'id', 'title', 'description', 'source', 'sources', 'repo', 'revision', 'revisions',
     'model', 'recommended_ram_gb', 'recommended_vram_gb', 'context_length',
-    'speculative_type', 'draft_tokens', 'gpu_layers', 'capabilities', 'platforms',
+    'engine', 'speculative_type', 'draft_tokens', 'gpu_layers', 'capabilities', 'platforms',
     'notes', 'files', 'mmproj', 'smoke_tests',
 )
 
@@ -178,10 +178,15 @@ def validate_template(raw: dict, *, template_id: str | None = None, require_sha:
         smoke_tests = list(smoke)
 
     total_bytes = sum(item['size'] for item in files) + (mmproj['size'] if mmproj else 0)
+    engine = raw.get('engine', 'llama.cpp')
+    if engine not in ('llama.cpp', 'strata'):
+        raise ValueError('模板引擎仅支持 llama.cpp / strata')
     speculative_type = raw.get('speculative_type', 'none')
     draft_tokens = raw.get('draft_tokens', 3)
     if speculative_type not in ('none', 'draft-mtp'):
         raise ValueError('模板投机解码仅支持 none / draft-mtp')
+    if engine == 'strata' and speculative_type != 'none':
+        raise ValueError('Strata 引擎由内置预测头管理投机解码，speculative_type 必须为 none')
     if type(draft_tokens) is not int or not 1 <= draft_tokens <= 8:
         raise ValueError('模板 draft_tokens 必须为 1–8 的整数')
     return {
@@ -197,6 +202,7 @@ def validate_template(raw: dict, *, template_id: str | None = None, require_sha:
         'recommended_ram_gb': ram_gb,
         'recommended_vram_gb': vram_gb,
         'context_length': ctx,
+        'engine': engine,
         'speculative_type': speculative_type,
         'draft_tokens': draft_tokens,
         'gpu_layers': layers,
@@ -514,6 +520,7 @@ async def prepare(
         'sha256': primary['sha256'] or primary_done.get('sha256', ''),
         'size': primary['size'],
         'context_length': tpl['context_length'],
+        'engine': tpl.get('engine', 'llama.cpp'),
         'speculative_type': tpl.get('speculative_type', 'none'),
         'draft_tokens': tpl.get('draft_tokens', 3),
         'gpu_layers': tpl['gpu_layers'],
@@ -627,9 +634,11 @@ def _activate(name, config, work, url, key, smoke_tests, skip_smoke, results):
             })
             if not valid:
                 raise RuntimeError('模型自检未通过：' + label)
-        if config.get('speculative_type') == 'draft-mtp' and not any(
-            (item.get('timings') or {}).get('draft_n_accepted', 0) > 0 for item in results
-        ):
+        if (config.get('speculative_type') == 'draft-mtp'
+                and config.get('engine', 'llama.cpp') != 'strata'
+                and not any(
+                    (item.get('timings') or {}).get('draft_n_accepted', 0) > 0 for item in results
+                )):
             raise RuntimeError('MTP 自检未检测到已接受的草拟 token，请检查引擎和模型预测头')
     save_state(work, 'llm-smoke.json', {'preset': name, 'phase': 'ready', 'results': results})
     return results

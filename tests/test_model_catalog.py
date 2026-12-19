@@ -149,3 +149,15 @@ def test_clear_error_when_both_sources_fail_or_repo_is_restricted(network):
     with pytest.raises(ValueError, match='下载源'):
         asyncio.run(catalog.model_options(REPO, 'https://other.invalid'))
     assert len(requests) == 3
+
+
+def test_primary_403_falls_back_to_mirror_before_reporting_restricted(network):
+    requests, responses = network
+    responses.extend([httpx.Response(403), httpx.Response(200, json=metadata(weight('model-Q5_K_M.gguf')))])
+    options = asyncio.run(catalog.model_options(REPO, 'hf-mirror'))
+    assert [r.url.host for r in requests] == ['huggingface.co', 'hf-mirror.com']
+    assert options['files'][0]['filename'] == 'model-Q5_K_M.gguf'
+    catalog._CATALOG.clear()
+    responses.extend([httpx.Response(403), httpx.Response(403)])
+    with pytest.raises(ValueError, match='公开模型'):
+        asyncio.run(catalog.model_options(REPO, 'hf'))

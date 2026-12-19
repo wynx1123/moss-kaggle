@@ -13,7 +13,7 @@ const SHA256 = /^[a-fA-F0-9]{64}$/;
 const SOURCES = new Set(['modelscope', 'hf-mirror', 'huggingface', 'url']);
 const TEMPLATE_FIELDS = [
   'id', 'title', 'description', 'source', 'sources', 'repo', 'revision', 'revisions', 'model',
-  'recommended_ram_gb', 'recommended_vram_gb', 'context_length', 'speculative_type', 'draft_tokens',
+  'recommended_ram_gb', 'recommended_vram_gb', 'context_length', 'engine', 'speculative_type', 'draft_tokens',
   'gpu_layers', 'capabilities', 'platforms', 'notes', 'files', 'mmproj', 'smoke_tests',
 ];
 
@@ -95,8 +95,11 @@ function normalizeOne(raw, fallbackId) {
   const draftTokens = integer(raw.draft_tokens, 3, 1, 8, 'draft_tokens');
   const ram = integer(raw.recommended_ram_gb, 8, 0, 4096, 'recommended_ram_gb');
   const vram = integer(raw.recommended_vram_gb, 0, 0, 4096, 'recommended_vram_gb');
+  const engine = raw.engine || 'llama.cpp';
+  if (!['llama.cpp', 'strata'].includes(engine)) throw new Error('模板引擎仅支持 llama.cpp / strata');
   const speculativeType = raw.speculative_type || 'none';
   if (!['none', 'draft-mtp'].includes(speculativeType)) throw new Error('模板投机解码仅支持 none / draft-mtp');
+  if (engine === 'strata' && speculativeType !== 'none') throw new Error('Strata 引擎不支持 llama.cpp 投机解码选项');
   const capabilities = raw.capabilities == null ? (mmproj ? ['chat', 'vision'] : ['chat']) : stringArray(raw.capabilities, 'capabilities');
   const platforms = raw.platforms == null || (Array.isArray(raw.platforms) && !raw.platforms.length)
     ? ['modelscope:cpu', 'modelscope:gpu', 'amd:gpu', 'local:any'] : stringArray(raw.platforms, 'platforms');
@@ -118,7 +121,7 @@ function normalizeOne(raw, fallbackId) {
   return {
     id, title, description, source: sources[0], sources, repo, revision, revisions, model,
     recommended_ram_gb: ram, recommended_vram_gb: vram, context_length: context,
-    speculative_type: speculativeType, draft_tokens: draftTokens, gpu_layers: gpuLayers,
+    engine, speculative_type: speculativeType, draft_tokens: draftTokens, gpu_layers: gpuLayers,
     capabilities, platforms, notes, files, mmproj,
     smoke_tests: smokeTests,
   };

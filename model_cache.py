@@ -451,6 +451,7 @@ class ModelCache:
         self.downloads: dict[str, dict] = {}
         self._download_tasks: dict[str, asyncio.Task] = {}
         self._fetch_destination = None
+        self._staging_destinations: set[Path] = set()
         self.fingerprints = {}
         fingerprints_path = self.root / '_fingerprints.json'
         if fingerprints_path.is_file():
@@ -608,9 +609,9 @@ class ModelCache:
         return {'deleted': deleted, **self.status()}
 
     def _check_download_conflict(self, destination):
-        if self._fetch_destination == destination or any(
+        if (self._fetch_destination == destination or destination in self._staging_destinations or any(
                 not task.done() and (self.root / self.downloads[key]['basename']).resolve() == destination
-                for key, task in self._download_tasks.items()):
+                for key, task in self._download_tasks.items())):
             raise CacheError('同名模型正在下载，请等待完成或取消原任务')
 
     def _in_use(self, path):
@@ -639,8 +640,10 @@ class ModelCache:
             if total != size or await asyncio.to_thread(digest, partial) != spec['sha256']:
                 raise CacheError('模型大小或 SHA256 校验失败，请重新选择版本')
             self._check_gguf(partial)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            partial.replace(destination)
+            async with self.lock:
+                self._check_writable(destination)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                partial.replace(destination)
         except CacheError:
             transfer.discard()
             raise
@@ -657,8 +660,10 @@ class ModelCache:
         if len(fallback) > 240:
             fallback = f'gguf/{sha}.gguf'
         names = dict.fromkeys([spec['filename'], spec['basename'], fallback])
+        destination = None
+        candidates = []
+        candidate_guards = set()
         async with self.lock:
-            destination = None
             for name in names:
                 path, _ = self.validate({'name': name, 'size': size, 'sha256': sha})
                 if not path.exists():
@@ -668,30 +673,41 @@ class ModelCache:
                 if not path.is_file() or path.stat().st_size != size:
                     continue
                 self._check_download_conflict(path)
-                self._fetch_destination = path
-                try:
+                candidates.append(path)
+            self._staging_destinations.update(candidates)
+            candidate_guards = {str(path) for path in candidates} - self._reserved
+            self._reserved.update(candidate_guards)
+        try:
+            try:
+                for path in candidates:
                     progress.update(phase='verifying', speed_bps=0)
                     if await asyncio.to_thread(digest, path) == sha:
                         self._check_gguf(path)
                         destination = path
                         progress['cached'] = True
                         break
-                finally:
-                    self._fetch_destination = None
+            finally:
+                self._staging_destinations.difference_update(candidates)
             if not destination:
                 raise CacheError('同名缓存文件与模型不匹配，请检查缓存后重试')
             if not progress.get('cached'):
-                self._check_download_conflict(destination)
-                self._check_writable(destination)
-                self._fetch_destination = destination
+                async with self.lock:
+                    self._check_download_conflict(destination)
+                    self._check_writable(destination)
+                    self._staging_destinations.add(destination)
                 try:
                     await self._download_gguf(spec, size, progress, destination)
                 finally:
-                    self._fetch_destination = None
-            os.utime(destination, None)
-            progress.update(downloaded_bytes=size, speed_bps=0, phase='verified')
-            reserved = (self.protected | {str(destination)}) - self._reserved
-            self._reserved.update(reserved)
+                    self._staging_destinations.discard(destination)
+            async with self.lock:
+                os.utime(destination, None)
+                progress.update(downloaded_bytes=size, speed_bps=0, phase='verified')
+                reserved = (self.protected | {str(destination)}) - (self._reserved - candidate_guards)
+                self._reserved.difference_update(candidate_guards)
+                candidate_guards.clear()
+                self._reserved.update(reserved)
+        finally:
+            self._reserved.difference_update(candidate_guards)
         try:
             yield destination
         finally:

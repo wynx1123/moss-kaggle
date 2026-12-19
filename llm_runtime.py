@@ -559,11 +559,14 @@ class ModelDeployment:
             self.job.update(state='ready', answer=answer, rollback='none')
         except Exception:
             self.job.update(rollback='failed', state='starting')
-            await manager.stop()
-            manager.configure(previous, persist=False)
-            if was_running:
-                await manager.start()
-            self.job['rollback'] = 'restored' if was_running else 'none'
+            try:
+                await manager.stop()
+                manager.configure(previous, persist=False)
+                if was_running:
+                    await manager.start()
+                self.job['rollback'] = 'restored' if was_running else 'none'
+            except Exception:
+                self.job['rollback'] = 'failed'
             raise
 
     @staticmethod

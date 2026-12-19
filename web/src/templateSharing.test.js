@@ -43,7 +43,10 @@ test('import validates each path segment, SHA, URL, source, resources and vision
   invalidFile({ sha256: 'a' });
   invalidFile({ size: -1 });
   for (const patch of [{ sources: ['url'] }, { sources: ['unsafe'] }, { id: 'x; echo' }, { draft_tokens: 10 },
-    { gpu_layers: 1000 }, { context_length: -1 }, { smoke_tests: ['vision'] }, { platforms: ['unknown:abc'] }]) invalid(patch);
+    { gpu_layers: 1000 }, { context_length: -1 }, { smoke_tests: ['vision'] }, { platforms: ['unknown:abc'] },
+    { engine: 'invalid' }, { engine: 'strata', speculative_type: 'draft-mtp' }]) invalid(patch);
+  const [strata] = normalizeImportedTemplates({ ...model, engine: 'strata' });
+  assert.equal(templateForExport(strata).engine, 'strata');
 });
 
 test('multi-model imports retain every item, reject duplicate IDs and isolate bad local storage entries', t => {

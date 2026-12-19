@@ -38,7 +38,7 @@
         "math"
       ],
       "engine": "strata",
-      "speculative_type": "draft-mtp",
+      "speculative_type": "none",
       "draft_tokens": 3
     },
     "qwen4-35b-a3b-rp-uncensored-q5": {

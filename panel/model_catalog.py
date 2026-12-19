@@ -53,12 +53,16 @@ def _repo(value):
 
 async def _query(path, params):
     """Trust the official fingerprint first, even when the node downloads via a mirror."""
+    restricted = False
     async with httpx.AsyncClient(timeout=7, follow_redirects=False) as client:
         for host in _HOSTS:
             try:
                 response = await client.get(f'https://{host}/api/models{path}', params=params)
-                if response.status_code in (401, 403, 404):
+                if response.status_code in (401, 404):
                     raise ValueError('找不到公开模型，请检查仓库名或选择无需授权的模型')
+                if response.status_code == 403:
+                    restricted = True
+                    continue
                 response.raise_for_status()
                 try:
                     result = response.json()
@@ -68,6 +72,8 @@ async def _query(path, params):
                     return result
             except httpx.HTTPError:
                 continue
+    if restricted:
+        raise ValueError('找不到公开模型，请检查仓库名或选择无需授权的模型')
     raise ValueError('暂时无法连接 Hugging Face 和镜像，请稍后重试')
 
 
