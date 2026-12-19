@@ -95,7 +95,7 @@ export function initServers(native, run) {
   manage.addEventListener('click', () => {
     renderList();
     showDialog(manager);
-    list.querySelector('[aria-current="true"]').focus();
+    list.querySelector('[aria-current="true"]')?.focus();
   });
 
   function showEditor() {

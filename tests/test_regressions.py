@@ -46,6 +46,7 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setenv("KOMA_OUT_DIR", str(tmp_path / "out"))
     monkeypatch.setenv("KOMA_WF_DIR", str(tmp_path / "wf"))
     monkeypatch.setenv("KOMA_GALLERY_DB", str(tmp_path / "gallery.sqlite3"))
+    monkeypatch.setenv("ARTIST_LIBRARY_DB", str(tmp_path / "artists.sqlite3"))
     monkeypatch.setenv("KOMA_IMAGE_CACHE", str(tmp_path / "images"))
     monkeypatch.setenv("KOMA_KERNEL", KERNEL)
     monkeypatch.setenv("KOMA_INSTANCE_ID", INSTANCE)
@@ -74,9 +75,11 @@ def services(tmp_path, monkeypatch):
     monkeypatch.setattr(panel, 'POWER', PowerStore(tmp_path / 'power.json', KERNEL))
     from panel.workflow_library import WorkflowLibrary
     monkeypatch.setattr(panel, "WORKFLOW_LIBRARY", WorkflowLibrary(tmp_path / "library.json", lambda *a: {"names": []}))
+    from panel.artist_library import ArtistLibrary
     from panel.gallery_library import GalleryLibrary
     from panel.image_cache import ImageCache
     from panel.queue_store import QueueStore
+    monkeypatch.setattr(panel, "ARTIST_LIBRARY", ArtistLibrary(tmp_path / "artists.sqlite3"))
     monkeypatch.setattr(panel, "GALLERY_LIBRARY", GalleryLibrary(tmp_path / "gallery.sqlite3"))
     monkeypatch.setattr(panel, "IMAGE_CACHE", ImageCache(tmp_path / "images"))
     monkeypatch.setattr(panel, "QUEUE_STORE", QueueStore(tmp_path / "queue.sqlite3"))
