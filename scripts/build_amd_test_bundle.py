@@ -37,7 +37,7 @@ FILES = (
     'notebooks/llm_templates.json', 'notebooks/platform_templates.json',
     'panel/__init__.py', 'panel/artist_library.py', 'panel/civitai.py', 'panel/civitai_archive.json', 'panel/cloud_gallery.py',
     'panel/colab_control.py', 'panel/colab_oauth.py', 'panel/engine_setup.py',
-    'panel/gallery_library.py', 'panel/image_cache.py', 'panel/media_cache.py',
+    'panel/gallery_library.py', 'panel/image_cache.py', 'panel/media_cache.py', 'panel/model_catalog.py',
     'panel/panel.py', 'panel/queue_store.py', 'panel/studio.py', 'panel/studio_nodes.py',
     'panel/video_constraints.py', 'panel/workflow_library.py',
     'panel/admin.html', 'panel/index.html', 'panel/login.html', 'panel/manifest.webmanifest',

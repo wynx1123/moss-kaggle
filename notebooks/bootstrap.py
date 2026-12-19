@@ -41,6 +41,15 @@ from notebooks.llm_presets import (
 )
 
 
+def configure_local_strata(env: dict) -> dict:
+    """Expose Strata only when this model cache has its node-local install."""
+    cache = Path(env['KOMA_MODEL_CACHE']).expanduser().resolve()
+    strata_root = cache.parent / 'strata'
+    if (strata_root / 'profile.json').is_file():
+        env.setdefault('KOMA_STRATA_RP_DIR', str(strata_root))
+    return env
+
+
 def detect_backend(expected, torch):
     """PyTorch exposes AMD devices through torch.cuda as well."""
     if expected == 'cpu':
@@ -357,6 +366,7 @@ def _run(args):
         subprocess.run([sys.executable, '-u', str(ROOT / 'colab/runtime_setup.py')], env=env, check=True)
     hardware = detect_backend(channel['backend'], torch)
     parallel_amd_setup = False
+    env['KOMA_GPU_TOTAL_BYTES'] = str(round(hardware['vram_gb'] * 1024**3))
     if args.with_llm:
         if preset_ref:
             env['KOMA_LLAMA_SOURCE'] = 'pypi'
@@ -386,6 +396,9 @@ def _run(args):
             from colab.start_llm import install
             env['KOMA_LLAMA_SERVER'] = str(install(work, backend=channel['backend'], env=env))
     env['KOMA_MODEL_CACHE'] = env.get('KOMA_MODEL_CACHE') or str(work / 'model-cache')
+    # Reuse a locally prepared Qwen4 Strata install on this node. Ordinary
+    # machines keep their existing llama.cpp path and never advertise Strata.
+    configure_local_strata(env)
     llm_config = None
     active_tpl = None
     if preset_ref:

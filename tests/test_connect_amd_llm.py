@@ -110,6 +110,15 @@ def test_scrubbed_environment_private_reusable_password_and_isolated_stores(tmp_
     assert env['KOMA_PANEL_PASSWORD'] == other['KOMA_PANEL_PASSWORD']
 
 
+def test_panel_only_adds_its_verified_gateway_to_proxy_exceptions(tmp_path):
+    proxy = 'http://127.0.0.1:9999'
+    env, _ = connect.panel_environment(NODE, connect.prepare_work(tmp_path / 'proxy'), source_env={
+        'no_proxy': 'localhost,127.0.0.1', 'NO_PROXY': 'example.org,localhost', 'HTTPS_PROXY': proxy,
+    })
+    assert env['NO_PROXY'].split(',') == ['example.org', 'localhost', '127.0.0.1', 'unit-test.radeon.firstdg.ai']
+    assert 'no_proxy' not in env and env['HTTPS_PROXY'] == proxy
+
+
 def mock_gateway(monkeypatch, *, health=HEALTH, kernel='amd:gpu', anonymous=401, workflows=None):
     calls = []
 

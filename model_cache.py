@@ -442,6 +442,9 @@ class ModelCache:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = asyncio.Lock()
         self.protected = set()
+        # During a switch, stop() releases the old engine's normal protections.
+        # Keep its files and the verified candidate immutable until commit/rollback.
+        self._reserved = set()
         self.active_jobs = 0
         self.comfy_root = Path(os.environ.get('KOMA_COMFY_ROOT', '/content/koma-runtime/ComfyUI'))
         self.prefetch_state = {'phase': 'idle', 'completed': 0}
@@ -533,7 +536,7 @@ class ModelCache:
         for path in self.root.rglob('*'):
             if path.is_file() and not path.name.startswith('_') and not path.name.endswith('.part'):
                 files.append({'name': path.relative_to(self.root).as_posix(), 'bytes': path.stat().st_size,
-                              'last_used': path.stat().st_mtime, 'protected': str(path.resolve()) in self.protected})
+                              'last_used': path.stat().st_mtime, 'protected': self._in_use(path.resolve())})
         return {'config': {**self.config, 'max_gb': self.config['max_bytes']/1024**3,
                            'low_watermark_gb': self.config['min_free_bytes']/1024**3, 'sources': self.config['entries']},
                 'items': files, 'bytes': sum(file['bytes'] for file in files),
@@ -596,7 +599,7 @@ class ModelCache:
             if state['bytes']+required_bytes <= self.config['max_bytes'] and shutil.disk_usage(self.root).free-required_bytes >= self.config['min_free_bytes']:
                 break
             path = (self.root / item['name']).resolve()
-            if self.active_jobs or str(path) in self.protected:
+            if self.active_jobs or self._in_use(path):
                 continue
             self.unlink_model(path)
             path.unlink()
@@ -609,6 +612,90 @@ class ModelCache:
                 not task.done() and (self.root / self.downloads[key]['basename']).resolve() == destination
                 for key, task in self._download_tasks.items()):
             raise CacheError('同名模型正在下载，请等待完成或取消原任务')
+
+    def _in_use(self, path):
+        return str(path) in self.protected or str(path) in self._reserved
+
+    def _check_writable(self, path):
+        if self._in_use(path):
+            raise CacheError('该模型正在使用或切换中，无法覆盖')
+
+    @staticmethod
+    def _check_gguf(path):
+        with path.open('rb') as model:
+            if model.read(4) != b'GGUF':
+                raise CacheError('模型内容不是 GGUF 文件，请选择其他版本')
+
+    async def _download_gguf(self, spec, size, progress, destination):
+        if self.status()['bytes'] + size > self.config['max_bytes']:
+            raise CacheError('缓存容量不足，请提高缓存上限或清理旧模型')
+        transfer = _ModelTransfer(self, spec, progress, entry_limit=size)
+        progress['phase'] = 'connecting'
+        if not transfer.partial.exists() and shutil.disk_usage(self.root).free - size < self.config['min_free_bytes']:
+            raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
+        try:
+            partial, total = await transfer.run()
+            progress.update(phase='verifying', speed_bps=0)
+            if total != size or await asyncio.to_thread(digest, partial) != spec['sha256']:
+                raise CacheError('模型大小或 SHA256 校验失败，请重新选择版本')
+            self._check_gguf(partial)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            partial.replace(destination)
+        except CacheError:
+            transfer.discard()
+            raise
+        finally:
+            if transfer.prepared and not transfer.resumable:
+                transfer.discard()
+        transfer.discard()
+
+    @asynccontextmanager
+    async def stage_gguf(self, spec, size, progress):
+        """Verify the selected revision without overwriting a namesake or evicting a running model."""
+        sha = spec['sha256']
+        fallback = f'gguf/{sha}/{spec["basename"]}'
+        if len(fallback) > 240:
+            fallback = f'gguf/{sha}.gguf'
+        names = dict.fromkeys([spec['filename'], spec['basename'], fallback])
+        async with self.lock:
+            destination = None
+            for name in names:
+                path, _ = self.validate({'name': name, 'size': size, 'sha256': sha})
+                if not path.exists():
+                    if name in (spec['filename'], fallback):
+                        destination = destination or path
+                    continue
+                if not path.is_file() or path.stat().st_size != size:
+                    continue
+                self._check_download_conflict(path)
+                self._fetch_destination = path
+                try:
+                    progress.update(phase='verifying', speed_bps=0)
+                    if await asyncio.to_thread(digest, path) == sha:
+                        self._check_gguf(path)
+                        destination = path
+                        progress['cached'] = True
+                        break
+                finally:
+                    self._fetch_destination = None
+            if not destination:
+                raise CacheError('同名缓存文件与模型不匹配，请检查缓存后重试')
+            if not progress.get('cached'):
+                self._check_download_conflict(destination)
+                self._check_writable(destination)
+                self._fetch_destination = destination
+                try:
+                    await self._download_gguf(spec, size, progress, destination)
+                finally:
+                    self._fetch_destination = None
+            os.utime(destination, None)
+            progress.update(downloaded_bytes=size, speed_bps=0, phase='verified')
+            reserved = (self.protected | {str(destination)}) - self._reserved
+            self._reserved.update(reserved)
+        try:
+            yield destination
+        finally:
+            self._reserved.difference_update(reserved)
 
     @asynccontextmanager
     async def _fetch_target(self, entry):
@@ -641,6 +728,7 @@ class ModelCache:
                 raise CacheError('模型声明大小超过缓存容量上限')
             if entry.get('source', 'hf') == 'local':
                 raise CacheError('本地缓存模型不存在或摘要不匹配')
+            self._check_writable(destination)
             await asyncio.to_thread(self.cleanup, limit)
             if shutil.disk_usage(self.root).free-limit < self.config['min_free_bytes']:
                 raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
@@ -754,6 +842,7 @@ class ModelCache:
         if expected_size > limit or expected_size > self.config['max_bytes']:
             raise CacheError('模型声明大小超过缓存容量上限')
         async with self.lock:
+            self._check_writable(destination)
             await asyncio.to_thread(self.cleanup, expected_size)
             if shutil.disk_usage(self.root).free - expected_size < self.config['min_free_bytes']:
                 raise CacheError('可用磁盘不足，请清理缓存或选择较小模型')
@@ -789,7 +878,9 @@ class ModelCache:
 
     def start_download(self, body: dict):
         spec = resolve_download_spec(body)
-        self._check_download_conflict((self.root / spec['basename']).resolve())
+        destination = (self.root / spec['basename']).resolve()
+        self._check_download_conflict(destination)
+        self._check_writable(destination)
         task_id = 'dl_' + secrets.token_hex(8)
         now_ms = int(time.time() * 1000)
         record = {

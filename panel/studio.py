@@ -1106,7 +1106,12 @@ class StudioService:
                 continue
             if not node.get('enabled') or capability not in node.get('capabilities', []):
                 continue
-            if now_ms - node.get('health', {}).get('checked_at', 0) > 30000:
+            health = node.get('health', {})
+            # A probe during model cutover can leave the chosen node marked
+            # offline. Recheck before routing, never replay an inference POST.
+            if (now_ms - health.get('checked_at', 0) > 30000 or
+                    (node_id and capability == 'llm' and
+                     (not health.get('online') or 'llm' not in health.get('capabilities', [])))):
                 stale.append(node)
         for node in stale:
             self.health_node(node)
@@ -1184,9 +1189,20 @@ class StudioService:
 
     def call(self, method, path, body=None, requirements=None, node_id=None):
         url, headers, _ = self.gateway(requirements, node_id)
+        return self._call_gateway(url, headers, method, path, body)
+
+    @staticmethod
+    def _call_gateway(url, headers, method, path, body=None):
         try:
             with httpx.Client(timeout=httpx.Timeout(180, connect=10), follow_redirects=False) as client:
                 response = client.request(method, url.rstrip('/') + path, json=body, headers=headers)
+            if path.startswith('/llm/deploy'):
+                if response.status_code in (404, 405):
+                    raise StudioError(409, '此节点版本不支持网页换模型，请用新版对话启动包重新接入')
+                if response.status_code == 409:
+                    raise StudioError(409, '节点正在切换模型或任务已变化，请刷新进度后再试')
+                if response.status_code in (401, 403):
+                    raise StudioError(403, '节点鉴权失败，请重新导入该实例的节点文件')
             if response.status_code >= 300:
                 raise StudioError(503 if response.status_code == 503 else 502, 'GPU 工作室请求失败，请检查引擎、模型和配置')
             value = response.json()
@@ -1197,6 +1213,139 @@ class StudioService:
             raise
         except (httpx.HTTPError, ValueError):
             raise StudioError(502, 'GPU 工作室连接失败，请检查引擎状态') from None
+
+    async def model_deployment(self, method, path, body, query):
+        if __package__:
+            from .model_catalog import model_options, search_models
+        else:
+            from model_catalog import model_options, search_models
+
+        if path == 'llm/search' and method == 'POST':
+            return await search_models(body.get('q'))
+        if method != 'POST' and (method != 'GET' or path != 'llm/deploy'):
+            raise StudioError(405, '请求方法不支持')
+        # Never fall through to primary if an explicit target disappears.
+        node_id = _text((query if method == 'GET' else body).get('node_id', ''), 'node_id', 100)
+        if not node_id:
+            if path == 'llm/options':
+                return await model_options(body.get('repo'), body.get('source', 'hf'))
+            raise StudioError(400, '请先选择要部署的算力节点')
+        if path == 'llm/deploy' and method == 'POST' and self.budget_tripped:
+            raise StudioError(409, 'CU 预算已达到上限，请调整预算后再继续')
+        url, headers, node = self.gateway(node_id=node_id)
+        if node is not None:
+            if not node.get('enabled') or 'llm' not in node.get('capabilities', []):
+                raise StudioError(409, '请选择已启用且支持对话的节点')
+            if not node.get('managed') and not node.get('url'):
+                raise StudioError(409, '该节点没有独立网关，请明确选择主引擎或接入节点地址')
+
+        async def call(verb, endpoint, payload=None):
+            # Capacity checks, dispatch and the returned API address must refer to the same gateway.
+            return await asyncio.to_thread(self._call_gateway, url, headers, verb, endpoint, payload)
+
+        def display(status):
+            # A remote gateway may have additional private fields. Only return the UI contract.
+            allowed = ('supported', 'state', 'installed', 'running', 'current_model', 'active_chats',
+                       'gpu_total_bytes', 'disk_free_bytes', 'id', 'filename', 'repo', 'model', 'total', 'context_length',
+                       'source', 'answer', 'rollback', 'downloaded', 'bytes_per_second', 'phase', 'current_engine', 'strata_sha256')
+            result = {k: status[k] for k in allowed if k in status}
+            message = status.get('error') or ''
+            key = headers.get('Authorization', '').removeprefix('Bearer ')
+            if message and (not isinstance(message, str) or len(message) > 300 or not message.isprintable()
+                            or (key and key in message)
+                            or re.search(r'://|bearer\b|token|api[_-]?key|password|signature=|authorization', message, re.I)):
+                message = '部署失败，请检查节点上的私有日志或换一个版本重试'
+            result['failure_message'] = message
+            base = public_snapshot(url)
+            if base.startswith(('https://', 'http://')):
+                result['base_url'] = base.rstrip('/') + '/v1'
+            return result
+
+        if path == 'llm/deploy/cancel':
+            ident = _text(body.get('id'), '任务编号', 100, False)
+            return display(await call('POST', '/llm/deploy/cancel', {'id': ident}))
+        if method == 'GET':
+            status = await call('GET', '/llm/deploy')
+            # Older deployment gateways only expose the active context via /llm/status.
+            if status.get('running') and 'context_length' not in status:
+                try:
+                    live = await call('GET', '/llm/status')
+                except StudioError:
+                    live = {}
+                cfg = live.get('config') or {}
+                if live.get('running') and cfg.get('model') == status.get('current_model'):
+                    status['context_length'] = cfg.get('context_length')
+            return display(status)
+
+        status, cache = await asyncio.gather(call('GET', '/llm/deploy'), call('GET', '/cache/status'))
+        if not status.get('supported') or not status.get('installed'):
+            raise StudioError(409, '请先用支持对话的启动包接入算力节点')
+        provider = (node or {}).get('provider') or self.panel.CFG.get('runtime_provider')
+        default_source = 'hf-mirror' if provider in ('amd', 'modelscope') else 'hf'
+        limit = cache.get('config', {}).get('max_bytes')
+        used = cache.get('bytes')
+        remaining = max(0, limit - used) if type(limit) is int and type(used) is int else None
+        reserve = status.get('min_free_bytes', 5 * 1024**3)
+        options = await model_options(body.get('repo'), body.get('source', default_source),
+            gpu_total_bytes=status.get('gpu_total_bytes'), disk_free_bytes=cache.get('free_bytes'),
+            cached_files=cache.get('items'), min_free_bytes=reserve,
+            cache_remaining_bytes=remaining)
+        # Offer only the smallest whole-GiB increase that fits on this node.
+        gib = 1024**3
+        free = cache.get('free_bytes')
+        if all(type(n) is int and n >= 0 for n in (used, limit, free, reserve)):
+            for file in options['files']:
+                required = (used + file['size'] + gib - 1) // gib
+                if file['blocked'] and required <= 10240 and file['size'] <= free - reserve:
+                    file['raise_cache_to_gib'] = required
+        # Bind long context to the exact weight and tested AMD memory class.
+        preset = None
+        if options['repo'].lower() == 'master-is-six/qwen4-35b-a3b-rp-uncensored-gguf':
+            from notebooks.llm_presets import get_template
+            preset = get_template('qwen4-35b-a3b-rp-uncensored-q5')
+        for file in options['files']:
+            file['context_length'] = 8192
+            file['engines'] = ['llama.cpp']
+            if file['sha256'] and file['sha256'] == status.get('strata_sha256'):
+                file['engines'].append('strata')
+            if preset and file['sha256'] == preset['files'][0]['sha256']:
+                long_context = provider == 'amd' and options['gpu_total_bytes'] >= 47 * gib
+                file['context_length'] = preset['context_length'] if long_context else 32768
+        if path == 'llm/options':
+            return options
+        # The chooser is advisory. Recheck the exact artifact against server-side metadata.
+        chosen = next((f for f in options['files'] if all(f[k] == body.get(k)
+                       for k in ('filename', 'size', 'sha256'))), None)
+        if not chosen:
+            raise StudioError(409, '模型文件或版本已变化，请重新搜索并确认')
+        if path == 'llm/cache-limit':
+            requested = body.get('raise_cache_to_gib')
+            if type(requested) is not int or requested != chosen.get('raise_cache_to_gib'):
+                raise StudioError(409, '缓存额度或可用空间已变化，请重新选择版本')
+            if status.get('state') in ('downloading', 'starting', 'testing'):
+                raise StudioError(409, '请等待当前部署任务完成再调整缓存')
+            await call('POST', '/cache/config', {'max_bytes': requested * gib})
+            updated = await call('GET', '/cache/status')
+            if updated.get('config', {}).get('max_bytes') != requested * gib:
+                raise StudioError(409, '未能确认新的缓存上限，请刷新后重试')
+            return {'ok': True, 'max_gib': requested}
+        if chosen['blocked']:
+            raise StudioError(409, chosen['warning'])
+        filename = chosen['filename']
+        alias = re.sub(r'[^a-zA-Z0-9_.-]+', '-', PurePosixPath(filename).stem).strip('-.')[:96].lower()
+        config = {k: options[k] for k in ('repo', 'source', 'revision')}
+        config.update({k: chosen[k] for k in ('filename', 'size', 'sha256')})
+        config.update(model=alias or 'gguf-' + chosen['sha256'][:12], context_length=chosen['context_length'])
+        engine = body.get('engine', 'llama.cpp')
+        if engine not in chosen['engines']:
+            raise StudioError(409, '所选引擎与当前节点或权重不匹配，请刷新后重试')
+        if engine == 'strata':
+            config['engine'] = engine
+        if preset and chosen['sha256'] == preset['files'][0]['sha256']:
+            config['model'] = preset['model']
+            if provider == 'amd':
+                config['gpu_layers'] = preset['gpu_layers']
+        return display(await call('POST', '/llm/deploy', config))
 
     def mode(self):
         return self.mode_for()
@@ -2044,6 +2193,13 @@ class StudioService:
             return await asyncio.to_thread(self.backup if method == 'GET' else self.restore, *(() if method == 'GET' else (body,)))
         if domain == 'lineage' and method == 'GET':
             return await asyncio.to_thread(self.lineage, request.query_params.get('id'))
+        if path in ('llm/search', 'llm/options', 'llm/deploy', 'llm/deploy/cancel', 'llm/cache-limit'):
+            try:
+                return await self.model_deployment(method, path, body, request.query_params)
+            except StudioError:
+                raise
+            except ValueError as exc:
+                raise StudioError(400, str(exc)) from None
         if domain == 'cache' and len(parts) == 4 and parts[1] == 'downloads' and parts[3] == 'cancel':
             if method != 'POST':
                 raise StudioError(405, '请求方法不支持')

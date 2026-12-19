@@ -1308,7 +1308,9 @@ async def v1_models(request: Request):
         ])
     manager = globals().get('LLM_MANAGER')
     if manager and manager.status()['running']:
-        models.append({"id": manager.config['model'], "object": "model", "created": now, "owned_by": "llama.cpp"})
+        models.append({"id": manager.config['model'], "object": "model", "created": now,
+                       "owned_by": manager.config.get('engine', 'llama.cpp'),
+                       "context_length": manager.config.get('context_length')})
     return {"object": "list", "data": models}
 
 

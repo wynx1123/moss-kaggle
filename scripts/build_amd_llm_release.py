@@ -36,7 +36,7 @@ GUIDE = '''Koma Studio · AMD 对话快速上手
 也可将启动 ZIP 和一份模板上传到同一私人目录，在该目录的终端运行
 python koma-amd-q5.zip --template-file ./koma-q5.template.json --download-connections 128 --tunnel
 
-换模型前先确认没有任务并停止原 LLM。Q6 可用 koma-q6.template.json，4B 视觉模型可用 koma-vision.template.json。一次导入三份配置请在「部署模板库」选择 koma-amd-templates.json。
+在「创作台 → 对话 → 搜索换模型」选择公开的单文件 GGUF 文本模型。下载校验完成后工作台会自动切换并测试回答。改用模板启动前请确认没有任务并停止原 LLM。Q6 可用 koma-q6.template.json，4B 视觉模型可用 koma-vision.template.json。一次导入三份配置请在「部署模板库」选择 koma-amd-templates.json。
 分享时使用原始分享包。节点文件含密钥，公网地址、凭据、日志和运行目录请保密。
 '''
 

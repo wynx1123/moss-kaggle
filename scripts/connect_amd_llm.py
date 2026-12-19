@@ -206,6 +206,12 @@ def panel_environment(node: dict, work: Path, *, source_env: dict[str, str] | No
     }
     env, _ = panel_env_for(work, node['url'], node['api_key'], provider='amd', base_env=base_env,
                            disable_queue_worker=not h3)
+    # Match the direct route already used to verify this node. Keep the user's
+    # proxies for Hub searches and other hosts, including other AMD tunnels.
+    host = httpx.URL(node['url']).host
+    bypass = [part.strip() for name in ('NO_PROXY', 'no_proxy')
+              for part in env.pop(name, '').split(',') if part.strip()]
+    env['NO_PROXY'] = ','.join(dict.fromkeys([*bypass, host]))
     panel_data = work / 'panel-data'
     if h3:
         env['KOMA_VIDEO_MODEL'] = H3_MODEL

@@ -30,6 +30,15 @@ def upload(tmp_path_factory):
     return output, builder.build_notebook(output), read_cell(output)
 
 
+def test_rp_notebook_selects_matching_preset_and_local_workspace(tmp_path):
+    notebook = tmp_path / 'rp.ipynb'
+    preset = 'qwen4-35b-a3b-rp-uncensored-q5'
+    builder.build_notebook(notebook, preset=preset)
+    assert read_cell(notebook).startswith(f'PRESET = {preset!r}\n')
+    guide = ''.join(json.loads(notebook.read_bytes())['cells'][0]['source'])
+    assert 'connect_amd_rp.cmd' in guide and '搜索换模型' in guide
+
+
 def test_reproducible_private_notebook(upload, tmp_path, monkeypatch):
     first, report, cell = upload
     monkeypatch.setenv('KOMA_API_TOKEN', 'private-test-marker')

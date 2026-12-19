@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles, ListOrdered, Layers, Image as ImageIcon, Cpu, Palette, LogOut,
-  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity, FileCode2,
+  Cloud, ShieldCheck, Sliders, Square, ChevronRight, Activity, FileCode2, Search,
 } from 'lucide-react';
 import {
   StudioApi,
@@ -49,6 +49,8 @@ import LightboxModal from './components/LightboxModal.jsx';
 import MaskEditorModal from './components/MaskEditorModal.jsx';
 import CloudGalleryModal from './components/CloudGalleryModal.jsx';
 import NodeDownloadModal from './components/NodeDownloadModal.jsx';
+import ModelDeployDialog from './components/ModelDeployDialog.jsx';
+import { resumeDeployment } from './modelDeployment.js';
 import DriveModelsModal from './components/DriveModelsModal.jsx';
 
 const DRAFT_KEY = 'koma.studio.draft.v2';
@@ -182,6 +184,8 @@ export default function App() {
   const [maskOpen, setMaskOpen] = useState(false);
   const [cloudModalOpen, setCloudModalOpen] = useState(false);
   const [downloadNode, setDownloadNode] = useState(null);
+  const [deployTarget, setDeployTarget] = useState(() => !isCloudflare && !globalThis.KOMA_DEMO_MODE ? resumeDeployment() : null);
+  const [deployedChatModel, setDeployedChatModel] = useState(null);
   const [driveModalNodes, setDriveModalNodes] = useState(null);
   const [lightboxItem, setLightboxItem] = useState(null);
   const [toasts, setToasts] = useState([]);
@@ -1429,6 +1433,11 @@ export default function App() {
               ))}
             </div>
             {['chat', 'image'].includes(creationMode) && <div className="ms-route-bar">
+              {creationMode === 'chat' && !externalChat && !isCloudflare && !globalThis.KOMA_DEMO_MODE && (
+                <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" onClick={() => setDeployTarget({ id: llmNodeId })}>
+                  <Search size={14}/> 搜索换模型
+                </button>
+              )}
               {external?.[creationMode] && <label className="ms-route-picker"><span>{creationMode === 'chat' ? '对话' : '生图'}来源</span>
                 <select className="ms-select" value={routes[creationMode] ? 'external' : 'node'} onChange={event => setRoutes({ ...routes, [creationMode]: event.target.value === 'external' })}>
                   <option value="node">平台节点</option>
@@ -1467,7 +1476,8 @@ export default function App() {
         {tab === 'draw' && creationMode !== 'chat' && !routes[creationMode] && <CharacterCards galleryItems={galleryItems} onToast={addToast} onApply={async card=>{setCharacterCard({...card,token:Date.now()});if(creationMode==='image'){const reference=card.reference_images?.[0];const item=galleryItems.find(entry=>entry.provider===reference?.provider&&entry.name===reference?.name);if(item)await handleSendImageToEdit(item);setForm(previous=>({...previous,prompt:appendTagDedup(previous.prompt,card.prompt),negative_prompt:appendTagDedup(previous.negative_prompt,card.negative_prompt)}));setLoraSlots(previous=>[...previous.filter(slot=>!slot.character_card_id),...(card.loras || []).map(lora=>({lora_name:lora.name,strength_model:lora.strength ?? 1,strength_clip:lora.strength ?? 1,enabled:true,character_card_id:card.id}))]);}addToast('已挂载角色卡「'+card.name+'」','good');}}/>}
         {tab === 'draw' && creationMode === 'chat' && <div className={externalChat ? 'ms-external-chat' : ''}>
           {externalChat && <p className="ms-alert info">本次对话的历史和附件会发送至 {externalChat.base_url} · {externalChat.model}</p>}
-          <ChatPage external={externalChat} llmNodeId={llmNodeId} status={status} llmNodes={poolKnown ? llmSelectableNodes : undefined} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
+          <ChatPage external={externalChat} llmNodeId={llmNodeId} status={status} deployedModel={deployedChatModel} setDeployedModel={setDeployedChatModel}
+            llmNodes={poolKnown ? llmSelectableNodes : undefined} onToast={addToast} onImage={text=>{const values=creativePrompt(text);setForm(previous=>({...previous,...values}));setCreationMode('image');}} onStoryboard={text=>{setBatchSource(text);setBatchOpen(true);}} onVideo={text=>{setMediaIntent({...creativePrompt(text),token:Date.now()});setCreationMode('video');}}/>
         </div>}
         <ExternalImages visible={tab === 'draw' && creationMode === 'image' && Boolean(externalImage)} config={external?.image}
           form={form} setForm={setForm} onCount={setExternalCount} onCloud={() => setCloudModalOpen(true)} cloud={cloudGalleryConfig}
@@ -1612,6 +1622,7 @@ export default function App() {
 
         {tab === 'engine' && (
           <EnginePage
+            onDeployModel={isCloudflare || globalThis.KOMA_DEMO_MODE ? undefined : setDeployTarget}
             onExternalSettings={() => setExternalOpen(true)}
             onCreate={(mode, nodeId = '') => {
               setRoutes(previous => ({ ...previous, [mode]: false }));
@@ -1831,6 +1842,22 @@ export default function App() {
         onSaved={(saved) => setCloudGalleryConfig(saved)}
         onToast={addToast}
       />
+
+      {deployTarget && <ModelDeployDialog
+        initialTarget={deployTarget} nodes={llmSelectableNodes} status={status}
+        onClose={() => setDeployTarget(null)}
+        onTemplates={() => setTab('templates')}
+        onChat={(nodeId, model) => {
+          setRoutes(previous => ({ ...previous, chat: false }));
+          selectLlmNode(nodeId);
+          setDeployedChatModel({ nodeId, model });
+          setCreationMode('chat');
+          setTab('draw');
+          // A pooled node's cached health can still describe the model before the cutover.
+          if (nodeId === 'primary') void refreshStatus();
+          else void StudioApi.studioAction('nodes', nodeId, 'health').catch(() => null).then(refreshStatus);
+        }}
+      />}
 
       <NodeDownloadModal
         open={Boolean(downloadNode)}

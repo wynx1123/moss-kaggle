@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Download, Plus, RefreshCw } from 'lucide-react';
+import { Activity, Download, Plus, RefreshCw, Search } from 'lucide-react';
 import { StudioApi } from '../api.js';
 import { notebookChannel, providerLabels, notebookChannels, channelDraft } from '../notebookChannels.js';
 import { NotebookChannelPicker, NotebookChannelHelp } from './NotebookChannels.jsx';
@@ -69,7 +69,7 @@ async function checkPendingJobs(id) {
   }
 }
 
-export default function NodePool({ onToast, onCreate, notebookProvider, deployment, onOpenDownload, onOpenProbe, onOpenTemplates }) {
+export default function NodePool({ onToast, onCreate, notebookProvider, deployment, onOpenDownload, onOpenProbe, onOpenTemplates, onDeployModel }) {
   const [items, setItems] = useState([]);
   const [accounts, setAccounts] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -329,6 +329,11 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
                   {node.health.capabilities?.includes('video') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('video', node.id)}>开始生成视频</button>}
                   {node.health.capabilities?.includes('llm') && <button type="button" className="ms-btn ms-btn-sm ms-btn-primary" disabled={busy} onClick={() => onCreate('chat', node.id)}>开始对话</button>}
                 </>}
+                {onDeployModel && node.enabled && node.capabilities?.includes('llm') && (
+                  <button type="button" className="ms-btn ms-btn-sm" disabled={busy} onClick={() => onDeployModel({ id: node.id, provider: node.provider })}>
+                    <Search size={13} /> 更换对话模型
+                  </button>
+                )}
                 {onOpenDownload && (
                   <button
                     type="button"

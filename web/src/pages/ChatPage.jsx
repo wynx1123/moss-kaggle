@@ -1,13 +1,22 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ImagePlus,X} from 'lucide-react';
 import {StudioApi} from '../api.js';
-import {CHAT_PRESETS,MAX_CHAT_IMAGES,buildUserMessageContent,encodeChatImageFile,markdownBlocks,messageImages,messageText,qwenChatOptions,streamChat} from '../studioUtils.js';
+import {CHAT_PRESETS,MAX_CHAT_IMAGES,buildUserMessageContent,chatRoute,encodeChatImageFile,markdownBlocks,messageImages,messageText,qwenChatOptions,streamChat} from '../studioUtils.js';
 import ModelSwitcherBar from '../components/ModelSwitcherBar.jsx';
 function InlineText({text}) {return String(text).split(/(\*\*[^*]+\*\*|\x60[^\x60]+\x60)/g).map((part,index)=>part.startsWith('**')?<strong key={index}>{part.slice(2,-2)}</strong>:part.charCodeAt(0)===96?<code key={index}>{part.slice(1,-1)}</code>:part);}
 export function MarkdownMessage({content}) {return <div className="ms-markdown">{markdownBlocks(content).map((block,index)=>block.type==='code'?<pre key={index}><span className="ms-code-language">{block.language || 'text'}</span><code>{block.text.split(/("[^"\n]*"|'[^'\n]*'|\b(?:const|let|return|function|def|class|import|from|true|false|null|if|else)\b|\b\d+(?:\.\d+)?\b)/g).map((part,i)=><span key={i} className={/^(const|let|return|function|def|class|import|from|true|false|null|if|else)$/.test(part)?'ms-code-keyword':/^["']/.test(part)?'ms-code-string':/^\d/.test(part)?'ms-code-number':undefined}>{part}</span>)}</code></pre>:block.type==='heading'?<h3 key={index}><InlineText text={block.text}/></h3>:<p key={index}><InlineText text={block.text || ' '}/></p>)}</div>;}
-export default function ChatPage({llmNodeId='',status,llmNodes,external,onImage,onStoryboard,onVideo,onToast}) {
+export default function ChatPage({llmNodeId='',status,llmNodes,external,onImage,onStoryboard,onVideo,onToast,deployedModel,setDeployedModel}) {
   const [items,setItems]=useState([]),[current,setCurrent]=useState(null),[messages,setMessages]=useState([]),[draft,setDraft]=useState(''),[pendingImages,setPendingImages]=useState([]),[encodingImages,setEncodingImages]=useState(false),[dragOver,setDragOver]=useState(false),[title,setTitle]=useState(''),[preset,setPreset]=useState(CHAT_PRESETS[0].id),[model,setModel]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');const abort=useRef(null),tail=useRef(null),fileInput=useRef(null);
   const [thinking,setThinking]=useState(false);
+  useEffect(() => {
+    if (!deployedModel) return;
+    if (!external && deployedModel.nodeId === llmNodeId) {
+      setModel(deployedModel.model);
+      setThinking(false);
+      setError('');
+    }
+    setDeployedModel(null);
+  }, [deployedModel, setDeployedModel, external, llmNodeId]);
   const chatOptions=qwenChatOptions({status,nodes:llmNodes,nodeId:llmNodeId,model,external,thinking});
   const refresh=async()=>{try{const data=await StudioApi.listConversations();setItems(data.items || []);}catch(failure){setError(failure.message);}};
   useEffect(()=>{void refresh();return()=>abort.current?.abort();},[]);useEffect(()=>{tail.current?.scrollIntoView({block:'nearest'});},[messages]);
@@ -41,7 +50,7 @@ export default function ChatPage({llmNodeId='',status,llmNodes,external,onImage,
   const select=async id=>{if(busy)return;setError('');try{const data=await StudioApi.getConversation(id);const item=data.item || data;setCurrent(item);setMessages(item.messages || []);setTitle(item.title || '');setModel(item.model || '');}catch(failure){setError(failure.message);}};
   const create=async()=>{const data=await StudioApi.createConversation({title:'新的创作对话',messages:[],system_prompt:CHAT_PRESETS.find(item=>item.id===preset).prompt,model});const item=data.item || data;setCurrent(item);setMessages([]);setTitle(item.title);await refresh();return item;};
   const send=async event=>{event.preventDefault();if((!draft.trim()&&!pendingImages.length)||busy||encodingImages)return;setBusy(true);setError('');const controller=new AbortController();abort.current=controller;let conversation=current,answer='';const sentText=draft.trim(),sentImages=[...pendingImages],content=buildUserMessageContent(sentText,sentImages),next=[...messages.filter(item=>item.role!=='system'),{role:'user',content}];setMessages([...next,{role:'assistant',content:''}]);setDraft('');setPendingImages([]);
-    try{if(!conversation)conversation=await create();setMessages([...next,{role:'assistant',content:''}]);const system=conversation.system_prompt || CHAT_PRESETS.find(item=>item.id===preset).prompt;await streamChat({conversation_id:conversation.id,chat_template_kwargs:chatOptions,model:model || undefined,...(llmNodeId?{node_id:llmNodeId}:{}),messages:[{role:'system',content:system},...next]},{external,signal:controller.signal,onText:text=>{answer+=text;setMessages([...next,{role:'assistant',content:answer}]);}});}
+    try{if(!conversation)conversation=await create();setMessages([...next,{role:'assistant',content:''}]);const system=conversation.system_prompt || CHAT_PRESETS.find(item=>item.id===preset).prompt;await streamChat({conversation_id:conversation.id,chat_template_kwargs:chatOptions,...chatRoute(llmNodeId,model),messages:[{role:'system',content:system},...next]},{external,signal:controller.signal,onText:text=>{answer+=text;setMessages([...next,{role:'assistant',content:answer}]);}});}
     catch(failure){setError(failure.name==='AbortError'?'已停止生成；已收到的内容仍保留。':failure.message);}
     finally{if(conversation){try{const autoTitle=sentText.slice(0,36) || '[图片对话]';const saved=await StudioApi.saveConversation(conversation.id,{...conversation,title:conversation.title==='新的创作对话'?autoTitle:conversation.title,model,messages:answer?[...next,{role:'assistant',content:answer}]:next});setCurrent(saved.item || conversation);setTitle(saved.item?.title || conversation.title);await refresh();}catch(failure){setError('保存对话失败：'+failure.message);}}setBusy(false);abort.current=null;}
   };

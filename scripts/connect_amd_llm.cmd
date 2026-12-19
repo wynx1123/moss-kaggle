@@ -15,6 +15,11 @@ for /f "tokens=2 delims=:" %%P in ('chcp') do set "OLD_CP=%%P"
 chcp 65001 >nul
 pushd "%~dp0.." || goto :failed_root
 set "WORK=%CD%\output\amd-q35\private\studio"
+if not defined MODE if "%KOMA_RP_LAUNCH%"=="1" (
+    set "WORK=%CD%\output\amd-rp\private\studio"
+    set "NODE=%KOMA_RP_RECEIPT%"
+)
+if not defined MODE if "%KOMA_RP_LAUNCH%"=="1" if not defined NODE set "NODE=%CD%\output\amd-rp\private\node.json"
 if defined MODE set "WORK=%CD%\output\amd-h3\private\studio"
 if defined MODE if not defined NODE set "NODE=%CD%\output\amd-h3\private\node.json"
 if not defined NODE set "NODE=%CD%\output\amd-q35\private\node.json"
@@ -97,7 +102,7 @@ goto :pause
 
 :usage
 echo 请拖入单个私有 node.json 文件，或将其保存到下列位置后双击启动。
-if defined MODE (echo "%CD%\output\amd-h3\private\node.json") else echo "%CD%\output\amd-q35\private\node.json"
+echo "%WORK%\..\node.json"
 goto :pause
 
 :need_python

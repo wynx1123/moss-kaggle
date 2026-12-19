@@ -53,6 +53,20 @@ def _stub_bootstrap_llm_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(bootstrap, 'prepare', download)
 
 
+def test_bootstrap_reuses_prepared_local_strata_without_affecting_other_nodes(tmp_path):
+    cache = tmp_path / 'model-cache'
+    cache.mkdir()
+    strata = tmp_path / 'strata'
+    strata.mkdir()
+    (strata / 'profile.json').write_text('{"sha256":"' + 'a' * 64 + '"}')
+    env = {'KOMA_MODEL_CACHE': str(cache)}
+    bootstrap.configure_local_strata(env)
+    assert env['KOMA_STRATA_RP_DIR'] == str(strata)
+    ordinary = {'KOMA_MODEL_CACHE': str(tmp_path / 'other' / 'model-cache')}
+    bootstrap.configure_local_strata(ordinary)
+    assert 'KOMA_STRATA_RP_DIR' not in ordinary
+
+
 def test_llm_only_installs_requirements_when_gateway_pydantic_api_is_missing(
         monkeypatch, run_bootstrap, tmp_path):
     import fastapi, httpx, pydantic, uvicorn  # noqa: F401

@@ -426,6 +426,14 @@ export const StudioApi = {
   restoreModelCacheR2: (item, target = '', nodeId = '') => apiRequest('api/studio/cache/restore-r2', { method: 'POST', json: { name: item.name, sha256: item.sha256, bytes: item.bytes, ...(target ? { target } : {}), ...(nodeId ? { node_id: nodeId } : {}) }, timeoutMs: 3600000 }),
   getCacheStatus: (nodeId = '') => apiRequest('api/studio/cache/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
   getLlmStatus: (nodeId = '') => apiRequest('api/studio/llm/status' + (nodeId ? '?node_id=' + encodeURIComponent(nodeId) : ''), { timeoutMs: 12000 }),
+  searchLlm: q => apiRequest('api/studio/llm/search', { method: 'POST', json: { q } }),
+  getLlmOptions: (repo, nodeId, source) => apiRequest('api/studio/llm/options', {
+    method: 'POST', json: { repo, node_id: nodeId || undefined, source }, timeoutMs: 45000,
+  }),
+  getLlmDeployment: nodeId => apiRequest('api/studio/llm/deploy?node_id=' + encodeURIComponent(nodeId), { timeoutMs: 20000 }),
+  deployLlm: payload => apiRequest('api/studio/llm/deploy', { method: 'POST', json: payload, timeoutMs: 45000 }),
+  cancelLlmDeployment: (nodeId, id) => apiRequest('api/studio/llm/deploy/cancel', { method: 'POST', json: { node_id: nodeId, id } }),
+  raiseLlmCacheLimit: payload => apiRequest('api/studio/llm/cache-limit', { method: 'POST', json: payload, timeoutMs: 45000 }),
   switchLlm: (payload) => apiRequest('api/studio/llm/switch', { method: 'POST', json: payload, timeoutMs: 180000 }),
 
   listWorkflows: () => apiRequest('api/workflows', { timeoutMs: 15000 }),

@@ -96,15 +96,16 @@ def deploy(encoded):
 
 
 def _document(payload: bytes, digest: str, preset: str) -> dict:
+    connector = 'connect_amd_rp.cmd' if preset == 'qwen4-35b-a3b-rp-uncensored-q5' else 'connect_amd_llm.cmd'
     instructions = f'''# Koma Studio · AMD 云端对话
 
 本次部署 **{preset}**。在已开机实例的私人目录中使用带 ROCm 的 Python 3.11+ 内核，确认平台允许公网调用，再点击 **Run All**。
 启动器会校验内嵌 ZIP，以最多 128 路下载模型，完成推理自检并为认证网关生成临时公网连接。
 
-1. 如需换模型，先确认没有任务并停止原 LLM，展开代码单元，把第一行的 `PRESET` 改成 `AMD_PRESETS` 中的一个 ID。
-2. 等待部署就绪后，右键下载提示路径下的 `node.json`，拖到本机的 `scripts/connect_amd_llm.cmd`，或在「GPU 引擎 → AMD → 对话 → 接入已有网关」导入。
+1. 部署就绪后，右键下载提示路径下的 `node.json`，拖到本机的 `scripts/{connector}`，或在「GPU 引擎 → AMD → 对话 → 接入已有网关」导入。
+2. 在「创作台 → 对话 → 搜索换模型」搜索名称或粘贴 Hugging Face 链接。选择推荐版本，点击「下载并部署」，测试通过后可试聊和复制 API 地址。切换公开单文件 GGUF 文本模型无需修改笔记本。
 3. **节点文件含密钥。** 请保密公网地址、运行目录和启动日志。分享笔记本时使用未运行的原始文件。
-4. 断线后保留实例和缓存，在原目录重新运行。若地址变化，请下载新的 `node.json` 并选择原节点重新接入。无需删除实例，请留意计费和自动销毁期限。
+4. 断线后先检查原服务。仅在需要重新部署初始预设时，确认没有其他模型在运行后再重跑。若地址变化，请下载新的 `node.json` 并选择原节点重新接入。请留意计费和自动销毁期限。
 '''
     encoded = base64.b64encode(payload).decode('ascii')
     chunks = ''.join(f'    b"{encoded[i:i + 4096]}"\n' for i in range(0, len(encoded), 4096))

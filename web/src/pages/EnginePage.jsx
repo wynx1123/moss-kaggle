@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Power, Cpu, ExternalLink, ShieldCheck, Copy, Sliders, Cloud,
   KeyRound, Upload, CheckCircle2, AlertTriangle, Link2, Trash2, Download, Lock,
-  Users, Sparkles, Terminal,
+  Users, Sparkles, Terminal, Search,
 } from 'lucide-react';
 import { StudioApi } from '../api.js';
 import { providerLabels } from '../notebookChannels.js';
@@ -28,6 +28,7 @@ export default function EnginePage({
   onSelectChannel,
   onOpenProbe,
   onOpenDownload,
+  onDeployModel,
   onOpenDrive,
   onOpenTemplates,
   prefillLlmTemplate = null,
@@ -392,6 +393,9 @@ export default function EnginePage({
           <h1>{direct && !notebookEntry ? providerLabels[provider] : '模型部署'}</h1>
         </div>
         <div className="ms-row">
+          {onDeployModel && <button type="button" className="ms-btn ms-btn-primary" onClick={() => onDeployModel(notebookEntry ? { provider: active } : { id: 'primary' })}>
+            <Search size={15} /> 搜索换模型
+          </button>}
           {onOpenDrive && !direct && <button className="ms-btn ms-btn-ghost ms-btn-sm" type="button" onClick={() => onOpenDrive()}><Cloud size={14} /> Drive</button>}
           {onOpenTemplates && <button className="ms-btn ms-btn-sm" type="button" onClick={onOpenTemplates}><Sparkles size={14} /> 模板库</button>}
         </div>
@@ -440,7 +444,7 @@ export default function EnginePage({
   if (notebookEntry) return (
     <div className="ms-stack ms-deploy">
       {header}
-      <NodePool key={active} notebookProvider={active} deployment={notebookEntry} onToast={onToast} onCreate={onCreate}
+      <NodePool key={active} notebookProvider={active} deployment={notebookEntry} onToast={onToast} onCreate={onCreate} onDeployModel={onDeployModel}
         onOpenDownload={onOpenDownload} onOpenProbe={onOpenProbe} onOpenTemplates={onOpenTemplates} />
       {operations}
     </div>

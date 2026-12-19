@@ -2,6 +2,69 @@
   "version": 1,
   "default_template": "qwen3.5-4b-vision",
   "templates": {
+    "qwen4-35b-a3b-rp-uncensored-q5-strata": {
+      "id": "qwen4-35b-a3b-rp-uncensored-q5-strata",
+      "title": "Qwen4-35B-A3B RP Uncensored · Strata HIP + MTP · Q5_K_M · 512K",
+      "description": "AMD W7900D 单路中文续写实测中位数 88.3 token/s，较 llama.cpp 基线提升约 48%。约 11 万 token 输入处理吞吐为基线的 2.26 倍。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF",
+      "revision": "5bbcd65e5429fc4ae0c9227b818781d1a1a0db2a",
+      "model": "qwen4-35b-a3b-rp-uncensored-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "gpu_layers": 99,
+      "capabilities": [
+        "chat",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu"
+      ],
+      "notes": "适用 W7900D 48 GiB。首次部署建议为原权重、转换副本和 MTP 预留约 90 GiB 磁盘空间。512K 包含输入和输出。实际速度取决于文本、并发和网络。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-RP-Uncensored-Q5_K_M.gguf",
+          "size": 41005500288,
+          "sha256": "db3e8d221a0fcff7ff827913b110a1eeeeab2ab834185c006420e73e98b1f868"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math"
+      ],
+      "engine": "strata",
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3
+    },
+    "qwen4-35b-a3b-rp-uncensored-q5": {
+      "id": "qwen4-35b-a3b-rp-uncensored-q5",
+      "verified_platforms": ["amd:gpu"],
+      "title": "Qwen4-35B-A3B RP Uncensored · Q5_K_M · 512K",
+      "description": "master-is-six 发布的角色扮演版本。使用仓库根目录的完整单文件权重，仅加载文本对话。",
+      "source": "hf-mirror",
+      "sources": ["hf-mirror", "huggingface"],
+      "repo": "master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF",
+      "revision": "5bbcd65e5429fc4ae0c9227b818781d1a1a0db2a",
+      "model": "qwen4-35b-a3b-rp-uncensored-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "gpu_layers": 99,
+      "capabilities": ["chat", "uncensored"],
+      "platforms": ["amd:gpu", "local:any"],
+      "notes": "48 GiB AMD 显卡使用单路对话、Q8 KV 缓存。512K 为输入和输出合计上限，长对话首字等待时间会增加。首次下载约 38.2 GiB，请另留 5 GiB 磁盘空间。",
+      "files": [{
+        "filename": "Qwen4-35B-A3B-RP-Uncensored-Q5_K_M.gguf",
+        "size": 41005500288,
+        "sha256": "db3e8d221a0fcff7ff827913b110a1eeeeab2ab834185c006420e73e98b1f868"
+      }],
+      "smoke_tests": ["chinese", "math"]
+    },
     "qwen35-35b-a3b-uncensored-q5": {
       "id": "qwen35-35b-a3b-uncensored-q5",
       "verified_platforms": ["amd:gpu"],

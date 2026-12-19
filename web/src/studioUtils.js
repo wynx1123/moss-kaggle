@@ -78,7 +78,14 @@ export function parseSSEEvent(block, protocol) {
   if(!protocol && value.error) throw new Error(typeof value.error==='string'?value.error:value.error.message || '对话失败');
   return chatEvent(protocol, value);
 }
-const thinkingModels = new Set(['qwen3.5-35b-a3b-uncensored-q5', 'qwen3.5-35b-a3b-uncensored-q6']);
+const thinkingModels = new Set([
+  'qwen3.5-35b-a3b-uncensored-q5', 'qwen3.5-35b-a3b-uncensored-q6',
+  'qwen4-35b-a3b-rp-uncensored-q5',
+]);
+
+export function chatRoute(nodeId, model) {
+  return { ...(nodeId ? { node_id: nodeId } : {}), ...(model ? { model } : {}) };
+}
 
 // With automatic routing, Studio uses the LLM pool if configured. A typed model ID
 // alone does not tell us which chat template is loaded on the gateway.

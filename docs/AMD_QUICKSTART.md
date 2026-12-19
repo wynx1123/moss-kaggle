@@ -1,4 +1,21 @@
-# 在 AMD Radeon Cloud 上部署 Qwen3.5 并接入 Koma Studio
+# 在 AMD Radeon Cloud 上部署对话模型并接入 Koma Studio
+
+## 已有对话节点，直接在网页换模型
+
+1. 打开本机工作台 `http://127.0.0.1:8766`，进入 **创作台 → 对话 → 搜索换模型**。在「部署到」确认目标机器，独立工作台请选择「主引擎 · AMD」。若提示节点版本不支持换模，先按第 1 节使用新版启动包接入。
+2. 输入「千问4 35B 角色扮演」或粘贴 `https://huggingface.co/master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF`。也可以直接点千问 RP 快捷入口。文件链接会打开所属仓库的版本列表，提交前请核对作者和文件名。
+3. 优先选择「推荐」版本。48 GiB 显卡上可选完整的 `Qwen4-35B-A3B-RP-Uncensored-Q5_K_M.gguf`。显存建议是估算值，实际能否运行还取决于模型架构、上下文和其他进程。仅支持附带大小和 SHA256 的公开单文件 GGUF 主模型，暂不支持授权仓库、分片和视觉附件。
+4. 点击 **下载并部署**，已有缓存时点 **校验并部署**。文件直接下载到云端。可关闭弹窗、刷新页面或在下载阶段取消。取消后选择相同文件和来源可尝试续传。若只有缓存上限不足且磁盘足够，可按提示调高所选节点的上限，然后再确认部署。磁盘不足时请换小版本或先释放空间。
+5. 下载时原模型可继续使用。切换前请等当前回答结束，加载和自检时对话会短暂停用。若仍在生成，等结束后重新选择同一文件即可复用缓存。新模型启动或自检失败时会尝试恢复原模型，按页面显示的恢复结果处理。
+6. 看到 **测试通过** 后，点 **试聊** 或 **进入对话**。随时可重新打开「搜索换模型」，展开当前模型的「试聊与 API」。
+
+### 在电脑客户端使用公网 API
+
+在支持 OpenAI 兼容接口的客户端选择聊天补全模式。把「试聊与 API」中的 **Base URL** 和 **模型 ID** 分别复制进去，**API Key** 填私有 `node.json` 中的 `api_key`。地址应为带 `/v1` 的 HTTPS 公网网关。若客户端要求完整请求地址，在此基础上加 `/chat/completions`。云机上的 `127.0.0.1` 仅供云机本身使用，电脑端请导入公网连接文件。
+
+同一网关换模后通常只需更新模型 ID。临时隧道或实例重启后要重新核对地址和密钥。网关密钥同时允许管理节点，只交给可信客户端。工作台登录密码与 API Key 用途不同。
+
+## 首次接入
 
 已有 48 GiB 显存的 AMD 实例，建议从 **Qwen3.5-35B-A3B Uncensored Q5_K_M** 开始。云端需要 Linux、ROCm 版 PyTorch、Python 3.11 或更高版本。首次部署内置模型推荐单文件笔记本，使用外部 JSON 模板或仅在实例内运行时可选 ZIP。生图与 LoRA 见文末。
 
@@ -10,6 +27,12 @@
 
 ```sh
 python scripts/build_amd_llm_notebook.py --output koma-amd-q5.ipynb
+```
+
+要让新实例首次开机直接加载千问 RP 版，可改用下列命令生成专用笔记本。
+
+```sh
+python scripts/build_amd_llm_notebook.py --output Qwen4-RP-Q5-512K-Strata.ipynb --llm-preset qwen4-35b-a3b-rp-uncensored-q5
 ```
 
 生成器拒绝覆盖已有文件。默认使用 Q5，生成其他内置预设时可追加 `--llm-preset qwen3.5-4b-vision` 等参数，并换一个输出文件名。运行 `python scripts/build_amd_llm_notebook.py --help` 查看可选 ID。已有独立网页构建时，可加 `--web-dist output/amd-release/web`。
@@ -62,6 +85,8 @@ python koma-amd-q5.zip --llm-preset qwen35-35b-a3b-uncensored-q5 --download-conn
 
 ### 启动独立工作台
 
+**千问 RP 专用入口**。Windows 用户可把私有 `node.json` 存到 `output/amd-rp/private/node.json` 后双击 [connect_amd_rp.cmd](../scripts/connect_amd_rp.cmd)，也可把文件拖到此脚本上。打开 `http://127.0.0.1:8766`，用 `output/amd-rp/private/studio/panel-access.json` 中的 `password` 登录。这个入口与通用启动脚本使用同一个端口，已有工作台运行时直接打开网页即可。
+
 **Windows** 用户把刚下载的 `node.json` 拖到 [connect_amd_llm.cmd](../scripts/connect_amd_llm.cmd) 上。也可以先存到项目内的 `output/amd-q35/private/node.json`，再双击脚本。需要 Python 3.10 或更高版本。若提示缺少依赖，在项目根目录用窗口显示的 Python 路径执行 `python -m pip install -r requirements.txt`。
 
 脚本验证节点身份、匿名访问被拒绝、鉴权后的模型列表和 17 × 23 的回答，再检查面板登录及模型状态。成功后保留窗口，打开 `http://127.0.0.1:8766`，登录信息在 `output/amd-q35/private/studio/panel-access.json`。按 Ctrl+C 仅停止本机工作台，云端实例继续运行。
@@ -85,9 +110,16 @@ python scripts/connect_amd_llm.py --node-file output/amd-q35/private/node.json -
 
 | 内置预设 ID | 模型文件 | 上下文 | 适合的任务 |
 | --- | ---: | ---: | --- |
+| `qwen4-35b-a3b-rp-uncensored-q5` | 38.19 GiB | 524,288 | master-is-six 的角色扮演和创作版，完整 Q5_K_M 文本对话，单路 Q8 KV 缓存 |
 | `qwen35-35b-a3b-uncensored-q5` | 23.06 GiB | 65,536 | 日常文本对话，优先速度 |
 | `qwen35-35b-a3b-uncensored-q6` | 26.56 GiB | 65,536 | 用更高位宽复测自己的文本任务 |
 | `qwen3.5-4b-vision` | 3.03 GiB | 8,192 | 轻量图文，体积包含视觉投影文件 |
+
+### Strata 引擎与 MTP
+
+已在节点本地准备好匹配权重指纹的 Strata HIP 引擎时，打开「搜索换模型」，确认目标文件支持 **Strata · AMD HIP** 后再部署。此检查会把引擎绑定到已核验的 Q5 权重，避免将 Strata 用在其他文件上。现有缓存可直接复用，512K 上下文和公网 API 地址保持不变。Strata 的模型原生 MTP 路径已通过生成测试。
+
+在 2026 年 12 月 14 日的 W7900D 实测中，约 110K token 输入的相同回忆题从 llama.cpp 的 66.25 秒降到 Strata MTP 的 29.35 秒，输入处理约快 2.26 倍。完整上下文测试使用 524,227 个输入 token，耗时约 171 秒并正确回忆开头数字。短中文生成测试中，Strata MTP 多轮约为 79–89 tokens/s，llama.cpp 基线约 59.5 tokens/s。输入处理和输出生成是不同测试，应分别比较。硬件、上下文与测试条件见 [Qwen4 RP Strata 实测记录](AMD_QWEN4_RP_STRATA_BENCHMARK.md)。
 
 磁盘还需留出依赖、编译和缓存空间。W7900D 使用新版 ZIP 加载独立 Q5 模板时，引擎解码约 96 tokens/s，实例本机网关和公网端到端中位数分别为 85.41 和 51.36 tokens/s。实际公网速度受网络和回答长度影响。Q5 与 Q6 均通过 6 次基础检查。4B 通过了单独的红色方块识别测试，文本检查通过 4/6。这些短题只能初筛，请用实际任务评估输出质量。各组参数及同条件对照见 [AMD 实测记录](AMD_QWEN35_BENCHMARK.md)。
 
@@ -99,7 +131,7 @@ python scripts/benchmark_llm.py --work ./koma-notebook-runtime --repeats 2 --out
 
 使用 ZIP 构建结果中的 `llm_benchmark_command` 时，请在原上传目录执行，并在末尾加上 `--repeats 2 --output q5-report.json`。脚本会通过实例本机网关分别测试中文、Python 和 JSON 各两次。换模型请换报告名，避免覆盖。查看 `summary.cases` 中每项的通过次数、引擎解码速度和端到端速度。退出码 2 表示收到了回答但有基础检查未通过。
 
-**换模型前先确认节点无任务**。在「GPU 引擎」→「高级管理」→「模型与预算」选中目标节点，点击「停止 LLM」。使用笔记本时，展开代码单元，将首行 `PRESET` 改为 `AMD_PRESETS` 中的目标 ID，再点击 **Run All**。使用 ZIP 时，在原上传目录更换启动命令的 `--llm-preset` 值后运行。保留实例和缓存即可。
+日常换模使用上方「搜索换模型」。仅在改用视觉或分片等专用模板时，先确认节点无任务，在「GPU 引擎 → 高级管理 → 模型与预算」选中目标节点，点击「停止 LLM」。使用笔记本时将首行 `PRESET` 改为 `AMD_PRESETS` 中的目标 ID，再点击 **Run All**。使用 ZIP 时，在原上传目录更换启动命令的 `--llm-preset` 值后运行。
 
 ## 4. 导入、导出和分享模板
 
