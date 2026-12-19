@@ -397,7 +397,6 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemp
     <div className="ms-page ms-tpl-page">
       <div className="ms-page-head">
         <div>
-          <span className="ms-eyebrow">DEPLOYMENT TEMPLATES · 一键复现与本地自动化</span>
           <h1>部署模板库</h1>
           <p className="ms-page-sub">
             查找生图、视频和大模型的部署脚本与权重清单，按平台查看启动命令和实机验证状态。
@@ -418,7 +417,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemp
             </button>
           )}
           <button type="button" className="ms-btn ms-btn-sm" onClick={() => onGoEngine?.()}>
-            <Cpu size={14} /> 去 GPU 引擎接入节点
+            <Cpu size={14} /> 接入算力节点
           </button>
         </div>
       </div>
@@ -567,7 +566,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemp
                     className={amdModel ? 'ms-btn ms-btn-sm' : 'ms-btn ms-btn-sm ms-btn-primary'}
                     onClick={() => onApplyTemplateToEngine?.(resolvedModelTemplate)}
                   >
-                    <Sparkles size={14} /> 一键填入 GPU 引擎
+                    <Sparkles size={14} /> 填入模型设置
                   </button>
                 )}
                 <button type="button" className="ms-btn ms-btn-sm" onClick={handleExportTemplate}>
@@ -713,7 +712,7 @@ export default function TemplatesPage({ onApplyTemplateToEngine, onOpenVideoTemp
 
               {amdModel && codeTab === 'shell' && <p className="ms-hint">命令已包含模型清单，粘贴到已开机实例的终端即可。下载并发上限为 128 路，无需另传 JSON。</p>}
               {resolvedModelTemplate?._custom && (!amdModel || codeTab === 'local') && <p className="ms-hint">先导出模板，将 {resolvedModelTemplate.id}.template.json 放在执行命令的目录。</p>}
-              {targetPlatformId === 'colab:gpu' && <p className="ms-hint">在已分配 GPU 的 Colab 终端运行，使用实例内 CUDA。托管开机请前往 GPU 引擎。</p>}
+              {targetPlatformId === 'colab:gpu' && <p className="ms-hint">在已分配 GPU 的 Colab 终端运行，使用实例内 CUDA。托管开机请前往渠道设置。</p>}
               {targetPlatformId !== 'kaggle:gpu' && <div className="ms-nb-toggles">
                 {targetPlatformId !== 'local:any' && (
                   <>

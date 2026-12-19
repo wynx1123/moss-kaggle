@@ -58,7 +58,7 @@ export default function QueuePage({
         <div className="ms-card" style={{ textAlign: 'center', padding: 36, color: 'var(--ms-ink-3)' }}>
           <ListOrdered size={32} style={{ opacity: 0.45, marginBottom: 8 }} />
           <p style={{ margin: 0, fontWeight: 600 }}>当前没有排队任务</p>
-          <p className="ms-hint">在「绘图台」提交单张、连发，或使用「分镜解析」批量入队。</p>
+          <p className="ms-hint">到创作台提交生成任务，或使用分镜解析批量入队。</p>
         </div>
       )}
 

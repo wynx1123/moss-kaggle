@@ -504,7 +504,7 @@ export default function NodePool({ onToast, onCreate, notebookProvider, deployme
         {!visibleItems.length && (
           <p className="ms-hint" style={{ margin: 0 }}>
             {notebookProvider
-              ? `尚未接入 ${providerLabels[notebookProvider] || notebookProvider} 节点，使用上方 3 步向导复制命令并粘贴连接码即可一键完成。`
+              ? `尚未接入 ${providerLabels[notebookProvider] || notebookProvider} 节点。请粘贴连接码或导入 node.json。`
               : '尚未配置额外算力节点。'}
           </p>
         )}

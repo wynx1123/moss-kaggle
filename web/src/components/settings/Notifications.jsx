@@ -27,7 +27,10 @@ export default function Notifications({ onToast }) {
 
   async function load() {
     const data = await StudioApi.listStudioItems('notifications');
-    setItems(data.items || []);
+    if (data?.ok === false || !Array.isArray(data?.items)) {
+      throw new Error(data?.message || data?.detail || '读取通知渠道失败');
+    }
+    setItems(data.items);
   }
 
   async function run(action) {
@@ -40,15 +43,23 @@ export default function Notifications({ onToast }) {
 
   useEffect(() => { void run(load); }, []);
 
+  const typeChanged = draft?.id && items.some(item => item.id === draft.id && item.type !== draft.type);
+
   async function save() {
     const { id, name, type, enabled, events: selected } = draft;
     const payload = { name: name.trim(), type, enabled, events: selected };
+    // Both backends merge connection fields. Clear the old provider's values on a type change.
+    if (typeChanged) Object.assign(payload, { url: '', token: '', chat_id: '' });
     const fields = type === 'telegram' ? ['token', 'chat_id'] : ['url', 'token'];
     for (const key of fields) {
       if (draft[key].trim()) payload[key] = draft[key].trim();
     }
-    if (id) await StudioApi.updateStudioItem('notifications', id, payload);
-    else await StudioApi.createStudioItem('notifications', payload);
+    const result = id
+      ? await StudioApi.updateStudioItem('notifications', id, payload)
+      : await StudioApi.createStudioItem('notifications', payload);
+    if (result?.ok === false || !result?.item?.id) {
+      throw new Error(result?.message || result?.detail || '保存通知渠道失败');
+    }
     setDraft(null);
     onToast('通知渠道已保存', 'good');
     await load();
@@ -56,8 +67,8 @@ export default function Notifications({ onToast }) {
 
   async function test(item) {
     const result = await StudioApi.studioAction('notifications', item.id, 'test', {});
-    const failed = result.ok === false || result.items?.some(delivery => delivery.ok === false);
-    if (failed) setError(result.message || '测试投递失败，请检查渠道配置。');
+    const failed = result?.ok !== true || result.items?.some(delivery => delivery.ok === false);
+    if (failed) setError(result?.message || result?.detail || '测试投递失败，请检查渠道配置。');
     else onToast(result.message || '测试通知已发送', 'good');
     await load();
   }
@@ -77,7 +88,7 @@ export default function Notifications({ onToast }) {
           <RefreshCw size={15} />
         </button>
       </div>
-      {error && <div role="alert" className="ms-alert bad">{error}</div>}
+      {error && <div role="alert" className="ms-alert error">{error}</div>}
       {draft && (
         <form className="ms-stack ms-notification-form" onSubmit={event => { event.preventDefault(); void run(save); }}>
           <div className="ms-grid-2">
@@ -92,7 +103,7 @@ export default function Notifications({ onToast }) {
             )}
             <label>令牌<input className="ms-input" type="password" autoComplete="new-password" value={draft.token} onChange={event => setDraft({ ...draft, token: event.target.value })} /></label>
           </div>
-          {draft.id && <p className="ms-hint">连接信息留空时沿用已保存的值。</p>}
+          {draft.id && <p className="ms-hint">{typeChanged ? '切换渠道后，请填写新渠道的连接信息。' : '连接信息留空时沿用已保存的值。'}</p>}
           <fieldset className="ms-event-options">
             <legend>推送事件</legend>
             {Object.entries(events).map(([key, label]) => (
@@ -120,7 +131,8 @@ export default function Notifications({ onToast }) {
             <button className="ms-btn" disabled={busy || Boolean(draft)} onClick={() => setDraft(editChannel(item))}><Pencil size={14} />编辑</button>
             <button className="ms-btn" disabled={busy || !item.enabled} onClick={() => run(() => test(item))}><Send size={14} />测试推送</button>
             <button className="ms-btn ms-btn-ghost" title="删除" aria-label={`删除 ${item.name}`} disabled={busy || Boolean(draft)} onClick={() => run(async () => {
-              await StudioApi.deleteStudioItem('notifications', item.id);
+              const result = await StudioApi.deleteStudioItem('notifications', item.id);
+              if (result?.ok !== true) throw new Error(result?.message || result?.detail || '删除通知渠道失败');
               await load();
             })}><Trash2 size={14} /></button>
           </div>

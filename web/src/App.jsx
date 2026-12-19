@@ -980,7 +980,7 @@ export default function App() {
     }));
     selectArtist(artistId);
     setTab('draw');
-    addToast('已复用全部参数到绘图台', 'good');
+    addToast('已将参数载入创作台', 'good');
     setCreationMode('image');
   };
 
@@ -1484,7 +1484,7 @@ export default function App() {
             onApplyTemplateToEngine={(tpl) => {
               setPrefillLlmTemplate({ ...tpl, _token: Date.now() });
               setTab('engine');
-              addToast(`已将「${tpl.model || tpl.id}」填入 GPU 引擎大模型配置`, 'good');
+              addToast(`已将「${tpl.model || tpl.id}」填入模型设置`, 'good');
             }}
           />
         )}

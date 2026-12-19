@@ -22,7 +22,12 @@ async function view(page,entry){const nav=page.locator('.ms-sidebar:visible, .ms
 async function stable(page){await page.evaluate(async font=>{await document.fonts.ready;for(const image of document.images){if(image.src.startsWith('data:image/svg+xml')&&!image.dataset.visualFont){let svg=decodeURIComponent(image.src.slice(image.src.indexOf(',')+1));svg=svg.replace('<defs>','<defs><style>@font-face{font-family:KomaVisual;src:url(data:font/woff2;base64,'+font+')}text{font-family:KomaVisual}</style>');image.dataset.visualFont='true';image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);}}await Promise.all([...document.images].map(image=>image.complete?Promise.resolve():new Promise(resolve=>{image.onload=resolve;image.onerror=resolve;})));},fontData);}
 async function capture(page,name){
   await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0);});
-  await page.mouse.move(1,1);if(test.info().project.use.isMobile)await page.touchscreen.tap(1,1);await stable(page);
+  await page.mouse.move(1, 1);
+  // A tap outside an open dialog would dismiss the content under test.
+  if (test.info().project.use.isMobile && !(await page.locator('.ms-modal-backdrop').count())) {
+    await page.touchscreen.tap(1, 1);
+  }
+  await stable(page);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width);
   if(process.env.KOMA_VISUAL_PROBE==='1')await page.addStyleTag({content:'.ms-sidebar,.ms-mobile-nav{background:#ff00aa!important}'});
   // Chromium can rasterize a fractional offscreen button twice at the viewport edge.
@@ -31,6 +36,47 @@ async function capture(page,name){
   await expect(page).toHaveScreenshot(name+'.png',{fullPage:true});
 }
 test('image workshop',async({page})=>{await capture(page,'image-workshop');});
+test('settings share appearance and queue preferences', async ({ page }) => {
+  await view(page, '设置中心');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await expect(button('单路')).toHaveAttribute('aria-pressed', 'true');
+  await capture(page, 'general-settings');
+  await button('浅色').click();
+  await button('紧凑').click();
+  await button('双路并发').click();
+  await expect(button('双路并发')).toHaveAttribute('aria-pressed', 'true');
+  await view(page, '任务队列');
+  await expect(button('双路并发')).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await view(page, '设置中心');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('html')).toHaveAttribute('data-gallery-view', 'compact');
+  await expect(button('浅色')).toHaveAttribute('aria-pressed', 'true');
+});
+test('channel settings and AMD video template handoff', async ({ page }) => {
+  const button = name => page.getByRole('button', { name, exact: true });
+  await view(page, '设置中心');
+  await button('渠道设置').click();
+  await expect(page.getByRole('group', { name: '选择算力平台' })).toBeVisible();
+  await capture(page, 'channel-settings');
+  const openTemplate = async () => {
+    await page.getByRole('tabpanel', { name: '平台连接' }).getByRole('button', { name: '模板库' }).click();
+    await button('视频生成').click();
+  };
+  await openTemplate();
+  await button('接入 AMD 视频节点').click();
+  const notebook = page.getByRole('region', { name: 'Notebook 算力渠道' });
+  await expect(notebook).toContainText('koma-amd-h3.ipynb');
+  await expect(notebook.getByLabel('节点连接码')).toBeVisible();
+  await openTemplate();
+  await button('进入文生视频').click();
+  await expect(button('纯文生视频')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('默认画质')).toHaveAttribute('aria-pressed', 'true');
+  await button('快速预览').click();
+  await view(page, '任务队列');
+  await view(page, '创作台');
+  await expect(button('快速预览')).toHaveAttribute('aria-pressed', 'true');
+});
 test('video workshop',async({page})=>{await page.getByRole('tab',{name:'视频',exact:true}).click();await expect(page.getByRole('heading',{name:'视频工坊',exact:true})).toBeVisible();await capture(page,'video-workshop');});
 test('SeedVR2 workshop',async({page})=>{await page.getByRole('tab',{name:'精修',exact:true}).click();await expect(page.getByRole('heading',{name:'SeedVR2 精修',exact:true})).toBeVisible();await capture(page,'seedvr2-workshop');});
 test('persistent chat and safe Markdown',async({page})=>{await page.getByRole('tab',{name:'对话',exact:true}).click();await page.getByRole('button',{name:/雨后山谷的分镜/}).click();await expect(page.locator('.ms-chat-message')).toHaveCount(2);await capture(page,'chat');await page.getByRole('button',{name:'解析分镜队列',exact:true}).click();await expect(page.getByRole('button',{name:/一键入队 1 条分镜/})).toBeVisible();await capture(page,'storyboard-parser');});
@@ -38,7 +84,25 @@ test('workflow dynamic fields',async({page})=>{await view(page,'工作流');awai
 test('gallery and image lineage comparison',async({page})=>{await view(page,'作品图库');await expect(page.locator('.ms-gallery-grid img')).toHaveCount(4);await capture(page,'gallery');await page.locator('.ms-gallery-grid > div:nth-child(2) img').click();await page.getByRole('button',{name:'Before / After',exact:true}).click();await expect(page.locator('.ms-ab-stage img')).toHaveCount(2);await capture(page,'lineage-ab');});
 test('character card editor',async({page})=>{await page.getByRole('combobox',{name:'角色卡',exact:true}).selectOption('demo-character');await page.getByRole('button',{name:'编辑角色卡',exact:true}).click();await expect(page.getByRole('heading',{name:'角色与风格卡',exact:true})).toBeVisible();await capture(page,'character-card');});
 test('managed Colab node lifecycle waits for confirmation',async({page})=>{await view(page,'设置中心');await page.getByRole('button',{name:'渠道设置',exact:true}).click();await page.getByRole('tab',{name:'算力池',exact:true}).click();await page.getByRole('button',{name:'新增节点',exact:true}).click();await page.getByRole('textbox',{name:'节点名称',exact:true}).fill('分镜 Colab 节点');await page.getByRole('combobox',{name:'平台',exact:true}).selectOption('colab');await page.getByRole('checkbox',{name:'由工作台管理 Colab 生命周期',exact:true}).check();await page.getByRole('combobox',{name:'Colab 账户',exact:true}).selectOption('demo-account');await capture(page,'managed-node-editor');await page.getByRole('button',{name:'保存节点',exact:true}).click();await page.getByRole('button',{name:'启动节点',exact:true}).click();await expect(page.getByText(/image.*已就绪/)).toBeVisible();await page.getByRole('button',{name:'释放节点',exact:true}).click();await expect(page.getByText(/已确认释放/)).toBeVisible();});
-test('ZIP and JSON backups export and restore locally',async({page})=>{await view(page,'设置中心');await page.getByRole('tab',{name:'备份迁移',exact:true}).click();const event=page.waitForEvent('download');await page.getByRole('button',{name:'导出整站 ZIP',exact:true}).click();const download=await event,path=await download.path();expect(download.suggestedFilename()).toMatch(/\.zip$/);expect(readFileSync(path).subarray(0,2).toString()).toBe('PK');await page.locator('input[type=file]').setInputFiles({name:download.suggestedFilename(),mimeType:'application/zip',buffer:readFileSync(path)});await expect(page.getByText(/已读取 ZIP 整站备份/)).toBeVisible();await page.getByRole('button',{name:'导入此备份',exact:true}).click();await expect(page.getByText('迁移完成，请刷新工作台读取新数据',{exact:true})).toBeVisible();const jsonEvent=page.waitForEvent('download');await page.getByRole('button',{name:'导出 JSON 元数据',exact:true}).click();const jsonDownload=await jsonEvent;expect(JSON.parse(readFileSync(await jsonDownload.path(),'utf8')).version).toBe(1);});
+test('ZIP and JSON backups export and restore locally', async ({ page }) => {
+  await view(page, '设置中心');
+  await page.getByRole('tab', { name: '备份迁移', exact: true }).click();
+  const backup = page.getByRole('tabpanel', { name: '备份迁移' });
+  const event = page.waitForEvent('download');
+  await backup.getByRole('button', { name: '导出整站 ZIP', exact: true }).click();
+  const download = await event;
+  const buffer = readFileSync(await download.path());
+  expect(download.suggestedFilename()).toMatch(/\.zip$/);
+  expect(buffer.subarray(0, 2).toString()).toBe('PK');
+  await backup.locator('input[type=file]').setInputFiles({ name: download.suggestedFilename(), mimeType: 'application/zip', buffer });
+  await expect(backup.getByText(/已读取 ZIP 整站备份/)).toBeVisible();
+  await backup.getByRole('button', { name: '导入此备份', exact: true }).click();
+  await expect(page.getByText('迁移完成，请刷新工作台读取新数据', { exact: true })).toBeVisible();
+  const jsonEvent = page.waitForEvent('download');
+  await backup.getByRole('button', { name: '导出 JSON 元数据', exact: true }).click();
+  const jsonDownload = await jsonEvent;
+  expect(JSON.parse(readFileSync(await jsonDownload.path(), 'utf8')).version).toBe(1);
+});
 for(const [entry,name,ready] of [['模型与预算','engine-settings','私有大模型'],['CU 账本','cu-ledger','按账户汇总'],['算力池','compute-pool','路由预检'],['通知','notifications','尚未配置通知渠道。'],['备份迁移','backup','工作台快照'],['服务器','servers','保存常用控制台地址。登录状态由目标服务器管理。']])test(name,async({page})=>{
   await view(page,'设置中心');
   if (['模型与预算','CU 账本','算力池'].includes(entry)) {

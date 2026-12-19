@@ -384,7 +384,7 @@ export default function WorkflowsPage({ workflowState, onRefreshWorkflows, isClo
 
               {(report.lora_slots || []).length > 0 && (
                 <div className="ms-alert info" style={{ flexDirection: 'column', gap: 4 }}>
-                  <strong>已识别 {report.lora_slots.length} 个独立 LoRA 槽位（启用后可在绘图台自由开关和调权）：</strong>
+                  <strong>已识别 {report.lora_slots.length} 个独立 LoRA 槽位（启用后可在创作台自由开关和调权）：</strong>
                   {report.lora_slots.map((slot) => (
                     <span key={slot.node_id} className="ms-mono" style={{ fontSize: '0.76rem' }}>
                       #{slot.node_id} {slot.lora_name}（model={slot.strength_model}{slot.strength_clip != null ? `, clip=${slot.strength_clip}` : ''}）

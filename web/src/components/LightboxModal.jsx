@@ -461,7 +461,7 @@ export default function LightboxModal({
                   </button>}
                   {onSendToVideo && <button type="button" className="ms-btn" onClick={() => { onSendToVideo(item); onClose?.(); }}><Film size={14} /> {video ? '尾段续写' : '送入视频工坊'}</button>}
                   {onSeedVR2 && <button type="button" className="ms-btn" onClick={() => { onSeedVR2(item); onClose?.(); }}><Sparkles size={14} /> SeedVR2 精修</button>}
-                  {video && onExtractFrames && <button type="button" className="ms-btn" onClick={() => onExtractFrames(item)}><Scissors size={14} /> 抽末帧到绘图台</button>}
+                  {video && onExtractFrames && <button type="button" className="ms-btn" onClick={() => onExtractFrames(item)}><Scissors size={14} /> 抽末帧到创作台</button>}
                   {item.name && (
                     <button
                       type="button"

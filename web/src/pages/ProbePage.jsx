@@ -478,7 +478,7 @@ export default function ProbePage({
         <div className="ms-card ms-probe-empty">
           <Server size={28} />
           <strong>该平台下暂无已接入节点</strong>
-          <p className="ms-hint">可前往左侧「魔搭 / AMD Radeon」或「GPU 引擎 → 算力池」快速接入新算力节点。</p>
+          <p className="ms-hint">到设置中心的「渠道设置 → 算力池」接入节点。</p>
           <button type="button" className="ms-btn ms-btn-primary ms-btn-sm" onClick={() => onGoEngine?.(null)}>
             前往接入算力节点
           </button>

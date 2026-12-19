@@ -3,7 +3,7 @@
   'use strict';
   const KEY = 'koma.appearance.v1';
   const assetBase = new URL('.', document.currentScript.src);
-  const defaults = {theme:'light',wallpaper:'anime',opacity:76,overlay:18,blur:0,glass:18,position:50};
+  const defaults = {theme:'auto',wallpaper:'none',opacity:88,overlay:30,blur:0,glass:18,position:50,gallery_view:'standard'};
   const builtins = [
     {id:'none',name:'纯色 · 专注',src:''},
     {id:'anime',name:'动漫 · 日落天台',src:new URL('wallpapers/anime.webp',assetBase).href},
@@ -13,6 +13,7 @@
   function normalize(raw) {
     const s = Object.assign({}, defaults, raw && typeof raw === 'object' ? raw : {});
     if (!['light','dark','auto'].includes(s.theme)) s.theme = defaults.theme;
+    if (!['standard','compact'].includes(s.gallery_view)) s.gallery_view = defaults.gallery_view;
     if (typeof s.wallpaper !== 'string' || !/^(none|anime|mist|dusk|custom-[a-z0-9-]+)$/.test(s.wallpaper)) s.wallpaper = defaults.wallpaper;
     for (const [key,min,max] of [['opacity',45,100],['overlay',0,80],['blur',0,20],['glass',0,30],['position',0,100]]) {
       s[key] = Number.isFinite(Number(s[key])) ? Math.min(max,Math.max(min,Number(s[key]))) : defaults[key];
@@ -37,12 +38,14 @@
   function applyTheme() {
     const theme = settings.theme === 'auto' ? (media.matches ? 'dark' : 'light') : settings.theme;
     root.dataset.theme = theme;
+    root.dataset.galleryView = settings.gallery_view;
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content',theme === 'dark' ? '#121a19' : '#f3f4f1');
     root.style.setProperty('--surface-opacity',settings.opacity / 100);
     root.style.setProperty('--wall-overlay',settings.overlay / 100);
     root.style.setProperty('--wall-blur',settings.blur + 'px');
     root.style.setProperty('--glass-blur',settings.glass + 'px');
     root.style.setProperty('--wall-position',settings.position + '%');
+    window.dispatchEvent(new Event('koma:appearance'));
   }
   function wallpaperSource() { return builtins.find(w => w.id === settings.wallpaper)?.src || urls.get(settings.wallpaper) || ''; }
   function applyWallpaper() {
@@ -143,7 +146,27 @@
     catch(e) { message(e instanceof TypeError ? '无法直接读取原图，请先保存图片，再从这里上传。' : e.message,true); }
     finally { busy = false; }
   }
-  window.KomaAppearance = {open:() => ready.then(open),useGenerated};
+  function updatePreferences(patch) {
+    const next = { ...settings };
+    if (['light', 'dark', 'auto'].includes(patch.theme)) next.theme = patch.theme;
+    if (['standard', 'compact'].includes(patch.gallery_view)) next.gallery_view = patch.gallery_view;
+    if (builtins.some(item => item.id === patch.wallpaper)) next.wallpaper = patch.wallpaper;
+    if (Number.isFinite(patch.wall_blur)) next.blur = patch.wall_blur;
+    if (Number.isFinite(patch.wall_overlay)) next.overlay = patch.wall_overlay;
+    settings = normalize(next);
+    applyTheme();
+    applyWallpaper();
+    if (dialog) { syncControls(); renderChoices(); }
+    return save();
+  }
+  window.KomaAppearance = {
+    open: () => ready.then(open), useGenerated, updatePreferences,
+    preferences: () => ({
+      theme: settings.theme, gallery_view: settings.gallery_view,
+      wall_overlay: settings.overlay, wall_blur: settings.blur,
+      ...(settings.wallpaper.startsWith('custom-') ? {} : {wallpaper: settings.wallpaper}),
+    }),
+  };
   function init() {
     dialog = document.createElement('dialog'); dialog.className = 'appearance-dialog'; dialog.id = 'appearanceDialog'; dialog.setAttribute('aria-labelledby','appearanceTitle');
     dialog.innerHTML = `
@@ -172,7 +195,7 @@
     dialog.addEventListener('click',e => { if (e.target === dialog) { const rect = dialog.getBoundingClientRect(); if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) close(); } });
     for (const button of dialog.querySelectorAll('[data-theme-choice]')) button.onclick = () => { settings.theme = button.dataset.themeChoice; applyTheme(); syncControls(); if (save()) message('主题已保存。'); };
     for (const input of dialog.querySelectorAll('[data-appearance-range]')) input.oninput = () => { settings[input.dataset.appearanceRange] = Number(input.value); applyTheme(); syncControls(); save(); };
-    dialog.querySelector('#appearanceReset').onclick = () => { selectionVersion++; settings = {...defaults}; applyTheme(); applyWallpaper(); syncControls(); renderChoices(); if (save()) message('已恢复默认外观；上传的图片仍保留。'); };
+    dialog.querySelector('#appearanceReset').onclick = () => { selectionVersion++; settings = {...defaults,gallery_view:settings.gallery_view}; applyTheme(); applyWallpaper(); syncControls(); renderChoices(); if (save()) message('已恢复默认外观；上传的图片仍保留。'); };
     const upload = dialog.querySelector('#appearanceUpload'), file = dialog.querySelector('#appearanceFile');
     upload.onclick = () => file.click();
     file.onchange = async () => {

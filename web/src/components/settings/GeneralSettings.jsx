@@ -54,11 +54,16 @@ export default function GeneralSettings({
   async function syncCloud(upload) {
     setBusy(true);
     try {
-      const { settings } = await StudioApi.getPreferences();
+      const response = await StudioApi.getPreferences();
+      const settings = response?.settings;
+      if (response?.ok === false || !settings || typeof settings !== 'object' || Array.isArray(settings)) {
+        throw new Error(response?.message || response?.detail || '读取云端显示偏好失败');
+      }
       if (upload) {
-        await StudioApi.savePreferences({ ...settings, ...appearance.preferences() });
+        const result = await StudioApi.savePreferences({ ...settings, ...appearance.preferences() });
+        if (result?.ok !== true) throw new Error(result?.message || result?.detail || '保存云端显示偏好失败');
         onToast('显示偏好已保存到 Cloudflare', 'good');
-      } else if (!settings || !Object.keys(settings).length) {
+      } else if (!Object.keys(settings).length) {
         onToast('云端尚未保存显示偏好');
       } else if (update(settings)) {
         onToast('已应用云端显示偏好', 'good');

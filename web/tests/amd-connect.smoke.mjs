@@ -79,6 +79,9 @@ async function exercise(browser, mobile) {
     await enter();
     const panel = page.getByRole('region', { name: 'Notebook 算力渠道' });
     const command = panel.locator('pre');
+    const tasks = panel.getByRole('group', { name: '部署任务' });
+    await expect(tasks.getByRole('button', { name: /对话/ })).toHaveAttribute('aria-pressed', 'true');
+    await tasks.getByRole('button', { name: /生图/ }).click();
     await expect(command).toContainText('--provider amd');
     await expect(command).toContainText('--download-connections 128');
     await expect(command).toContainText('--smoke-image');
@@ -104,6 +107,7 @@ async function exercise(browser, mobile) {
     await submit(first);
     await expect(token).toHaveValue('');
     await expect(button('开始生图')).toBeVisible();
+    await expect(button('开始生成视频')).toBeVisible();
     assert.deepEqual(checks.map(check => check.enabled), [false, true]);
     const original = state.nodes[0];
     original.name = '我的 AMD';

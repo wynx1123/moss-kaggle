@@ -1,52 +1,96 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="edge-tools">
 <head>
   <base href="__BASE__/">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#f3f4f1">
+  <meta name="theme-color" content="#f5f8fa">
   <title>连接状态 · Koma Studio</title>
-  <link rel="stylesheet" href="studio.css?v=5d2f62c8b029">
-  <script src="studio.js?v=5d2f62c8b029"></script>
-  <link rel="stylesheet" href="cloudflare.css?v=5d2f62c8b029">
-  <script defer src="cloudflare.js?v=5d2f62c8b029"></script>
+  <link rel="stylesheet" href="studio.css?v=c5b816473d8a">
+  <script src="studio.js?v=c5b816473d8a"></script>
+  <link rel="stylesheet" href="cloudflare.css?v=c5b816473d8a">
+  <script defer src="cloudflare.js?v=c5b816473d8a"></script>
 </head>
 <body class="edge-page">
-  <header class="edge-header">
-    <a class="edge-wordmark" href="./" aria-label="Koma Studio 工作台"><span class="edge-mark">K</span><b>KOMA<span> STUDIO</span></b></a>
-    <nav aria-label="面板导航"><a href="./">工作台</a><a href="admin">引擎管理</a><a href="setup">配置引擎</a><a class="current" href="cloudflare" aria-current="page">连接状态</a></nav>
-    <a class="edge-signout" href="logout">退出 <span aria-hidden="true">↗</span></a>
+  <header class="edge-header nav-in">
+    <a class="edge-wordmark" href="./">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16 3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94"/></svg>
+      Koma Studio
+    </a>
+    <nav aria-label="面板导航">
+      <a href="./">工作台</a>
+      <a href="admin">引擎管理</a>
+      <a href="setup">配置引擎</a>
+      <a href="cloudflare" aria-current="page">连接状态</a>
+    </nav>
+    <span class="nav-sp" hidden></span>
+    <a class="edge-signout" href="logout">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>退出
+    </a>
   </header>
-  <main class="edge-main" id="edgeDashboard">
-    <section class="edge-heading">
-      <div><p class="edge-eyebrow"><span class="edge-cloud" aria-hidden="true">☁</span> CLOUDFLARE / KOMA</p><h1>你的创作空间，独立运行。</h1><p class="edge-subtitle">查看图片保存、Cloudflare 控制台与 GPU 引擎的状态。</p></div>
-      <button class="edge-button" id="edgeRefresh" type="button"><span aria-hidden="true">↻</span> 刷新状态</button>
-    </section>
-    <div class="edge-alert" id="edgeError" role="alert" hidden></div>
+  <main id="edgeDashboard">
+    <div class="edge-heading">
+      <h1>连接状态</h1>
+      <button id="edgeRefresh" class="edge-primary" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>刷新状态
+      </button>
+    </div>
+    <div id="edgeError" role="alert" hidden></div>
     <section class="edge-overview" aria-label="连接概览">
-      <article class="edge-stat"><span class="edge-stat-label">控制台连接</span><strong id="edgeConnection">读取中</strong><span class="edge-stat-note" id="edgeChecked">等待首次检查</span></article>
-      <article class="edge-stat"><span class="edge-stat-label">本次后端响应</span><strong><span id="edgeLatency">—</span><small> ms</small></strong><span class="edge-stat-note">一次状态请求的实际耗时</span></article>
-      <article class="edge-stat"><span class="edge-stat-label">边缘位置</span><strong class="edge-mono" id="edgeColo">—</strong><span class="edge-stat-note" id="edgeCountry">Cloudflare 请求节点</span></article>
-      <article class="edge-stat"><span class="edge-stat-label">创作引擎</span><strong id="edgePhase">读取中</strong><span class="edge-stat-note" id="edgeProvider">等待后端状态</span></article>
+      <div><span>控制台</span><strong id="edgeConnection" role="status">读取中</strong><span id="edgeChecked">等待首次检查</span></div>
+      <div><span>响应耗时</span><strong><span id="edgeLatency">—</span> <small>ms</small></strong><span>每 30 秒刷新</span></div>
+      <div><span>Cloudflare 节点</span><strong id="edgeColo">—</strong><span id="edgeCountry">读取中</span></div>
+      <div><span>GPU 引擎</span><strong id="edgePhase">读取中</strong><span id="edgeProvider">等待平台状态</span></div>
     </section>
     <div class="edge-columns">
-      <section class="edge-card edge-route-card" aria-labelledby="edgeRouteTitle">
-        <div class="edge-section-head"><div><p class="edge-eyebrow">CONNECTION MAP</p><h2 id="edgeRouteTitle">从灵感到画面</h2></div><span class="edge-tag">实时检查</span></div>
-        <ol class="edge-route">
-          <li><span class="edge-route-symbol" aria-hidden="true">01</span><div><h3>你的浏览器</h3><p>描述、预设和壁纸保存在本机。</p><code id="edgePublicUrl">—</code></div><span class="edge-route-state good">已连接</span></li>
-          <li><span class="edge-route-symbol cloud" aria-hidden="true">02</span><div><h3>Cloudflare 独立控制台</h3><p>工作台、登录、工作流和自动开关机。</p><code id="edgeRevision">—</code></div><span class="edge-route-state good">运行中</span></li>
-          <li><span class="edge-route-symbol" aria-hidden="true">03</span><div><h3>作品与设置</h3><p>R2 保存原图，D1 保存图库和工作流，KV 保存设置。</p><code id="edgeBackend">—</code></div><span class="edge-route-state" id="edgeBackendState">检查中</span></li>
-          <li><span class="edge-route-symbol" aria-hidden="true">04</span><div><h3 id="edgeGpuTitle">GPU 创作引擎</h3><p id="edgeGpuDetail">等待控制台返回当前状态。</p><code id="edgeKernel">—</code></div><span class="edge-route-state" id="edgeGpuState">检查中</span></li>
-        </ol>
-        <div class="edge-route-footer"><span class="edge-live-dot" aria-hidden="true"></span><p>Cloudflare 直接管理 GPU；连接正常时每 30 秒更新。</p></div>
+      <section aria-labelledby="edgeRouteTitle">
+        <h2 id="edgeRouteTitle">连接详情</h2>
+        <ul class="edge-route">
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <div><h3>工作台地址</h3><code id="edgePublicUrl">—</code></div>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            <div><h3>Cloudflare 独立控制台</h3><code id="edgeRevision">—</code></div>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5M3 12A9 3 0 0 0 21 12"/></svg>
+            <div><h3>作品与设置</h3><p id="edgeBackend">—</p></div>
+            <span class="edge-route-state" id="edgeBackendState">检查中</span>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
+            <div><h3 id="edgeGpuTitle">GPU 创作引擎</h3><p id="edgeGpuDetail">等待平台状态</p><code id="edgeKernel">—</code></div>
+            <span class="edge-route-state" id="edgeGpuState">检查中</span>
+          </li>
+        </ul>
+        <nav class="edge-platforms" id="edgePlatforms" aria-label="GPU 平台" hidden></nav>
       </section>
-      <aside class="edge-side">
-        <section class="edge-card edge-create-card"><p class="edge-eyebrow">YOUR NEXT FRAME</p><h2>让灵感继续。</h2><p>回到工作台，写下描述，<br>把想象交给 Koma。</p><a class="edge-button primary" href="./">打开工作台 <span aria-hidden="true">↗</span></a><nav class="edge-platforms" id="edgePlatforms" aria-label="GPU 平台" hidden></nav><div class="edge-create-art" aria-hidden="true"><span></span><i></i><b>K</b></div></section>
-        <section class="edge-card edge-sync-card"><div class="edge-section-head"><h2>界面同步</h2><span class="edge-tag" id="edgeFileCount">— 个文件</span></div><p>每次构建读取项目中的最新界面。工作台与管理页使用同一套功能。</p><dl><div><dt>版本指纹</dt><dd class="edge-mono" id="edgeBuildRevision">—</dd></div><div><dt>构建时间</dt><dd id="edgeBuildTime">—</dd></div></dl><details><summary>查看同步文件 <span aria-hidden="true">＋</span></summary><ul class="edge-files" id="edgeFiles"></ul></details></section>
-      </aside>
+      <div>
+        <section aria-labelledby="buildTitle">
+          <h2 id="buildTitle">界面同步</h2>
+          <dl>
+            <div><dt>版本指纹</dt><dd id="edgeBuildRevision">—</dd></div>
+            <div><dt>构建时间</dt><dd id="edgeBuildTime">—</dd></div>
+          </dl>
+          <details>
+            <summary>查看同步文件 <span id="edgeFileCount">— 个文件</span></summary>
+            <ul class="edge-files" id="edgeFiles"></ul>
+          </details>
+        </section>
+        <section class="edge-api">
+          <h2><label for="edgeApiBase">OpenAI Base URL</label></h2>
+          <div>
+            <input id="edgeApiBase" readonly>
+            <button id="edgeCopy" type="button">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>复制
+            </button>
+          </div>
+          <p id="edgeCopyStatus" role="status" aria-live="polite"></p>
+        </section>
+      </div>
     </div>
-    <section class="edge-card edge-api-card"><div><p class="edge-eyebrow">CONNECT YOUR TOOLS</p><h2>也可以从你的应用开始。</h2><p>使用控制台配置的客户端 API Key，连接 OpenAI 兼容接口。</p></div><div class="edge-api-address"><label for="edgeApiBase">OpenAI Base URL</label><div><input class="edge-mono" id="edgeApiBase" readonly aria-label="OpenAI Base URL"><button class="edge-button" id="edgeCopy" type="button">复制</button></div><span id="edgeCopyStatus" role="status" aria-live="polite"></span></div></section>
-    <footer class="edge-footer"><span>Koma Studio <i> / </i> Cloudflare</span><span>给想象一个空间。</span></footer>
   </main>
 </body>
 </html>
