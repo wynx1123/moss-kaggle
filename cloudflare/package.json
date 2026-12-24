@@ -1,0 +1,19 @@
+{
+  "name": "koma-cloudflare-panel",
+  "version": "1.0.0",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Cloudflare Koma Studio with Colab and Kaggle GPU runtimes",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node local-config.mjs && wrangler dev --config wrangler.local.jsonc --port 8787",
+    "test": "node --test tests/*.test.mjs",
+    "check": "npm run build && npm test && wrangler deploy --dry-run",
+    "setup": "node scripts/setup.mjs",
+    "deploy": "node scripts/setup.mjs --update",
+    "bundle:runtime": "node scripts/runtime-bundle.mjs"
+  },
+  "devDependencies": { "wrangler": "4.164.0" }
+}

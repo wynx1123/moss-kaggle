@@ -1,0 +1,79 @@
+.ms-project-usage {
+  container-type: inline-size;
+  display: grid;
+  gap: 10px;
+  margin-block: 8px;
+}
+.ms-project-usage .ms-row {
+  justify-content: space-between;
+}
+.ms-project-usage .ms-row span,
+.ms-project-usage table {
+  color: var(--ms-ink-2);
+  font-size: .85rem;
+  font-variant-numeric: tabular-nums;
+}
+.ms-project-usage table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.ms-project-usage :is(th, td) {
+  text-align: right;
+  border-bottom: 1px solid var(--ms-border);
+  padding-block: 10px;
+  font-weight: 450;
+}
+.ms-project-usage th:first-child {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.ms-project-usage thead th,
+.ms-project-usage small {
+  color: var(--ms-ink-3);
+  font-size: .78rem;
+}
+.ms-project-usage small {
+  margin-inline-start: 8px;
+  white-space: nowrap;
+}
+.ms-project-usage summary {
+  cursor: pointer;
+  color: var(--ms-accent);
+  width: fit-content;
+}
+.ms-project-usage details p {
+  padding-top: 6px;
+}
+@container (max-width: 540px) {
+  .ms-project-usage thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .ms-project-usage :is(table, tbody, tr, th) {
+    display: block;
+  }
+  .ms-project-usage tbody tr {
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--ms-border);
+  }
+  .ms-project-usage tbody :is(th, td) {
+    padding-block: 4px;
+    border: 0;
+  }
+  .ms-project-usage tbody th {
+    padding-top: 10px;
+    font-weight: 650;
+  }
+  .ms-project-usage td {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ms-project-usage td::before {
+    content: attr(data-label);
+    color: var(--ms-ink-3);
+  }
+}

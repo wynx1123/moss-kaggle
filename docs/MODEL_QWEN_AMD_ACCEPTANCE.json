@@ -1,0 +1,1726 @@
+{
+  "model": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+  "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+  "download": [
+    {
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+      "status": "verified-existing",
+      "bytes": 24496398624,
+      "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+    },
+    {
+      "id": "dl_example09",
+      "source": "hf-mirror",
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+      "basename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+      "target_dir": "llm",
+      "target": "",
+      "status": "done",
+      "downloaded_bytes": 14080315584,
+      "total_bytes": 14080315584,
+      "percent": 100.0,
+      "speed_bps": 28505437,
+      "connections": 128,
+      "requested_connections": 128,
+      "phase": "done",
+      "resumed_bytes": 3643801600,
+      "retries": 299,
+      "eta_seconds": 0,
+      "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651",
+      "path": "/workspace/qwen-test/models/Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+      "error": "",
+      "created_at": 1797080589813,
+      "updated_at": 1797080955937,
+      "download_host": "cas-bridge.xethub.hf.co",
+      "resumable": true,
+      "elapsed": 366.12
+    }
+  ],
+  "inference": {
+    "hardware": {
+      "commands": {
+        "hipcc": "/opt/rocm/bin/hipcc",
+        "cmake": null,
+        "ninja": "/opt/venv/bin/ninja",
+        "gcc": "/usr/bin/gcc",
+        "g++": "/usr/bin/g++",
+        "rocm-smi": "/opt/rocm/bin/rocm-smi",
+        "llama-server": null
+      },
+      "disk": [
+        105089261568,
+        9092108288,
+        90611666944
+      ],
+      "torch": {
+        "version": "2.10.0+rocm7.2.4.git3d3aa833",
+        "hip": "7.2.53211",
+        "available": true,
+        "name": "AMD Radeon Graphics",
+        "memory": 51522830336,
+        "arch": "gfx1100"
+      },
+      "hip_paths": [
+        "/opt/rocm-7.2.4",
+        "/opt/rocm"
+      ]
+    },
+    "load_seconds": 18.06,
+    "results": [
+      {
+        "test": "chinese",
+        "prompt": "请用中文简洁介绍你的用途，最多两句话。",
+        "response": "我是千问，一个大型语言模型，能够理解和生成自然语言，帮你完成问答、写作、翻译、代码、推理分析等各类任务。有什么可以帮你的，尽管说。",
+        "reasoning": "",
+        "ttft_seconds": 0.528,
+        "elapsed": 1.21,
+        "usage": {
+          "completion_tokens": 39,
+          "prompt_tokens": 34,
+          "total_tokens": 73,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        },
+        "finish_reason": "stop",
+        "timings": {
+          "cache_n": 0,
+          "prompt_n": 34,
+          "prompt_ms": 513.101,
+          "prompt_per_token_ms": 15.091205882352941,
+          "prompt_per_second": 66.26375703808802,
+          "predicted_n": 39,
+          "predicted_ms": 682.131,
+          "predicted_per_token_ms": 17.950815789473683,
+          "predicted_per_second": 55.707774606343946
+        }
+      },
+      {
+        "test": "math",
+        "prompt": "计算 17×23，只输出数字。",
+        "response": "391",
+        "reasoning": "",
+        "ttft_seconds": 0.208,
+        "elapsed": 0.268,
+        "usage": {
+          "completion_tokens": 4,
+          "prompt_tokens": 35,
+          "total_tokens": 39,
+          "prompt_tokens_details": {
+            "cached_tokens": 13
+          }
+        },
+        "finish_reason": "stop",
+        "timings": {
+          "cache_n": 13,
+          "prompt_n": 22,
+          "prompt_ms": 161.47,
+          "prompt_per_token_ms": 7.339545454545455,
+          "prompt_per_second": 136.24821948349538,
+          "predicted_n": 4,
+          "predicted_ms": 59.215,
+          "predicted_per_token_ms": 19.738333333333333,
+          "predicted_per_second": 50.66283880773453
+        }
+      },
+      {
+        "test": "coding",
+        "prompt": "写一个 Python 函数 sum_odd_squares(n)，返回 1 到 n 中奇数的平方和。只给代码。",
+        "response": "```python\ndef sum_odd_squares(n):\n    return sum(i ** 2 for i in range(1, n + 1) if i % 2 == 1)\n```",
+        "reasoning": "",
+        "ttft_seconds": 0.201,
+        "elapsed": 0.934,
+        "usage": {
+          "completion_tokens": 42,
+          "prompt_tokens": 51,
+          "total_tokens": 93,
+          "prompt_tokens_details": {
+            "cached_tokens": 13
+          }
+        },
+        "finish_reason": "stop",
+        "timings": {
+          "cache_n": 13,
+          "prompt_n": 38,
+          "prompt_ms": 151.944,
+          "prompt_per_token_ms": 3.9985263157894733,
+          "prompt_per_second": 250.09213920918233,
+          "predicted_n": 42,
+          "predicted_ms": 732.898,
+          "predicted_per_token_ms": 17.87556097560976,
+          "predicted_per_second": 55.94230029281018
+        }
+      }
+    ],
+    "server_pid": 12262,
+    "server_port": 18090
+  },
+  "automation": {
+    "phase": "done",
+    "iterations": 2,
+    "model": "qwen4-35b-a3b-uncensored",
+    "work": "/workspace/qwen-test/runtime",
+    "source": "/workspace/koma-automated-src",
+    "elapsed": 83.83
+  },
+  "bootstrap": {
+    "preset": "qwen4-uncensored",
+    "phase": "ready",
+    "backend": "rocm",
+    "model": "qwen4-35b-a3b-uncensored",
+    "smoke_file": "/workspace/qwen-test/runtime/llm-smoke.json"
+  },
+  "gateway_smoke": {
+    "preset": "qwen4-uncensored",
+    "phase": "ready",
+    "results": [
+      {
+        "test": "chinese",
+        "passed": true,
+        "response": "我是千问，一个大型语言模型，能够理解和生成自然语言，帮你完成问答、写作、翻译、代码、推理分析等各类任务。有什么可以帮你的，尽管说。",
+        "seconds": 0.807,
+        "usage": {
+          "completion_tokens": 39,
+          "prompt_tokens": 34,
+          "total_tokens": 73,
+          "prompt_tokens_details": {
+            "cached_tokens": 30
+          }
+        },
+        "timings": {
+          "cache_n": 30,
+          "prompt_n": 4,
+          "prompt_ms": 63.162,
+          "prompt_per_token_ms": 15.7905,
+          "prompt_per_second": 63.32921693423261,
+          "predicted_n": 39,
+          "predicted_ms": 672.71,
+          "predicted_per_token_ms": 17.702894736842108,
+          "predicted_per_second": 56.487936852432696
+        }
+      },
+      {
+        "test": "math",
+        "passed": true,
+        "response": "391",
+        "seconds": 0.172,
+        "usage": {
+          "completion_tokens": 4,
+          "prompt_tokens": 35,
+          "total_tokens": 39,
+          "prompt_tokens_details": {
+            "cached_tokens": 31
+          }
+        },
+        "timings": {
+          "cache_n": 31,
+          "prompt_n": 4,
+          "prompt_ms": 59.242,
+          "prompt_per_token_ms": 14.8105,
+          "prompt_per_second": 67.51966510246109,
+          "predicted_n": 4,
+          "predicted_ms": 58.287,
+          "predicted_per_token_ms": 19.429,
+          "predicted_per_second": 51.46945287971589
+        }
+      },
+      {
+        "test": "coding",
+        "passed": true,
+        "response": "```python\ndef sum_odd_squares(n):\n    return sum(i ** 2 for i in range(1, n + 1) if i % 2 == 1)\n```",
+        "seconds": 0.834,
+        "usage": {
+          "completion_tokens": 42,
+          "prompt_tokens": 51,
+          "total_tokens": 93,
+          "prompt_tokens_details": {
+            "cached_tokens": 47
+          }
+        },
+        "timings": {
+          "cache_n": 47,
+          "prompt_n": 4,
+          "prompt_ms": 57.731,
+          "prompt_per_token_ms": 14.43275,
+          "prompt_per_second": 69.2868649425785,
+          "predicted_n": 42,
+          "predicted_ms": 727.001,
+          "predicted_per_token_ms": 17.731731707317074,
+          "predicted_per_second": 56.39607098202066
+        }
+      }
+    ]
+  },
+  "automation_runs": [
+    {
+      "iteration": 1,
+      "seconds": 55.5,
+      "passed": true
+    },
+    {
+      "iteration": 2,
+      "seconds": 28.33,
+      "passed": true
+    }
+  ],
+  "gpu_proof": {
+    "rocm_smi": {
+      "returncode": 0,
+      "stdout": "{\"card0\": {\"GPU use (%)\": \"0\", \"VRAM Total Memory (B)\": \"51522830336\", \"VRAM Total Used Memory (B)\": \"23794937856\"}}\n",
+      "stderr": ""
+    },
+    "gateway_health": {
+      "status": "ok",
+      "comfy": "http://127.0.0.1:8188",
+      "comfy_ready": false,
+      "llm_ready": true,
+      "capabilities": [
+        "llm"
+      ],
+      "comfy_ports": [
+        "http://127.0.0.1:8188"
+      ],
+      "max_concurrency": 1,
+      "cached_models": [
+        "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+        "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf"
+      ],
+      "loaded_llm": "qwen4-35b-a3b-uncensored",
+      "cpu_percent": 4.1,
+      "ram_used_gb": 84.77,
+      "ram_total_gb": 503.56,
+      "disk_free_gb": 2716.4,
+      "disk_total_gb": 3519.75,
+      "queue_running": null,
+      "queue_pending": null,
+      "unet": "moss_image_sft_int8_convrot.safetensors",
+      "clip": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "vae": "flux2-vae_small.safetensors",
+      "lora": "",
+      "lora_strength": 1.0,
+      "lora_clip": 0.0,
+      "turbo": "",
+      "upscale": false,
+      "upscale_model": "RealESRGAN_x2plus.pth",
+      "workflow": null,
+      "workflow_hash": null,
+      "steps": 8,
+      "cfg": 1.0,
+      "auth": true,
+      "startup": {}
+    },
+    "llm_status": {
+      "phase": "ready",
+      "running": true,
+      "config": {
+        "source": "local",
+        "repo": "",
+        "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "url": "",
+        "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82",
+        "trust_on_first_use": false,
+        "size": 24496398624,
+        "mmproj_filename": "",
+        "mmproj_url": "",
+        "mmproj_sha256": "",
+        "mmproj_trust_on_first_use": false,
+        "mmproj_size": 2147483648,
+        "context_length": 2048,
+        "gpu_layers": 999,
+        "mode": "exclusive",
+        "model": "qwen4-35b-a3b-uncensored"
+      },
+      "multimodal": false,
+      "active_chats": 0,
+      "port": 8090,
+      "installed": true,
+      "install_hint": "安装支持 CUDA / ROCm / CPU 的 llama.cpp llama-server，或设置 KOMA_LLAMA_SERVER 为已验证的可执行文件路径"
+    }
+  },
+  "context_acceptance": {
+    "native_context_tokens": 1048576,
+    "template": "notebooks/qwen4_amd_verified.json",
+    "configuration": {
+      "context_length": 1048576,
+      "parallel": 1,
+      "batch_size": 256,
+      "ubatch_size": 128,
+      "gpu_layers": 999,
+      "flash_attention": true,
+      "cache_type_k": "q8_0",
+      "cache_type_v": "q8_0"
+    },
+    "capacity_tests": [
+      {
+        "context_length": 262144,
+        "load_seconds": 6.25,
+        "gpu": {
+          "card0": {
+            "VRAM Total Memory (B)": "51522830336",
+            "VRAM Total Used Memory (B)": "27799277568"
+          }
+        },
+        "n_ctx": 262144,
+        "total_slots": 1,
+        "math_answer": "391",
+        "passed": true
+      },
+      {
+        "context_length": 524288,
+        "load_seconds": 6.27,
+        "gpu": {
+          "card0": {
+            "VRAM Total Memory (B)": "51522830336",
+            "VRAM Total Used Memory (B)": "32052830208"
+          }
+        },
+        "n_ctx": 524288,
+        "total_slots": 1,
+        "math_answer": "391",
+        "passed": true
+      },
+      {
+        "context_length": 1048576,
+        "load_seconds": 6.29,
+        "gpu": {
+          "card0": {
+            "VRAM Total Memory (B)": "51522830336",
+            "VRAM Total Used Memory (B)": "40562098176"
+          }
+        },
+        "n_ctx": 1048576,
+        "total_slots": 1,
+        "math_answer": "391",
+        "passed": true
+      }
+    ],
+    "long_input_tests": {
+      "results": [
+        {
+          "target_tokens": 32768,
+          "content_tokens": 32749,
+          "input_bytes": 143757,
+          "phase": "done",
+          "seconds": 28.671,
+          "ttft_seconds": 28.302,
+          "answer": "C8J4K2 R7V9M3 Z2P6D8",
+          "usage": {
+            "completion_tokens": 19,
+            "prompt_tokens": 32772,
+            "total_tokens": 32791,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 32772,
+            "prompt_ms": 28257.74,
+            "prompt_per_token_ms": 0.862252532649823,
+            "prompt_per_second": 1159.7530446525448,
+            "predicted_n": 19,
+            "predicted_ms": 368.352,
+            "predicted_per_token_ms": 20.464,
+            "predicted_per_second": 48.866301798279906
+          },
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "40900972544"
+            }
+          },
+          "passed": true
+        },
+        {
+          "target_tokens": 131072,
+          "content_tokens": 131051,
+          "input_bytes": 575431,
+          "phase": "done",
+          "seconds": 181.203,
+          "ttft_seconds": 180.736,
+          "answer": "C8J4K2 R7V9M3 Z2P6D8",
+          "usage": {
+            "completion_tokens": 19,
+            "prompt_tokens": 131074,
+            "total_tokens": 131093,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 131074,
+            "prompt_ms": 180446.726,
+            "prompt_per_token_ms": 1.3766782580832202,
+            "prompt_per_second": 726.3861357063358,
+            "predicted_n": 19,
+            "predicted_ms": 465.934,
+            "predicted_per_token_ms": 25.885222222222225,
+            "predicted_per_second": 38.63208093850202
+          },
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "41366941696"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "elapsed": 210.33,
+      "phase": "done"
+    },
+    "automated_activation": {
+      "exit_code": 0,
+      "seconds": 49.65,
+      "running": true,
+      "context_length": 1048576,
+      "engine_port": 8090,
+      "n_ctx": 1048576,
+      "total_slots": 1,
+      "bootstrap": {
+        "preset": "qwen4-amd-verified",
+        "phase": "ready",
+        "backend": "rocm",
+        "model": "qwen4-35b-a3b-uncensored",
+        "mmproj": "",
+        "panel_url": "",
+        "smoke_file": "/workspace/qwen-test/runtime/llm-smoke.json"
+      },
+      "smoke": {
+        "preset": "qwen4-amd-verified",
+        "phase": "ready",
+        "results": [
+          {
+            "test": "chinese",
+            "passed": true,
+            "response": "我是千问，一个大型语言模型，能够理解和生成自然语言，帮你完成问答、写作、翻译、代码、推理分析等各类任务。有什么可以帮你的，尽管说。",
+            "seconds": 1.179,
+            "usage": {
+              "completion_tokens": 39,
+              "prompt_tokens": 34,
+              "total_tokens": 73,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            },
+            "timings": {
+              "cache_n": 0,
+              "prompt_n": 34,
+              "prompt_ms": 477.474,
+              "prompt_per_token_ms": 14.04335294117647,
+              "prompt_per_second": 71.20806577949794,
+              "predicted_n": 39,
+              "predicted_ms": 683.817,
+              "predicted_per_token_ms": 17.995184210526315,
+              "predicted_per_second": 55.570423081028984
+            }
+          },
+          {
+            "test": "math",
+            "passed": true,
+            "response": "391",
+            "seconds": 0.259,
+            "usage": {
+              "completion_tokens": 4,
+              "prompt_tokens": 35,
+              "total_tokens": 39,
+              "prompt_tokens_details": {
+                "cached_tokens": 13
+              }
+            },
+            "timings": {
+              "cache_n": 13,
+              "prompt_n": 22,
+              "prompt_ms": 148.61,
+              "prompt_per_token_ms": 6.755000000000001,
+              "prompt_per_second": 148.03849000740192,
+              "predicted_n": 4,
+              "predicted_ms": 59.34,
+              "predicted_per_token_ms": 19.78,
+              "predicted_per_second": 50.556117290192105
+            }
+          },
+          {
+            "test": "coding",
+            "passed": true,
+            "response": "```python\ndef sum_odd_squares(n):\n    return sum(i ** 2 for i in range(1, n + 1) if i % 2 == 1)\n```",
+            "seconds": 0.928,
+            "usage": {
+              "completion_tokens": 42,
+              "prompt_tokens": 51,
+              "total_tokens": 93,
+              "prompt_tokens_details": {
+                "cached_tokens": 13
+              }
+            },
+            "timings": {
+              "cache_n": 13,
+              "prompt_n": 38,
+              "prompt_ms": 143.687,
+              "prompt_per_token_ms": 3.7812368421052636,
+              "prompt_per_second": 264.4637301913186,
+              "predicted_n": 42,
+              "predicted_ms": 734.525,
+              "predicted_per_token_ms": 17.915243902439023,
+              "predicted_per_second": 55.81838603178925
+            }
+          }
+        ]
+      }
+    },
+    "validation_scope": {
+      "capacity_and_short_qa_tokens": 1048576,
+      "largest_tested_prompt_tokens": 131074,
+      "full_million_token_prompt_tested": false,
+      "panel_message_character_limit": 100000,
+      "panel_conversation_character_limit": 500000,
+      "gateway_request_byte_limit": 25165824
+    },
+    "local_checks": {
+      "backend_passed": 101,
+      "frontend_passed": 63,
+      "cloudflare_passed": 131,
+      "frontend_build": true,
+      "cloudflare_dry_run": true,
+      "batch_generated": true
+    }
+  },
+  "current_configuration": {
+    "context_length": 524288,
+    "speculative_type": "draft-mtp",
+    "draft_tokens": 3
+  },
+  "speculative_acceptance": {
+    "benchmark": {
+      "results": [
+        {
+          "type": "none",
+          "draft_n_max": 0,
+          "context_length": 524288,
+          "tests": [
+            {
+              "test": "warmup",
+              "seconds": 0.501,
+              "response": "391",
+              "sha256": "a934c244755c66aebb0d6f9f5687038ffae8f00b00b28b4e17521016393f38b9",
+              "usage": {
+                "completion_tokens": 4,
+                "prompt_tokens": 34,
+                "total_tokens": 38,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 34,
+                "prompt_ms": 438.394,
+                "prompt_per_token_ms": 12.89394117647059,
+                "prompt_per_second": 77.5558059644977,
+                "predicted_n": 4,
+                "predicted_ms": 60.789,
+                "predicted_per_token_ms": 20.263,
+                "predicted_per_second": 49.35103390416029
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 4.762,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，没有索引的查询就像在一本没有目录的书里逐页翻找，数据库必须执行全表扫描，将每一行都读取一遍才能找到目标记录。索引通过额外的数据结构，将某个或某几个列的值预先排序并组织起来，使得数据库引擎能够快速定位到目标行，将时间复杂度从 O(n) 降低到 O(log n) 甚至更低。\n\n索引的代价同样显而易见。每一次 INSERT、UPDATE、DELETE 操作都需要同步维护索引结构，占用额外的磁盘空间，并在写入时增加计算开销。因此，索引并非越多越好，而是需要在查询性能和写入性能之间找到平衡点。\n\n## B树索引与哈希索引的区别\n\n在主流关系型数据库中，最常见的两种索引结构是 B树（及其变体 B+树）和哈希索引，它们在工作原理和适用场景上存在本质差异。\n\n**B树索引**将索引列的值按顺序存储在多叉平衡树中。以 InnoDB 引擎的 B+树为例，",
+              "sha256": "28cfaa298c194ee1487f1aaeb54fd60fd53b41e687f2b17fde9b43560c5e364f",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 182.536,
+                "prompt_per_token_ms": 3.202385964912281,
+                "prompt_per_second": 312.26716921593544,
+                "predicted_n": 256,
+                "predicted_ms": 4545.562,
+                "predicted_per_token_ms": 17.825733333333332,
+                "predicted_per_second": 56.09867382735072
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 4.759,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at front (most recently used).\"\"\"\n",
+              "sha256": "a325a3d40414a2cf58bcac43d5cf194e775150cd9a748c92af8340df80283f3c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 182.31,
+                "prompt_per_token_ms": 3.1432758620689656,
+                "prompt_per_second": 318.13943283418354,
+                "predicted_n": 256,
+                "predicted_ms": 4541.364,
+                "predicted_per_token_ms": 17.809270588235293,
+                "predicted_per_second": 56.15053098584478
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 4.759,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 184.565,
+                "prompt_per_token_ms": 2.9768548387096776,
+                "prompt_per_second": 335.9250128680953,
+                "predicted_n": 256,
+                "predicted_ms": 4538.455,
+                "predicted_per_token_ms": 17.79786274509804,
+                "predicted_per_second": 56.1865216246498
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 4.75,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，没有索引的查询就像在一本没有目录的书里逐页翻找，数据库必须执行全表扫描，将每一行都读取一遍才能找到目标记录。索引通过额外的数据结构，将某个或某几个列的值预先排序并组织起来，使得数据库引擎能够快速定位到目标行，将时间复杂度从 O(n) 降低到 O(log n) 甚至更低。\n\n索引的代价同样显而易见：每一次 INSERT、UPDATE、DELETE 操作都需要同步维护索引结构，占用额外的磁盘空间，并在写入时增加计算开销。因此，索引并非越多越好，而是需要在读性能和写性能之间找到平衡点。\n\n## B树索引与哈希索引的区别\n\n在主流关系型数据库中，最常见的两种索引结构是 B树（及其变体 B+树）和哈希索引。它们在工作原理上有着根本性的差异。\n\n**B树索引**将键值按顺序存储在多叉平衡树中。以 InnoDB 引擎使用的 B+树为例，所有实际数据",
+              "sha256": "93089667cd43d7333584517907abc1ecf4cf2785e3c2479667f3fe9286a962a3",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 180.017,
+                "prompt_per_token_ms": 3.15819298245614,
+                "prompt_per_second": 316.636762083581,
+                "predicted_n": 256,
+                "predicted_ms": 4534.724,
+                "predicted_per_token_ms": 17.78323137254902,
+                "predicted_per_second": 56.232749777053684
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 4.751,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at front (most recently used).\"\"\"\n",
+              "sha256": "a325a3d40414a2cf58bcac43d5cf194e775150cd9a748c92af8340df80283f3c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 179.969,
+                "prompt_per_token_ms": 3.1029137931034483,
+                "prompt_per_second": 322.2777256082992,
+                "predicted_n": 256,
+                "predicted_ms": 4536.324,
+                "predicted_per_token_ms": 17.78950588235294,
+                "predicted_per_second": 56.21291600864489
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 4.733,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 193.824,
+                "prompt_per_token_ms": 3.126193548387097,
+                "prompt_per_second": 319.8778273072478,
+                "predicted_n": 256,
+                "predicted_ms": 4536.578,
+                "predicted_per_token_ms": 17.790501960784315,
+                "predicted_per_second": 56.20976868467818
+              }
+            }
+          ],
+          "load_seconds": 5.25,
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "32052834304"
+            }
+          },
+          "speculative_type": "none",
+          "passed": true
+        },
+        {
+          "type": "draft-mtp",
+          "draft_n_max": 1,
+          "context_length": 524288,
+          "tests": [
+            {
+              "test": "warmup",
+              "seconds": 0.529,
+              "response": "391",
+              "sha256": "a934c244755c66aebb0d6f9f5687038ffae8f00b00b28b4e17521016393f38b9",
+              "usage": {
+                "completion_tokens": 4,
+                "prompt_tokens": 34,
+                "total_tokens": 38,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 34,
+                "prompt_ms": 464.3,
+                "prompt_per_token_ms": 13.655882352941177,
+                "prompt_per_second": 73.22851604566014,
+                "predicted_n": 4,
+                "predicted_ms": 62.298,
+                "predicted_per_token_ms": 20.766000000000002,
+                "predicted_per_second": 48.15563902532986,
+                "draft_n": 2,
+                "draft_n_accepted": 2
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 3.576,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，没有索引的查询就像在一本没有目录的书里逐页翻找，数据库必须执行全表扫描，将每一行都读取一遍才能找到目标记录。索引通过额外的数据结构，将某个或某几个列的值预先排序并组织起来，使得数据库引擎能够快速定位到目标行，而无需遍历整张表。\n\n从实现角度看，索引本质上是一棵额外的数据结构树，它存储着索引列的值以及对应行的指针（在主键索引中直接存储行数据，在二级索引中存储主键值）。每次对表执行 INSERT、UPDATE、DELETE 操作时，数据库不仅要维护表数据本身，还需要同步更新所有相关索引，这就是索引用空间换时间的代价所在。\n\n## B树索引与哈希索引的区别\n\n目前主流关系型数据库中最常见的两种索引结构是 B树（包括其变体 B+树）和哈希索引，它们在工作原理和适用场景上存在显著差异。\n\n**B树/B+树索引**将索引列的值",
+              "sha256": "f17da1f83aa9110fe162f75feb95b953555672aaedeab90df749c84e4e063170",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 188.095,
+                "prompt_per_token_ms": 3.2999122807017542,
+                "prompt_per_second": 303.0383582764029,
+                "predicted_n": 256,
+                "predicted_ms": 3353.628,
+                "predicted_per_token_ms": 13.151482352941176,
+                "predicted_per_second": 76.03705598832072,
+                "draft_n": 147,
+                "draft_n_accepted": 108
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 3.215,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at front (most recently used).\"\"\"\n",
+              "sha256": "a325a3d40414a2cf58bcac43d5cf194e775150cd9a748c92af8340df80283f3c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 189.789,
+                "prompt_per_token_ms": 3.272224137931034,
+                "prompt_per_second": 305.6025375548636,
+                "predicted_n": 256,
+                "predicted_ms": 2989.287,
+                "predicted_per_token_ms": 11.722694117647059,
+                "predicted_per_second": 85.30462280804754,
+                "draft_n": 131,
+                "draft_n_accepted": 124
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 3.159,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 190.078,
+                "prompt_per_token_ms": 3.0657741935483873,
+                "prompt_per_second": 326.1818832268858,
+                "predicted_n": 256,
+                "predicted_ms": 2932.985,
+                "predicted_per_token_ms": 11.501901960784314,
+                "predicted_per_second": 86.94214256124732,
+                "draft_n": 127,
+                "draft_n_accepted": 127
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 3.567,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，每次全表扫描都意味着逐行读取，代价高昂。索引通过额外的数据结构将某一列（或多列）的值预先排序并建立映射关系，使得查询引擎能够快速定位目标行，将时间复杂度从 O(n) 降低到 O(log n) 甚至更低。索引以空间换时间，每一次写入操作都需要同步维护索引结构，这也是索引并非越多越好的原因。\n\n## B树索引的工作原理\n\nB树（更准确地说是B+树）是关系型数据库中最主流的索引结构。InnoDB引擎的索引便建立在B+树之上。B+树是一棵多路平衡搜索树，所有实际数据记录都存储在叶子节点上，非叶子节点仅充当路由索引。每个节点对应一个磁盘页（通常为16KB），这意味着一次节点访问就是一次磁盘I/O。\n\nB+树的关键设计在于叶子节点之间通过双向链表相连。当执行范围查询（如 `WHERE age BETWEEN 20 AND 30`）时",
+              "sha256": "d5e223e1ad8de5a6d7bc0435e5b96eb68b3982f9fa82189d9e76ce85f52b3b1c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 186.884,
+                "prompt_per_token_ms": 3.2786666666666666,
+                "prompt_per_second": 305.002033346889,
+                "predicted_n": 256,
+                "predicted_ms": 3342.254,
+                "predicted_per_token_ms": 13.106878431372548,
+                "predicted_per_second": 76.2958171341855,
+                "draft_n": 146,
+                "draft_n_accepted": 108
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 3.216,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a specific node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at the front.\"\"\"\n        self.remove",
+              "sha256": "b2ae59dbc2e62470d64ce65ccf6f54955e923dea93b77979b92ad86959e101ab",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 196.52,
+                "prompt_per_token_ms": 3.3882758620689657,
+                "prompt_per_second": 295.1353551801343,
+                "predicted_n": 256,
+                "predicted_ms": 2982.794,
+                "predicted_per_token_ms": 11.69723137254902,
+                "predicted_per_second": 85.49031545591149,
+                "draft_n": 130,
+                "draft_n_accepted": 124
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 3.197,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 216.802,
+                "prompt_per_token_ms": 3.496806451612903,
+                "prompt_per_second": 285.9752216307968,
+                "predicted_n": 256,
+                "predicted_ms": 2929.799,
+                "predicted_per_token_ms": 11.489407843137254,
+                "predicted_per_second": 87.03668749972269,
+                "draft_n": 127,
+                "draft_n_accepted": 127
+              }
+            }
+          ],
+          "load_seconds": 5.48,
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "35154804736"
+            }
+          },
+          "speculative_type": "none",
+          "passed": true
+        },
+        {
+          "type": "draft-mtp",
+          "draft_n_max": 3,
+          "context_length": 524288,
+          "tests": [
+            {
+              "test": "warmup",
+              "seconds": 0.515,
+              "response": "391",
+              "sha256": "a934c244755c66aebb0d6f9f5687038ffae8f00b00b28b4e17521016393f38b9",
+              "usage": {
+                "completion_tokens": 4,
+                "prompt_tokens": 34,
+                "total_tokens": 38,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 34,
+                "prompt_ms": 439.178,
+                "prompt_per_token_ms": 12.917,
+                "prompt_per_second": 77.417356971433,
+                "predicted_n": 4,
+                "predicted_ms": 74.078,
+                "predicted_per_token_ms": 24.692666666666668,
+                "predicted_per_second": 40.497853613758465,
+                "draft_n": 6,
+                "draft_n_accepted": 1
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 3.711,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，每次全表扫描都意味着逐行读取，代价高昂。索引通过额外的数据结构将某一列（或多列）的值预先排序并建立映射关系，使得查询引擎能够快速定位目标行，将时间复杂度从 O(n) 降低到 O(log n) 甚至更低。\n\n索引的代价同样显而易见：每一次 INSERT、UPDATE、DELETE 操作都需要同步维护索引结构，占用额外的磁盘空间，并在写入时增加计算开销。因此，索引并非越多越好，而是需要在读性能与写性能之间找到平衡点。\n\n## B树索引与哈希索引的区别\n\n目前主流关系型数据库中最常见的两种索引结构是 B树（及其变体 B+树）和哈希索引，它们在工作原理和适用场景上存在本质差异。\n\n**B+树索引**将所有键值按顺序存储在多层节点的叶子节点中，非叶子节点仅起导航作用。一棵三层的 B+树通常可以支撑两千万级别的数据行，而每次查找只需三次磁盘 I",
+              "sha256": "3a38aa5682d659b926d2ec1b27c5ac5c4445721824abf9c1407253ba2a6ff0e2",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 174.278,
+                "prompt_per_token_ms": 3.0575087719298244,
+                "prompt_per_second": 327.0636569159619,
+                "predicted_n": 256,
+                "predicted_ms": 3509.231,
+                "predicted_per_token_ms": 13.761690196078431,
+                "predicted_per_second": 72.66549281024817,
+                "draft_n": 355,
+                "draft_n_accepted": 136
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 2.983,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass LRUCache:\n    \"\"\"\n    LRU Cache implemented with a dictionary and a doubly linked list.\n\n    - Dictionary provides O(1) key lookup.\n    - Doubly linked list maintains access order:\n      * Most recently used node is at the head.\n      * Least recently used node is at the tail.\n    \"\"\"\n\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be a positive integer.\")\n        self.capacity = capacity\n        self.cache = {}  # key -> Node\n\n        # Sentinel nodes to simplify edge cases\n        self.head = Node()  # dummy head (most recent)\n        self.tail = Node()  # dummy tail (least recent)\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def _remove(self, node: Node) -> None:\n        \"\"\"Remove a node",
+              "sha256": "14f5bffb034a6703a80974260b3367c332d66a5891c11288933486ae285624bc",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 175.533,
+                "prompt_per_token_ms": 3.0264310344827585,
+                "prompt_per_second": 330.42219981427996,
+                "predicted_n": 256,
+                "predicted_ms": 2778.148,
+                "predicted_per_token_ms": 10.894698039215687,
+                "predicted_per_second": 91.78776652647736,
+                "draft_n": 278,
+                "draft_n_accepted": 161
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 2.656,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 178.712,
+                "prompt_per_token_ms": 2.8824516129032256,
+                "prompt_per_second": 346.92689914499306,
+                "predicted_n": 256,
+                "predicted_ms": 2443.649,
+                "predicted_per_token_ms": 9.58293725490196,
+                "predicted_per_second": 104.3521389528529,
+                "draft_n": 244,
+                "draft_n_accepted": 173
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 3.627,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，没有索引的查询就像在一本没有目录的书里逐页翻找，数据库必须执行全表扫描，将每一行都读取一遍才能找到目标记录。索引通过额外的数据结构，将某个或某几个列的值预先排序并组织起来，使得数据库引擎能够快速定位到目标行，将时间复杂度从O(n)降低到O(log n)甚至更低。\n\n从实现层面看，索引本质上是一个独立于表数据之外存储的数据结构，它保存了列值与对应行指针（或主键）的映射关系。每次执行INSERT、UPDATE、DELETE操作时，数据库不仅要修改表数据，还需要同步维护这些索引结构，这正是索引能加速查询却会拖慢写入的原因所在。\n\n## B树索引与哈希索引的区别\n\n在主流关系型数据库中，最常见的两种索引结构是B树（及其变体B+树）和哈希索引，它们在工作原理和适用场景上存在显著差异。\n\n**B树/B+树索引**采用多",
+              "sha256": "ec017e7e1e2fd84bc98bfed6f745cc03004a147a4e11dd8cdf6c9877fda28e44",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 173.594,
+                "prompt_per_token_ms": 3.0455087719298244,
+                "prompt_per_second": 328.35236240883904,
+                "predicted_n": 256,
+                "predicted_ms": 3422.704,
+                "predicted_per_token_ms": 13.42236862745098,
+                "predicted_per_second": 74.50249860928669,
+                "draft_n": 347,
+                "draft_n_accepted": 138
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 3.145,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass LRUCache:\n    \"\"\"\n    LRU (Least Recently Used) Cache implemented with a dictionary\n    and a doubly linked list.\n\n    - Dictionary provides O(1) key lookup.\n    - Doubly linked list maintains access order:\n      * Most recently used node is right after the head (sentinel).\n      * Least recently used node is right before the tail (sentinel).\n\n    Both get and put operations run in O(1) time.\n    \"\"\"\n\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be a positive integer.\")\n        self.capacity = capacity\n        self.cache = {}  # key -> Node\n\n        # Sentinel nodes to simplify edge cases\n        self.head = Node()  # dummy head (most recent side)\n        self.tail = Node()  # dummy tail (least recent side)\n        self",
+              "sha256": "6418bd47a18a1aa17b553dda9271324713badde1c5e8ace76f51c252725b83fc",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 173.944,
+                "prompt_per_token_ms": 2.9990344827586206,
+                "prompt_per_second": 333.4406475647335,
+                "predicted_n": 256,
+                "predicted_ms": 2940.976,
+                "predicted_per_token_ms": 11.533239215686274,
+                "predicted_per_second": 86.70590987481705,
+                "draft_n": 300,
+                "draft_n_accepted": 155
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 2.705,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 177.915,
+                "prompt_per_token_ms": 2.8695967741935484,
+                "prompt_per_second": 348.4810162156086,
+                "predicted_n": 256,
+                "predicted_ms": 2496.492,
+                "predicted_per_token_ms": 9.790164705882354,
+                "predicted_per_second": 102.14332751717208,
+                "draft_n": 250,
+                "draft_n_accepted": 171
+              }
+            }
+          ],
+          "load_seconds": 5.49,
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "35286654976"
+            }
+          },
+          "speculative_type": "none",
+          "passed": true
+        },
+        {
+          "type": "draft-mtp",
+          "draft_n_max": 5,
+          "context_length": 524288,
+          "tests": [
+            {
+              "test": "warmup",
+              "seconds": 0.553,
+              "response": "391",
+              "sha256": "a934c244755c66aebb0d6f9f5687038ffae8f00b00b28b4e17521016393f38b9",
+              "usage": {
+                "completion_tokens": 4,
+                "prompt_tokens": 34,
+                "total_tokens": 38,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 34,
+                "prompt_ms": 452.346,
+                "prompt_per_token_ms": 13.304294117647059,
+                "prompt_per_second": 75.1637021218271,
+                "predicted_n": 4,
+                "predicted_ms": 98.392,
+                "predicted_per_token_ms": 32.797333333333334,
+                "predicted_per_second": 30.49028376290756,
+                "draft_n": 10,
+                "draft_n_accepted": 1
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 4.559,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表存储了数百万行数据时，没有索引的查询就像在一本没有目录的书里逐页翻找，数据库必须执行全表扫描，将每一行都读取一遍才能找到目标记录。索引通过额外的数据结构，将某个或某几个列的值预先排序并组织起来，使得数据库引擎能够快速定位到目标行，将时间复杂度从 O(n) 降低到 O(log n) 甚至更低。\n\n索引的代价同样显而易见。每一次 INSERT、UPDATE、DELETE 操作，数据库不仅要修改数据行本身，还需要同步维护所有相关索引的 B 树结构。因此，索引本质上是一种空间换时间的策略，适合读多写少的场景。一张表如果索引过多，写入性能会显著下降，这也是为什么索引设计需要权衡取舍。\n\n## B树索引与哈希索引的区别\n\nMySQL 的 InnoDB 存储引擎默认使用 B+ 树作为索引结构，而 Memory 引擎以及 InnoDB 的自适应哈希机制则提供了哈希索引的能力。两者在工作原理上存在根本性差异。",
+              "sha256": "486a6b8d8e80240a8ee4bdd1eeede779df73d23574de4576d688c5571562e1d5",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 179.833,
+                "prompt_per_token_ms": 3.1549649122807017,
+                "prompt_per_second": 316.96073579376423,
+                "predicted_n": 256,
+                "predicted_ms": 4349.754,
+                "predicted_per_token_ms": 17.05785882352941,
+                "predicted_per_second": 58.624004943727854,
+                "draft_n": 563,
+                "draft_n_accepted": 141
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 3.849,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at front (most recently used).\"\"\"\n",
+              "sha256": "a325a3d40414a2cf58bcac43d5cf194e775150cd9a748c92af8340df80283f3c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 179.011,
+                "prompt_per_token_ms": 3.086396551724138,
+                "prompt_per_second": 324.00243560451594,
+                "predicted_n": 256,
+                "predicted_ms": 3639.742,
+                "predicted_per_token_ms": 14.273498039215687,
+                "predicted_per_second": 70.05991083983425,
+                "draft_n": 468,
+                "draft_n_accepted": 160
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 3.149,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 179.722,
+                "prompt_per_token_ms": 2.898741935483871,
+                "prompt_per_second": 344.97724263028454,
+                "predicted_n": 256,
+                "predicted_ms": 2938.97,
+                "predicted_per_token_ms": 11.525372549019608,
+                "predicted_per_second": 86.76509117139679,
+                "draft_n": 371,
+                "draft_n_accepted": 180
+              }
+            },
+            {
+              "test": "chinese",
+              "seconds": 4.838,
+              "response": "# 数据库索引：原理、B树与哈希索引的区别及索引失效的应对策略\n\n## 索引的本质\n\n数据库索引的核心思想并不复杂——它与书籍的目录如出一辙。当一张表中存储了数百万行数据时，每次执行全表扫描都意味着逐行比对，时间复杂度为O(n)。索引通过额外的数据结构将常见的查询字段预先组织起来，使得数据库引擎能够快速定位目标行，将查找成本降低到O(log n)甚至O(1)的级别。\n\n从物理层面看，索引是存储在磁盘上的独立数据结构，它包含两部分内容：被索引列的值（称为键值）和对应行的指针（在InnoDB中是主键值）。当我们执行一条SELECT语句时，优化器会评估是否使用索引来避免全表扫描。值得注意的是，索引并非免费的午餐——每一次INSERT、UPDATE、DELETE操作都需要同步维护索引结构，因此索引的数量和类型需要权衡查询收益与写入开销。\n\n## B树索引与哈希索引的区别\n\n在MySQL的InnoDB存储引擎中，B+树是最常用的索引结构，而Memory引擎和某些场景下还会使用哈希索引。两者的差异体现在底层数据组织方式和适用场景上。\n\n**B+树索引",
+              "sha256": "448441872af7d65f986e64b6b0b82d63a1b4a1d82735309ee3f5da49d974a045",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 57,
+                "total_tokens": 313,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 57,
+                "prompt_ms": 175.841,
+                "prompt_per_token_ms": 3.084929824561404,
+                "prompt_per_second": 324.15648227660216,
+                "predicted_n": 256,
+                "predicted_ms": 4630.533,
+                "predicted_per_token_ms": 18.158952941176473,
+                "predicted_per_second": 55.06925444651835,
+                "draft_n": 610,
+                "draft_n_accepted": 133
+              }
+            },
+            {
+              "test": "coding",
+              "seconds": 3.713,
+              "response": "```python\nclass Node:\n    \"\"\"Doubly linked list node to store key-value pairs.\"\"\"\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass DoublyLinkedList:\n    \"\"\"Doubly linked list with sentinel head and tail nodes.\"\"\"\n\n    def __init__(self):\n        self.head = Node()  # sentinel head\n        self.tail = Node()  # sentinel tail\n        self.head.next = self.tail\n        self.tail.prev = self.head\n\n    def add_to_front(self, node: Node) -> None:\n        \"\"\"Insert node right after the sentinel head.\"\"\"\n        first = self.head.next\n        node.prev = self.head\n        node.next = first\n        self.head.next = node\n        first.prev = node\n\n    def remove(self, node: Node) -> None:\n        \"\"\"Remove a node from the list.\"\"\"\n        node.prev.next = node.next\n        node.next.prev = node.prev\n\n    def move_to_front(self, node: Node) -> None:\n        \"\"\"Remove node and re-insert at front (most recently used).\"\"\"\n",
+              "sha256": "a325a3d40414a2cf58bcac43d5cf194e775150cd9a748c92af8340df80283f3c",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 58,
+                "total_tokens": 314,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 58,
+                "prompt_ms": 175.515,
+                "prompt_per_token_ms": 3.0261206896551722,
+                "prompt_per_second": 330.45608637438403,
+                "predicted_n": 256,
+                "predicted_ms": 3507.419,
+                "predicted_per_token_ms": 13.75458431372549,
+                "predicted_per_second": 72.70303319905607,
+                "draft_n": 453,
+                "draft_n_accepted": 163
+              }
+            },
+            {
+              "test": "structured",
+              "seconds": 3.008,
+              "response": "{\"id\":1,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":2,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":3,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":4,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":5,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":6,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":7,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":8,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":9,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":10,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":11,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":12,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":13,\"status\":\"healthy\",\"region\":\"east\",\"retries\":0}\n{\"id\":14",
+              "sha256": "e5e2bb73bf639b2acb513558b5d9113ece5f1a9db5759336e518935857eeaab0",
+              "usage": {
+                "completion_tokens": 256,
+                "prompt_tokens": 62,
+                "total_tokens": 318,
+                "prompt_tokens_details": {
+                  "cached_tokens": 0
+                }
+              },
+              "timings": {
+                "cache_n": 0,
+                "prompt_n": 62,
+                "prompt_ms": 188.787,
+                "prompt_per_token_ms": 3.0449516129032257,
+                "prompt_per_second": 328.41244365342953,
+                "predicted_n": 256,
+                "predicted_ms": 2816.193,
+                "predicted_per_token_ms": 11.04389411764706,
+                "predicted_per_second": 90.5477714062921,
+                "draft_n": 356,
+                "draft_n_accepted": 183
+              }
+            }
+          ],
+          "load_seconds": 5.48,
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "35417452544"
+            }
+          },
+          "speculative_type": "none",
+          "passed": true
+        }
+      ],
+      "elapsed": 116.91,
+      "phase": "done"
+    },
+    "automation": {
+      "exit_code": 0,
+      "seconds": 49.39,
+      "running": true,
+      "config": {
+        "source": "local",
+        "repo": "",
+        "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "url": "",
+        "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82",
+        "trust_on_first_use": false,
+        "size": 24496398624,
+        "mmproj_filename": "",
+        "mmproj_url": "",
+        "mmproj_sha256": "",
+        "mmproj_trust_on_first_use": false,
+        "mmproj_size": 2147483648,
+        "context_length": 524288,
+        "gpu_layers": 999,
+        "mode": "exclusive",
+        "model": "qwen4-35b-a3b-uncensored",
+        "speculative_type": "draft-mtp",
+        "draft_tokens": 3
+      },
+      "engine_port": 8090,
+      "n_ctx": 524288,
+      "total_slots": 1,
+      "speculative_probe": {
+        "choices": [
+          {
+            "finish_reason": "length",
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "```\n{\"id\":1,\"status\":\"healthy\"}\n{\"id\":2,\"status\":\"healthy\"}\n{\"id\":3,\"status\":\"healthy\"}\n{\"id\":4,\"status\":\"healthy\"}\n{\"id\":5,\"status\":\"healthy\"}\n{\"id\":6,\"status\":\"healthy\"}\n{\"id\":7,\"status\":\"healthy\"}\n{\"id\":8,\"status\":\"healthy\"}\n{\"id\":9,\"status\":\"healthy\"}\n{\"id\":10,\"status\":\"healthy\"}\n{\"id\":11,\"status\":\"healthy\"}\n{\"id\":12,\"status\":\"healthy\"}\n{\"id\":"
+            }
+          }
+        ],
+        "created": 1797083764,
+        "model": "qwen4-35b-a3b-uncensored",
+        "system_fingerprint": "b0-unknown",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 128,
+          "prompt_tokens": 45,
+          "total_tokens": 173,
+          "prompt_tokens_details": {
+            "cached_tokens": 13
+          }
+        },
+        "id": "chatcmpl-example10",
+        "timings": {
+          "cache_n": 13,
+          "prompt_n": 32,
+          "prompt_ms": 158.18,
+          "prompt_per_token_ms": 4.943125,
+          "prompt_per_second": 202.30117587558476,
+          "predicted_n": 128,
+          "predicted_ms": 1215.126,
+          "predicted_per_token_ms": 9.56792125984252,
+          "predicted_per_second": 104.51591028420098,
+          "draft_n": 120,
+          "draft_n_accepted": 86
+        }
+      },
+      "bootstrap": {
+        "preset": "qwen4-amd-verified",
+        "phase": "ready",
+        "backend": "rocm",
+        "model": "qwen4-35b-a3b-uncensored",
+        "mmproj": "",
+        "panel_url": "",
+        "smoke_file": "/workspace/qwen-test/runtime/llm-smoke.json"
+      },
+      "smoke": {
+        "preset": "qwen4-amd-verified",
+        "phase": "ready",
+        "results": [
+          {
+            "test": "chinese",
+            "passed": true,
+            "response": "我是千问，一个大型语言模型，能够理解和生成自然语言，帮你完成问答、写作、翻译、代码、推理分析等各类任务。无论是日常对话还是专业工作，我都可以成为你的智能助手。",
+            "seconds": 1.154,
+            "usage": {
+              "completion_tokens": 45,
+              "prompt_tokens": 34,
+              "total_tokens": 79,
+              "prompt_tokens_details": {
+                "cached_tokens": 0
+              }
+            },
+            "timings": {
+              "cache_n": 0,
+              "prompt_n": 34,
+              "prompt_ms": 471.024,
+              "prompt_per_token_ms": 13.85364705882353,
+              "prompt_per_second": 72.18315839532593,
+              "predicted_n": 45,
+              "predicted_ms": 665.437,
+              "predicted_per_token_ms": 15.123568181818182,
+              "predicted_per_second": 66.12196195883307,
+              "draft_n": 66,
+              "draft_n_accepted": 23
+            }
+          },
+          {
+            "test": "math",
+            "passed": true,
+            "response": "391",
+            "seconds": 0.273,
+            "usage": {
+              "completion_tokens": 4,
+              "prompt_tokens": 35,
+              "total_tokens": 39,
+              "prompt_tokens_details": {
+                "cached_tokens": 13
+              }
+            },
+            "timings": {
+              "cache_n": 13,
+              "prompt_n": 22,
+              "prompt_ms": 154.679,
+              "prompt_per_token_ms": 7.0308636363636365,
+              "prompt_per_second": 142.23003769096,
+              "predicted_n": 4,
+              "predicted_ms": 66.405,
+              "predicted_per_token_ms": 22.135,
+              "predicted_per_second": 45.177320984865595,
+              "draft_n": 6,
+              "draft_n_accepted": 1
+            }
+          },
+          {
+            "test": "coding",
+            "passed": true,
+            "response": "```python\ndef sum_odd_squares(n):\n    return sum(i ** 2 for i in range(1, n + 1) if i % 2)\n```",
+            "seconds": 0.617,
+            "usage": {
+              "completion_tokens": 39,
+              "prompt_tokens": 51,
+              "total_tokens": 90,
+              "prompt_tokens_details": {
+                "cached_tokens": 13
+              }
+            },
+            "timings": {
+              "cache_n": 13,
+              "prompt_n": 38,
+              "prompt_ms": 148.22,
+              "prompt_per_token_ms": 3.900526315789474,
+              "prompt_per_second": 256.3756578059641,
+              "predicted_n": 39,
+              "predicted_ms": 420.351,
+              "predicted_per_token_ms": 11.061868421052631,
+              "predicted_per_second": 90.40064136876087,
+              "draft_n": 42,
+              "draft_n_accepted": 24
+            }
+          }
+        ]
+      }
+    },
+    "long_input": {
+      "results": [
+        {
+          "target_tokens": 131072,
+          "content_tokens": 131051,
+          "input_bytes": 575431,
+          "phase": "done",
+          "seconds": 197.273,
+          "ttft_seconds": 196.886,
+          "answer": "C8J4K2 R7V9M3 Z2P6D8",
+          "usage": {
+            "completion_tokens": 19,
+            "prompt_tokens": 131074,
+            "total_tokens": 131093,
+            "prompt_tokens_details": {
+              "cached_tokens": 0
+            }
+          },
+          "timings": {
+            "cache_n": 0,
+            "prompt_n": 131074,
+            "prompt_ms": 196807.984,
+            "prompt_per_token_ms": 1.5015028457207378,
+            "prompt_per_second": 665.9994037640262,
+            "predicted_n": 19,
+            "predicted_ms": 385.318,
+            "predicted_per_token_ms": 21.406555555555556,
+            "predicted_per_second": 46.71466165608666,
+            "draft_n": 21,
+            "draft_n_accepted": 11
+          },
+          "gpu": {
+            "card0": {
+              "VRAM Total Memory (B)": "51522830336",
+              "VRAM Total Used Memory (B)": "36345774080"
+            }
+          },
+          "passed": true
+        }
+      ],
+      "elapsed": 197.57,
+      "phase": "done"
+    },
+    "final_smoke": {
+      "seconds": 2.58,
+      "config": {
+        "source": "local",
+        "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+        "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82",
+        "size": 24496398624,
+        "context_length": 524288,
+        "speculative_type": "draft-mtp",
+        "draft_tokens": 3,
+        "gpu_layers": 999,
+        "mode": "exclusive",
+        "model": "qwen4-35b-a3b-uncensored"
+      },
+      "results": [
+        {
+          "test": "chinese",
+          "passed": true,
+          "response": "我是千问，一个大型语言模型，能够理解和生成自然语言，帮你完成问答、写作、翻译、代码、推理分析等各类任务。有什么可以帮你的，尽管说。",
+          "seconds": 1.739,
+          "usage": {
+            "completion_tokens": 39,
+            "prompt_tokens": 34,
+            "total_tokens": 73,
+            "prompt_tokens_details": {
+              "cached_tokens": 30
+            }
+          },
+          "timings": {
+            "cache_n": 30,
+            "prompt_n": 4,
+            "prompt_ms": 73.54,
+            "prompt_per_token_ms": 18.385,
+            "prompt_per_second": 54.39216752787598,
+            "predicted_n": 39,
+            "predicted_ms": 567.064,
+            "predicted_per_token_ms": 14.922736842105262,
+            "predicted_per_second": 67.01183640647264,
+            "draft_n": 57,
+            "draft_n_accepted": 19
+          }
+        },
+        {
+          "test": "math",
+          "passed": true,
+          "response": "391",
+          "seconds": 0.199,
+          "usage": {
+            "completion_tokens": 4,
+            "prompt_tokens": 35,
+            "total_tokens": 39,
+            "prompt_tokens_details": {
+              "cached_tokens": 31
+            }
+          },
+          "timings": {
+            "cache_n": 31,
+            "prompt_n": 4,
+            "prompt_ms": 69.948,
+            "prompt_per_token_ms": 17.487,
+            "prompt_per_second": 57.185337679419,
+            "predicted_n": 4,
+            "predicted_ms": 66.432,
+            "predicted_per_token_ms": 22.144000000000002,
+            "predicted_per_second": 45.15895953757225,
+            "draft_n": 6,
+            "draft_n_accepted": 1
+          }
+        },
+        {
+          "test": "coding",
+          "passed": true,
+          "response": "```python\ndef sum_odd_squares(n):\n    return sum(i ** 2 for i in range(1, n + 1) if i % 2)\n```",
+          "seconds": 0.546,
+          "usage": {
+            "completion_tokens": 39,
+            "prompt_tokens": 51,
+            "total_tokens": 90,
+            "prompt_tokens_details": {
+              "cached_tokens": 47
+            }
+          },
+          "timings": {
+            "cache_n": 47,
+            "prompt_n": 4,
+            "prompt_ms": 69.195,
+            "prompt_per_token_ms": 17.29875,
+            "prompt_per_second": 57.80764506105933,
+            "predicted_n": 39,
+            "predicted_ms": 417.53,
+            "predicted_per_token_ms": 10.987631578947367,
+            "predicted_per_second": 91.01142432879074,
+            "draft_n": 42,
+            "draft_n_accepted": 24
+          }
+        }
+      ],
+      "phase": "ready"
+    },
+    "limitations": [
+      "Full 512K prompt not tested",
+      "Some greedy outputs differ byte for byte",
+      "Short replies can be slower",
+      "Prefill is not accelerated by MTP"
+    ],
+    "validation": {
+      "backend_prior_combined": 177,
+      "preset_tests_after_acceptance_gate": 32,
+      "frontend": 63,
+      "cloudflare": 131,
+      "dry_run": true
+    }
+  }
+}

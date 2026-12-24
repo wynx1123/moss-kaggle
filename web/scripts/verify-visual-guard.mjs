@@ -1,0 +1,10 @@
+import {spawnSync} from 'node:child_process';
+import {readdirSync,existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+const cwd=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const result=spawnSync(process.execPath,['node_modules/@playwright/test/cli.js','test','--project=desktop','--grep','image workshop','--reporter=list','--output=../output/visual-probe'],{cwd,env:{...process.env,KOMA_VISUAL_PROBE:'1',CI:''},encoding:'utf8'});
+const output=(result.stdout || '')+(result.stderr || '');process.stdout.write(output);
+const walk=root=>existsSync(root)?readdirSync(root,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?walk(path.join(root,entry.name)):[path.join(root,entry.name)]):[];
+if(result.status===0||!/[\d,]+ pixels.*different|pixels.*[\d,]+.*different/.test(output)||!walk(path.resolve(cwd,'../output/visual-probe')).some(file=>file.endsWith('-diff.png')))throw new Error('Visual guard did not demonstrate a pixel comparison rejection with a diff image');
+console.log('Visual guard verified: deliberately changed navigation pixels were rejected.');

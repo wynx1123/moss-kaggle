@@ -1,0 +1,38 @@
+{
+  "3449403": {
+    "fileId": 3349094,
+    "size": 145157248,
+    "sha256": "df4be87eaf369e8d10ff734e60bf2a86321f237c6efd947e1ff9a103dd0bf6fe",
+    "path": "2026-11-03/MOSS-Image/3035672_MOSS-35mm/3449403/MOSS_35mm_film_style_v2_000000552.safetensors"
+  },
+  "3412961": {
+    "fileId": 3305415,
+    "size": 9371960,
+    "sha256": "1d3e8e03c256e48e241f2d4ff9a23a6f2185b5d35b9359771d3865504923ebab",
+    "path": "2026-10-18/MOSS-Image/3007815_Moss-detail-tweaker/3412961/moss_context_detaile_tweaker_20261018_rank2.safetensors"
+  },
+  "3429070": {
+    "fileId": 3324584,
+    "size": 9372136,
+    "sha256": "d50d8d89328d5a7ea59fcd3de959a32503268fba3bb02af041f36035095a5a7d",
+    "path": "2026-10-25/MOSS-Image/3007815_Moss-detail-tweaker/3429070/target-epoch0150-step000150.safetensors"
+  },
+  "3414043": {
+    "fileId": 3306621,
+    "size": 74401176,
+    "sha256": "29d7b624a374104a79cbe5d3d07127caf6f175e5a530baa095a7bdf6a887ccc8",
+    "path": "2026-10-18/MOSS-Image/3008688_Moss-Quality-Enhance-Textslider/3414043/moss_anima_pure_text_slider_rank16.safetensors"
+  },
+  "3429014": {
+    "fileId": 3324520,
+    "size": 74401496,
+    "sha256": "17a8e283105ee5734aea9aa7797bff8af732d90e59e89f19860ea3011c75df2c",
+    "path": "2026-10-25/MOSS-Image/3008688_Moss-Quality-Enhance-Textslider/3429014/moss_sft_textslider.safetensors"
+  },
+  "3414383": {
+    "fileId": 3307029,
+    "size": 9372000,
+    "sha256": "b993b42d9e759975772d23fd37ccd613bbb5a5045f30171f11e748a46d752469",
+    "path": "2026-10-18/MOSS-Image/3008912_Moss-base-age-slider/3414383/moss_age_silder_rank2.safetensors"
+  }
+}

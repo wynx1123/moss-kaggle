@@ -1,0 +1,304 @@
+.ms-deploy.ms-channels {
+  container: channels / inline-size;
+  max-width: none;
+  min-width: 0;
+  color: var(--ms-ink);
+  font-size: .95rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-channels :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--ms-accent);
+  outline-offset: 2px;
+}
+
+.ms-channels :is(.ms-input, .ms-select, .ms-textarea):focus {
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 2px var(--ms-accent-soft);
+}
+
+.ms-channels .ms-btn {
+  min-height: 35px;
+  max-width: 100%;
+  white-space: normal;
+  gap: 6px;
+}
+
+.ms-channels svg { flex: none; }
+.ms-channels input[type="checkbox"] { accent-color: var(--ms-accent); }
+.ms-channels .ms-hint { color: var(--ms-ink-2); font-size: .87rem; line-height: 1.6; margin: 0; }
+
+.ms-channel-toolbar, .ms-channel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+}
+
+.ms-channel-toolbar { padding-block: 4px 20px; }
+.ms-channel-toolbar .ms-channel-tools { gap: 2px; }
+
+.ms-channel-picker {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  flex: 1 1 400px;
+  max-width: 530px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  background: var(--ms-bg-subtle);
+  border: 1px solid var(--ms-border);
+}
+
+.ms-channel-picker button, .ms-channel-vram button {
+  background: transparent;
+  color: var(--ms-ink-2);
+  font: inherit;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  padding: 7px 3px;
+  line-height: 1.35;
+  transition: background .15s, color .15s;
+}
+
+.ms-channel-picker strong { display: block; color: var(--ms-ink); font-weight: 650; }
+.ms-channel-picker span { display: block; margin-top: 2px; font-size: .77rem; }
+.ms-channel-picker button:disabled { cursor: progress; opacity: .65; }
+.ms-channel-picker button:hover, .ms-channel-vram button:hover { background: var(--ms-surface-hover); }
+.ms-channel-picker button[aria-pressed=true], .ms-channel-vram button[aria-pressed=true] {
+  background: var(--ms-accent);
+  color: var(--ms-accent-ink);
+}
+.ms-channel-picker [aria-pressed=true] strong { color: inherit; }
+
+.ms-channel-runtime, .ms-channel-setup-link, .ms-channel-section {
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-channel-runtime {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 20px;
+}
+
+.ms-channel-runtime .ms-channel-phase { gap: 8px 16px; }
+.ms-channel-phase h3, .ms-channel-phase [role="status"], .ms-channel-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.ms-channel-phase h3 { font: 650 1rem/1.5 var(--ms-font); }
+.ms-channel-phase [role="status"] { color: var(--ms-ink-2); font-size: .88rem; }
+.ms-channel-phase .ms-dot.ready { background: var(--ms-accent); }
+.ms-channel-current { color: var(--ms-good); font-size: .87rem; gap: 4px; }
+
+.ms-channel-metrics, .ms-channel-quota, .ms-channel-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  color: var(--ms-ink-2);
+  font-size: .87rem;
+}
+
+.ms-channel-metrics, .ms-channel-quota { flex-wrap: wrap; }
+.ms-channel-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ms-bg-subtle);
+  border: 1px solid var(--ms-border);
+  font-size: .85rem;
+}
+.ms-channel-models > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.ms-channel-models small { color: var(--ms-ink-2); font-size: .78rem; white-space: nowrap; }
+.ms-channel-models code { color: var(--ms-ink); word-break: break-all; }
+.ms-channel-metrics span + span { padding-inline-start: 14px; border-left: 1px solid var(--ms-border-strong); }
+.ms-channel-quota strong { color: var(--ms-ink); font-weight: 600; }
+.ms-channel-quota progress { width: 9rem; height: 6px; accent-color: var(--ms-accent); }
+.ms-channel-warning { color: var(--ms-amber); }
+.ms-channel-warning.ms-channel-actions > span { flex: 1 1 320px; }
+.ms-channel-error { color: var(--ms-danger); }
+.ms-channel-setup-link { padding-block: 16px; }
+
+.ms-channel-section > summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  padding-block: 19px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 1rem;
+  list-style: none;
+}
+
+.ms-channel-section > summary::-webkit-details-marker { display: none; }
+.ms-channel-summary { font-size: .88rem; color: var(--ms-ink-2); text-align: end; font-weight: 400; }
+.ms-channel-chevron { color: var(--ms-ink-2); transition: transform .15s; }
+.ms-channel-section[open] > summary .ms-channel-chevron { transform: rotate(180deg); }
+.ms-channel-section[open] > summary > svg:first-child { color: var(--ms-accent); }
+.ms-channel-section > summary:hover .ms-channel-chevron { color: var(--ms-accent); }
+
+.ms-first-image ol { display: grid; list-style: none; padding: 0; margin: 0; }
+.ms-first-image li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--ms-border);
+}
+.ms-first-image li > span {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--ms-bg-subtle);
+  font: 500 .8rem var(--ms-mono);
+  color: var(--ms-ink-2);
+}
+.ms-first-image li > span.is-done { background: var(--ms-accent-soft); color: var(--ms-accent); }
+@container channels (max-width: 500px) {
+  .ms-first-image li { grid-template-columns: 28px minmax(0, 1fr); align-items: start; }
+  .ms-first-image li > .ms-btn { grid-column: 2; justify-self: start; }
+}
+
+.ms-channel-body, .ms-channel-form, .ms-channel-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px 20px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ms-channel-body { padding: 0 0 24px 27px; }
+.ms-channel-body .ms-channel-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ms-channel-body .ms-channel-timers { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.ms-channel-wide { grid-column: 1 / -1; }
+.ms-channel-tunnel-field { display: grid; gap: 6px; }
+.ms-channel-input-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.ms-channel-input-row .ms-input { flex: 1 1 280px; }
+.ms-channel-body label { color: var(--ms-ink-2); font-size: .89rem; font-weight: 500; min-width: 0; }
+.ms-channel-body label > :is(.ms-input, .ms-select, .ms-textarea) { display: block; margin-top: 6px; }
+.ms-channel-body :is(.ms-input, .ms-select, .ms-textarea) { min-width: 0; min-height: 38px; font-size: .92rem; }
+.ms-channel-body .ms-textarea { min-height: 72px; }
+.ms-channel-body .ms-channel-options { gap: 10px 24px; }
+.ms-channel-body .ms-channel-check { display: inline-flex; gap: 8px; align-items: center; color: var(--ms-ink); cursor: pointer; }
+.ms-channel-check input { width: 16px; height: 16px; margin: 0; }
+.ms-channel-form > .ms-btn { justify-self: end; }
+.ms-channel-form > .ms-channel-actions > .ms-hint { flex: 1 1 220px; }
+.ms-channel-accounts > .ms-channel-actions { border-top: 1px solid var(--ms-border); padding-block: 10px; }
+.ms-channel-accounts > .ms-channel-actions:last-child { padding-bottom: 0; }
+.ms-channel-export > summary { cursor: pointer; font-weight: 550; }
+.ms-channel-export > summary svg { vertical-align: -2px; margin-inline: 4px; }
+.ms-channel-export > form { margin-top: 12px; }
+.ms-channel-inline, .ms-channel-endpoint { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.ms-channel-inline > :is(.ms-select, .ms-input) { flex: 1 1 160px; }
+.ms-channel-endpoint label { flex: 1; }
+.ms-channel-endpoint .ms-btn, .ms-channel-inline .ms-btn { min-height: 38px; }
+.ms-channel-vram [role="group"] { display: flex; gap: 3px; margin-top: 5px; }
+.ms-channel-vram button { flex: 1; padding: 5px 2px; font-size: .87rem; }
+
+.ms-node-item { display: grid; gap: 10px; }
+.ms-node-api-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ms-bg-subtle);
+  border: 1px solid var(--ms-border);
+}
+.ms-node-api-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ms-node-api-row label {
+  flex: 1 1 240px;
+  display: grid;
+  gap: 4px;
+  font-size: .84rem;
+  color: var(--ms-ink-2);
+}
+.ms-node-api-row .ms-input { min-height: 34px; font-size: .86rem; }
+
+.ms-amd-managed-log {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ms-bg-subtle);
+  border: 1px solid var(--ms-border);
+  font-size: .85rem;
+}
+.ms-amd-managed-log pre {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: .79rem;
+  line-height: 1.5;
+  color: var(--ms-ink-2);
+}
+
+/* Notebook 与托管渠道使用相同的分隔线。 */
+.ms-deploy.ms-channels > .ms-stack { gap: 0; }
+.ms-deploy.ms-channels .ms-card {
+  border: 0;
+  border-top: 1px solid var(--ms-border);
+  border-radius: 0;
+  background: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  padding: 20px 0;
+}
+.ms-channels .ms-task-select { --ms-signal: var(--ms-accent); --ms-signal-soft: var(--ms-accent-soft); }
+.ms-channels .ms-task-select button { min-width: 0; border-radius: var(--ms-radius-sm); }
+.ms-channels .ms-launch-line .ms-select { min-width: 0; }
+
+@container channels (max-width: 695px) {
+  .ms-channel-picker { flex-basis: 100%; max-width: none; }
+  .ms-channel-toolbar { gap: 6px; padding-bottom: 10px; }
+  .ms-channel-tools { width: 100%; justify-content: space-between; }
+  .ms-channel-tools .ms-btn { padding-inline: 6px; }
+  .ms-channel-body { padding-left: 0; }
+  .ms-channel-quota progress { flex: 1 1 65%; }
+  .ms-channel-body .ms-channel-fields { column-gap: 12px; }
+  .ms-channel-inline > .ms-btn { flex: 1 1 auto; }
+  .ms-channels .ms-managed-row { flex-wrap: wrap; }
+}
+
+@container channels (max-width: 510px) {
+  .ms-channel-picker button { font-size: .9rem; }
+  .ms-channel-picker span { font-size: .73rem; }
+  .ms-channel-section > summary { grid-template-columns: auto minmax(0, 1fr) auto; padding-block: 15px; row-gap: 3px; }
+  .ms-channel-summary { grid-column: 2; text-align: start; }
+  .ms-channel-chevron { grid-area: 1 / 3 / 3; }
+  .ms-channel-runtime { padding-block: 16px; }
+  .ms-channel-phase { justify-content: space-between; width: 100%; }
+  .ms-channel-body .ms-channel-fields, .ms-channels .ms-media-fields { grid-template-columns: minmax(0, 1fr); }
+  .ms-channel-inline > :is(.ms-select, .ms-input) { flex-basis: 100%; }
+  .ms-channel-form > .ms-btn, .ms-channel-form > .ms-channel-actions > .ms-btn { width: 100%; }
+  .ms-channel-vram button { min-height: 36px; }
+  .ms-channels .ms-btn { min-height: 40px; }
+  .ms-channel-quota { column-gap: 10px; }
+  .ms-channel-options { flex-direction: column; align-items: flex-start; }
+}

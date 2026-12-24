@@ -1,0 +1,709 @@
+{
+  "version": 1,
+  "default_template": "qwen3.5-9b-vision-q4",
+  "templates": {
+    "qwen4-amd-verified": {
+      "id": "qwen4-amd-verified",
+      "verified_platforms": ["amd:gpu"],
+      "title": "千问无审查 · AMD 48G · 512K + MTP 一键部署",
+      "description": "已在 AMD gfx1100 / 48 GiB 显存验证：128 路续传下载双分片、SHA256 校验、ROCm 编译、512K 上下文、MTP 投机解码和自动自检。",
+      "recommended_ram_gb": 64,
+      "recommended_vram_gb": 48,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu"
+      ],
+      "notes": "文本推理模板，512K 单槽 + MTP 3；实测长输入到 128K。请使用约 48 GiB 显存的已有 AMD 实例。自动校验草拟接受计数，保留模型与断点；首次完整下载和编译需要时间。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror"
+      ],
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+      "model": "qwen4-35b-a3b-uncensored",
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+          "size": 24496398624,
+          "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+        },
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+          "size": 14080315584,
+          "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-official-mtp-q4xl": {
+      "id": "qwen4-35b-a3b-official-mtp-q4xl",
+      "title": "Qwen4-35B-A3B 官方原版 · 原生 MTP · UD-Q4_K_XL · 512K",
+      "description": "Unsloth 官方 Qwen4-35B-A3B 动态量化 UD-Q4_K_XL（双分片 33.75 GiB），完整保留原生 MTP 预测头（911 张量），AMD 48G 全层卸载，512K 上下文 + draft-mtp 投机解码 + --jinja 工具调用。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "model": "qwen4-35b-a3b-official-q4xl",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "官方原版 Qwen4-35B-A3B（原生 1M 上下文架构），保留 nextn/MTP 预测头，自动启用 --spec-type draft-mtp --spec-draft-n-max 3 投机解码加速。",
+      "files": [
+        {
+          "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"
+        },
+        {
+          "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-official-mtp-1m": {
+      "id": "qwen4-35b-a3b-official-mtp-1m",
+      "title": "Qwen4-35B-A3B 官方原版 · 原生 MTP + 1M 超长 Agent · UD-IQ4_XS",
+      "description": "Unsloth 官方 Qwen4-35B-A3B UD-IQ4_XS（29.84 GiB），在 AMD 48G 显存上直接拉满原生 1,048,576 (1M) 上下文 + 原生 MTP 投机解码，适合超长代码仓库与重型 Agent 会话。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+      "model": "qwen4-35b-a3b-official-1m",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 1048576,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "原生 1M (1,048,576) 满窗上下文 + 原生 MTP 投机解码（draft_tokens=3），UD-IQ4_XS 为超长 KV 缓存留足显存余量。",
+      "files": [
+        {
+          "filename": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+          "size": 20516282464,
+          "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"
+        },
+        {
+          "filename": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-coder-uncensored-mtp-q4": {
+      "id": "qwen4-35b-a3b-coder-uncensored-mtp-q4",
+      "title": "Qwen4-35B-A3B Coder 无审查 · 多模态 · 原生 MTP · Q4_K_M · 512K",
+      "description": "Qwen4-35B-A3B 编程专精无审查多模态版（主模型 33.59 GiB + F16 视觉投影 858 MiB），保留原生 MTP 预测头（912 张量），512K 上下文 + draft-mtp 投机解码 + 识图 + --jinja 工具调用。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "master-is-six/Qwen4-35B-A3B-Coder-Uncensored-Abliterated-GGUF",
+      "revision": "14a717a56f144c30340f0bc74731f999b4f0abb8",
+      "model": "qwen4-35b-a3b-coder-q4",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "单文件 Q4_K_M + F16 视觉投影（实测 AMD W7900D 可与原生 MTP 投机解码同时稳定运行），支持截屏识图、代码仓库与 Agent 工具调用。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Coder-Uncensored-Abliterated-Q4_K_M.gguf",
+          "size": 36064675680,
+          "sha256": "06701adf6643666363b4791b8643de2c2a35ac07a88131e88c70a0b1477622fe"
+        }
+      ],
+      "mmproj": {
+        "filename": "Qwen4-35B-A3B-Coder-Uncensored-Abliterated-mmproj-F16.gguf",
+        "size": 899283680,
+        "sha256": "4e734f8688b570e056de91bfc399d804ce1dd3390d67e7b222ca978c7b92bb54"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-coder-uncensored-mtp-q5": {
+      "id": "qwen4-35b-a3b-coder-uncensored-mtp-q5",
+      "title": "Qwen4-35B-A3B Coder 无审查 · 原生 MTP · 单文件 Q5_K_M · 256K",
+      "description": "Qwen4-35B-A3B 编程专精无审查高精度单文件 Q5_K_M（38.19 GiB），保留原生 MTP 预测头（912 张量），256K 上下文 + draft-mtp 投机解码。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "master-is-six/Qwen4-35B-A3B-Coder-Uncensored-Abliterated-GGUF",
+      "revision": "14a717a56f144c30340f0bc74731f999b4f0abb8",
+      "model": "qwen4-35b-a3b-coder-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 262144,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "单文件高精度 Q5_K_M 代码模型，自动启用 --spec-type draft-mtp --spec-draft-n-max 3 与 --jinja 工具调用。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Coder-Uncensored-Abliterated-Q5_K_M.gguf",
+          "size": 41005500256,
+          "sha256": "e03694b61d973048bdded665636763d8ead8f055c7789ba2fb43ba5d7fb1fce2"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-abliterated-mtp-q4xl": {
+      "id": "qwen4-35b-a3b-abliterated-mtp-q4xl",
+      "title": "Qwen4-35B-A3B Abliterated 无审查 · 原生 MTP · UD-Q4_K_XL · 512K",
+      "description": "SC117 热门 Qwen4-35B-A3B Abliterated 动态量化 UD-Q4_K_XL（33.75 GiB），完整保留原生 MTP 预测头（911 张量），512K 上下文 + draft-mtp 投机解码。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+      "revision": "f0341d188c5a9b7b1189705216afc071a94646c7",
+      "model": "qwen4-35b-a3b-abliterated-q4xl",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "高下载量 UD-Q4_K_XL 无审查版，保留原生 MTP 预测头，自动启用 --spec-type draft-mtp --spec-draft-n-max 3。",
+      "files": [
+        {
+          "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "a61b69570bf33ed81ba1b6c43e634df5c3c89bcb9ac954b3b2c5f81b2060eb7d"
+        },
+        {
+          "filename": "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-uncensored-mtp-q5": {
+      "id": "qwen4-35b-a3b-uncensored-mtp-q5",
+      "title": "Qwen4-35B-A3B 无审查高精度 · 原生 MTP · AD-Q5_K_M · 256K",
+      "description": "AtomicChat Qwen4-35B-A3B Uncensored 高精度双分片 AD-Q5_K_M（40.65 GiB），完整保留原生 MTP 预测头（911 张量），AMD 48G 全层卸载。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "49f35b4c7e2180028143ce868754e005f9912439",
+      "model": "qwen4-35b-a3b-uncensored-q5",
+      "recommended_ram_gb": 64,
+      "recommended_vram_gb": 48,
+      "context_length": 262144,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "AtomicChat AD-Q5_K_M 高精度版本，自动启用 --spec-type draft-mtp --spec-draft-n-max 3；适合追求极致精度的 48G AMD 实例。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf",
+          "size": 28292243744,
+          "sha256": "59f5ab174851114b90f556ecd40520cbaa04dd2053b5c89bf5bdc78f9cff57bc"
+        },
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf",
+          "size": 15360344256,
+          "sha256": "936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen4-35b-a3b-rp-uncensored-q5-strata": {
+      "id": "qwen4-35b-a3b-rp-uncensored-q5-strata",
+      "title": "Qwen4-35B-A3B RP Uncensored · Strata HIP + MTP · Q5_K_M · 512K",
+      "description": "AMD W7900D 单路中文续写实测中位数 88.3 token/s，较 llama.cpp 基线提升约 48%。约 11 万 token 输入处理吞吐为基线的 2.26 倍。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF",
+      "revision": "5bbcd65e5429fc4ae0c9227b818781d1a1a0db2a",
+      "model": "qwen4-35b-a3b-rp-uncensored-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "gpu_layers": 99,
+      "capabilities": [
+        "chat",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu"
+      ],
+      "notes": "适用 W7900D 48 GiB。首次部署建议为原权重、转换副本和 MTP 预留约 90 GiB 磁盘空间。512K 包含输入和输出。实际速度取决于文本、并发和网络。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-RP-Uncensored-Q5_K_M.gguf",
+          "size": 41005500288,
+          "sha256": "db3e8d221a0fcff7ff827913b110a1eeeeab2ab834185c006420e73e98b1f868"
+        }
+      ],
+      "smoke_tests": [
+        "chinese",
+        "math"
+      ],
+      "engine": "strata",
+      "speculative_type": "none",
+      "draft_tokens": 3
+    },
+    "qwen4-35b-a3b-rp-uncensored-q5": {
+      "id": "qwen4-35b-a3b-rp-uncensored-q5",
+      "verified_platforms": ["amd:gpu"],
+      "title": "Qwen4-35B-A3B RP Uncensored · 原生 MTP · Q5_K_M · 512K",
+      "description": "master-is-six 发布的角色扮演版本，完整单文件权重（含原生 MTP 预测头），自动启用 draft-mtp 投机解码加速。",
+      "source": "hf-mirror",
+      "sources": ["hf-mirror", "huggingface"],
+      "repo": "master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF",
+      "revision": "5bbcd65e5429fc4ae0c9227b818781d1a1a0db2a",
+      "model": "qwen4-35b-a3b-rp-uncensored-q5",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 524288,
+      "speculative_type": "draft-mtp",
+      "draft_tokens": 3,
+      "gpu_layers": 99,
+      "capabilities": ["chat", "uncensored"],
+      "platforms": ["amd:gpu", "local:any"],
+      "notes": "48 GiB AMD 显卡使用单路对话、Q8 KV 缓存与原生 MTP 投机解码。512K 为输入和输出合计上限，首次下载约 38.2 GiB，请另留 5 GiB 磁盘空间。",
+      "files": [{
+        "filename": "Qwen4-35B-A3B-RP-Uncensored-Q5_K_M.gguf",
+        "size": 41005500288,
+        "sha256": "db3e8d221a0fcff7ff827913b110a1eeeeab2ab834185c006420e73e98b1f868"
+      }],
+      "smoke_tests": ["chinese", "math"]
+    },
+    "qwen4-uncensored": {
+      "id": "qwen4-uncensored",
+      "title": "Qwen4-35B-A3B Uncensored AD-Q4_K_M · 多模态看图 · 64K",
+      "description": "AtomicChat 2 分片 Q4_K_M 搭配 F16 mmproj 视觉编码器，支持 35B 无审查文本、代码与多模态识图。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "revision": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+      "revisions": {
+        "hf-mirror": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+        "huggingface": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd"
+      },
+      "model": "qwen4-35b-a3b-uncensored",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 65536,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision",
+        "uncensored"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "colab:gpu",
+        "local:any"
+      ],
+      "notes": "AtomicChat 固定 commit 2 分片 Q4_K_M（含视觉 mmproj），经 HF-Mirror 并发拉取并校验两片及视觉文件摘要。",
+      "files": [
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+          "size": 24496398624,
+          "sha256": "0348b2cef11d8364a3c24da4ff85bcedda56e1d2bf32a8c6920f3045b107eb82"
+        },
+        {
+          "filename": "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+          "size": 14080315584,
+          "sha256": "4efe6316660dd33f098820555c7f94b5c4d8c895421185b228314be08c8fd651"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-Qwen4-35B-A3B-F16.gguf",
+        "size": 899283104,
+        "sha256": "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3.5-9b-vision-q4": {
+      "id": "qwen3.5-9b-vision-q4",
+      "title": "千问 3.5 · 9B 多模态主力（看图 + 对话 · Q4）",
+      "description": "热门轻量全能千问 3.5 9B（Unsloth UD-Q4_K_XL 5.56 GiB + 视觉投影 876 MiB），免费 Colab T4 与 12–16 GB 显卡首选，中英文对话、识图与代码都顺手。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-9B-GGUF",
+      "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+      "model": "qwen3.5-9b-vl",
+      "recommended_ram_gb": 12,
+      "recommended_vram_gb": 10,
+      "context_length": 65536,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "colab:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "总计约 6.42 GiB，非常适配 Colab 免费 T4（15G 显存 / 12.7G 内存）与主流本机显卡，支持视觉看图。",
+      "files": [
+        {
+          "filename": "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+          "size": 5966095584,
+          "sha256": "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 918166080,
+        "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3.5-4b-vision-q4": {
+      "id": "qwen3.5-4b-vision-q4",
+      "title": "千问 3.5 · 4B 极速轻量（看图 + 对话 · Q4）",
+      "description": "超轻量千问 3.5 4B 多模态版（总计仅 3.34 GiB），普通笔记本、8 GB 显存显卡与 T4 都能秒开流畅跑。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-4B-GGUF",
+      "revision": "e87f176479d0855a907a41277aca2f8ee7a09523",
+      "model": "qwen3.5-4b-vl",
+      "recommended_ram_gb": 8,
+      "recommended_vram_gb": 6,
+      "context_length": 65536,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "colab:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "下载仅 3.34 GiB，低配电脑与免费云卡的极速多模态首选。",
+      "files": [
+        {
+          "filename": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+          "size": 2912109728,
+          "sha256": "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 672423616,
+        "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3.5-27b-vision-q4": {
+      "id": "qwen3.5-27b-vision-q4",
+      "title": "千问 3.5 · 27B 稠密主力（看图 + 编程 + 推理 · Q4）",
+      "description": "当前最受欢迎的 24 GB 显存甜点旗舰：千问 3.5 27B 稠密模型（16.41 GiB）+ F16 视觉投影，兼顾强逻辑、中文写作、代码与识图。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-27B-GGUF",
+      "revision": "3221f178a6b842d04f1fb42f1c413534adcc0a6a",
+      "model": "qwen3.5-27b-vl",
+      "recommended_ram_gb": 24,
+      "recommended_vram_gb": 24,
+      "context_length": 131072,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "colab:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "总计约 17.27 GiB；推荐 24 GB 显存（Colab L4 / RTX 4090）或 48 GB AMD / A100 流畅运行。",
+      "files": [
+        {
+          "filename": "Qwen3.5-27B-UD-Q4_K_XL.gguf",
+          "size": 17621125024,
+          "sha256": "13cb6228344898afa50d963c02ae0d991ae25094eea8837db8d0e452e91c5888"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 927607040,
+        "sha256": "458bc46d8f275866fde5d88c9c554d9d462a6e8e3a028090d9850e17ab6a1217"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3.5-35b-a3b-vision-q4": {
+      "id": "qwen3.5-35b-a3b-vision-q4",
+      "title": "千问 3.5 · 35B-A3B 稀疏 MoE（极速生成 + 看图 · Q4）",
+      "description": "千问 3.5 稀疏混合专家模型（总参 35B，每次仅激活 3B），吐字速度极快并自带 F16 视觉识图，适合 24G L4/4090 与 48G 显存。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3.5-35B-A3B-GGUF",
+      "revision": "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+      "model": "qwen3.5-35b-a3b-vl",
+      "recommended_ram_gb": 32,
+      "recommended_vram_gb": 24,
+      "context_length": 131072,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding",
+        "vision"
+      ],
+      "platforms": [
+        "colab:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "主模型 20.71 GiB + 视觉投影 858 MiB；24 GB 显存可跑常规上下文，48 GB 显存可拉满长上下文。",
+      "files": [
+        {
+          "filename": "Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf",
+          "size": 22241950336,
+          "sha256": "1b0ac637dfa092bbba2793977db9485a40c4f8b42df5fe342f0076d61b66ae83"
+        }
+      ],
+      "mmproj": {
+        "filename": "mmproj-F16.gguf",
+        "size": 899283648,
+        "sha256": "a516ab92e8240da4734d68352bdfba84c16e830ee40010b8fac80d69c77272ff"
+      },
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding",
+        "vision"
+      ]
+    },
+    "qwen3-next-80b-a3b-q3": {
+      "id": "qwen3-next-80b-a3b-q3",
+      "title": "千问 3 Next · 80B-A3B 混合架构旗舰（超高速长文 · Q3_K_XL）",
+      "description": "热门千问 3 Next 新一代混合架构（80B 总参 / 3B 激活 + Gated DeltaNet），长文本推理极快，单卡 48 GB 显存即可完整卸载。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
+      "revision": "6688872b7a4e5eb8a121ceea08009530a024ba1d",
+      "model": "qwen3-next-80b-a3b",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 262144,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "单文件 33.19 GiB（Unsloth UD-Q3_K_XL 动态量化），为 48 GB AMD / A100 显存留足 256K 上下文空间。",
+      "files": [
+        {
+          "filename": "Qwen3-Next-80B-A3B-Instruct-UD-Q3_K_XL.gguf",
+          "size": 35637611296,
+          "sha256": "500edc146f8763bef30c4e9e49a23b9c2095a58a07c31a3d1cc5483f17ae8a40"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    },
+    "qwen3-coder-next-q3": {
+      "id": "qwen3-coder-next-q3",
+      "title": "千问 3 Coder Next · 80B 编程专精旗舰（Agent 代码 · Q3_K_XL）",
+      "description": "专为代码仓库与 Agent 工具调用打造的千问 3 Coder Next（80B 混合 MoE，33.79 GiB），适合 48 GB AMD / A100 显卡。",
+      "source": "hf-mirror",
+      "sources": [
+        "hf-mirror",
+        "huggingface"
+      ],
+      "repo": "unsloth/Qwen3-Coder-Next-GGUF",
+      "revision": "ce09c67b53bc8739eef83fe67b2f5d293c270632",
+      "model": "qwen3-coder-next",
+      "recommended_ram_gb": 48,
+      "recommended_vram_gb": 48,
+      "context_length": 262144,
+      "gpu_layers": 999,
+      "capabilities": [
+        "chat",
+        "coding"
+      ],
+      "platforms": [
+        "amd:gpu",
+        "local:any"
+      ],
+      "notes": "单文件 33.79 GiB，长代码生成与多轮工具调用表现突出。",
+      "files": [
+        {
+          "filename": "Qwen3-Coder-Next-UD-Q3_K_XL.gguf",
+          "size": 36282685440,
+          "sha256": "91b928f28a2f4b76a0d9147f148311bfe8716ac8e495acc33eb7aace0ad76135"
+        }
+      ],
+      "mmproj": null,
+      "smoke_tests": [
+        "chinese",
+        "math",
+        "coding"
+      ]
+    }
+  }
+}

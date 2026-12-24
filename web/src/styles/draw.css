@@ -1,0 +1,375 @@
+.ms-draw {
+  --draw-pad: 15px;
+  --draw-line: 1px solid var(--ms-border);
+  --draw-field: color-mix(in srgb, var(--ms-surface-solid) 62%, transparent);
+  --draw-accent: var(--ms-accent, #007c68);
+  --draw-tint: color-mix(in srgb, var(--draw-accent) 9%, transparent);
+  container: workbench / inline-size;
+  min-width: 0;
+  color: var(--ms-ink);
+  font: 0.88rem/1.5 var(--ms-font);
+}
+
+[data-theme="dark"] .ms-draw { --draw-accent: var(--ms-accent, #53dfbe); }
+
+.ms-draw .ms-draw-grid {
+  display: grid;
+  grid-template-columns: clamp(358px, 39%, 488px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.ms-draw :is(.draw-controls, .draw-preview) {
+  min-width: 0;
+  background: var(--ms-surface);
+  backdrop-filter: blur(var(--glass-blur, 16px));
+  border: var(--draw-line);
+  border-radius: 8px;
+}
+
+.ms-draw .draw-controls { container: inspector / inline-size; }
+.ms-draw :is(button, a, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--draw-accent);
+  outline-offset: 2px;
+}
+.ms-draw :is(button, a) svg { flex-shrink: 0; }
+.ms-draw .ms-btn { min-height: 32px; border-radius: 5px; font-size: 0.84rem; }
+.ms-draw :is(.ms-input, .ms-select, .ms-textarea) {
+  min-width: 0;
+  border-radius: 5px;
+  background: var(--draw-field);
+  font-size: 0.89rem;
+}
+.ms-draw :is(.ms-input, .ms-select, .ms-textarea):focus {
+  border-color: var(--draw-accent);
+  box-shadow: 0 0 0 2px var(--draw-tint);
+  outline: none;
+}
+.ms-draw :is(.ms-label, .ms-hint, .ms-mono) { font-size: 0.83rem; color: var(--ms-ink-2); }
+.ms-draw .ms-input.ms-mono { color: var(--ms-ink); font-size: 0.88rem; }
+.ms-draw input:is([type="range"], [type="checkbox"]) { accent-color: var(--draw-accent); margin: 0; }
+
+/* Prompt, reference and submission */
+.ms-draw :is(.draw-composer, .draw-fields) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  padding: var(--draw-pad);
+}
+.ms-draw .draw-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ms-ink) 5%, transparent);
+}
+.ms-draw .ms-seg-btn {
+  justify-content: center;
+  min-height: 33px;
+  padding: 5px 2px;
+  font-size: 0.9rem;
+  border-radius: 4px;
+}
+.ms-draw .ms-seg-btn.active { color: var(--draw-accent); }
+.ms-draw .draw-prompt {
+  background: var(--draw-field);
+  border: 1px solid var(--ms-border-strong);
+  border-radius: 6px;
+}
+.ms-draw .draw-prompt:focus-within, .ms-draw .draw-dimension:focus-within {
+  border-color: var(--draw-accent);
+  box-shadow: 0 0 0 2px var(--draw-tint);
+}
+.ms-draw .draw-prompt .ms-textarea {
+  display: block;
+  padding: 11px 12px 4px;
+  min-height: 76px;
+  font-size: 1rem;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.ms-draw .draw-tools {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px;
+  border-top: var(--draw-line);
+}
+.ms-draw .draw-tools .ms-btn { padding: 3px 5px; gap: 4px; }
+.ms-draw .draw-tools .ms-btn:hover { color: var(--draw-accent); background: var(--draw-tint); }
+.ms-draw .draw-reference { display: grid; gap: 10px; }
+.ms-draw .draw-reference-images { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+.ms-draw .draw-reference-images img {
+  width: 56px;
+  height: 56px;
+  border-radius: 4px;
+  border: var(--draw-line);
+  object-fit: contain;
+  background: var(--ms-stage-bg);
+}
+.ms-draw .draw-denoise { flex: 1 0 122px; }
+.ms-draw .draw-denoise input { display: block; width: 100%; }
+.ms-draw .draw-submit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ms-draw .draw-check { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 34px; }
+.ms-draw .draw-check input { flex: none; width: 15px; height: 15px; cursor: pointer; }
+.ms-draw .draw-submit .ms-select { width: auto; min-height: 38px; padding: 5px 7px; cursor: pointer; }
+.ms-draw .draw-generate {
+  flex: 1 0 auto;
+  gap: 7px;
+  min-height: 40px;
+  padding: 8px 12px;
+  color: var(--ms-accent-ink);
+  background: var(--draw-accent);
+  border-color: transparent;
+  font-size: 0.96rem;
+}
+.ms-draw .draw-generate:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--draw-accent) 91%, var(--ms-ink));
+}
+.ms-draw .draw-generate:disabled { opacity: 0.66; }
+.ms-draw .draw-notice { color: var(--ms-amber); font-size: 0.83rem; }
+.ms-draw .draw-composer .ms-alert { gap: 6px; overflow-wrap: anywhere; font-size: 0.83rem; }
+.ms-draw .ms-alert svg { flex: none; }
+.ms-draw .ms-alert > span { flex: 1; }
+
+/* Inspector */
+.ms-draw .ms-param-mobile-bar { display: none; }
+.ms-draw .ms-param-body, .ms-draw .ms-param-body.mobile-collapsed { display: flex; gap: 0; }
+.ms-draw :is(.draw-section, .draw-canvas, .draw-workflow) { border-top: var(--draw-line); }
+.ms-draw .draw-section > summary, .ms-draw .ms-param-mobile-bar {
+  align-items: center;
+  gap: 8px;
+  padding: 10px var(--draw-pad);
+  min-height: 44px;
+  list-style: none;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ms-draw .draw-section > summary { display: flex; }
+.ms-draw .draw-section > summary::-webkit-details-marker { display: none; }
+.ms-draw .draw-section > summary:hover, .ms-draw .ms-param-mobile-bar:hover { background: var(--draw-tint); }
+.ms-draw .draw-section > summary svg, .ms-draw .ms-param-mobile-bar svg { flex: none; color: var(--ms-ink-2); }
+.ms-draw .draw-section[open] > summary .draw-chevron,
+.ms-draw .ms-param-mobile-bar[aria-expanded="true"] .draw-chevron { transform: rotate(180deg); }
+.ms-draw .draw-section .draw-fields { padding-top: 2px; }
+.ms-draw .draw-value {
+  min-width: 0;
+  margin-left: auto;
+  font: 0.8rem/1.5 var(--ms-mono);
+  color: var(--ms-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ms-draw :is(.draw-seed, .draw-artist, .draw-slot-head, .draw-setting-row, .draw-dimensions) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ms-draw .draw-artist .ms-label { margin: 0; flex: none; }
+.ms-draw .draw-section textarea { display: block; min-height: 64px; }
+.ms-draw .draw-effective { font-size: 0.84rem; }
+.ms-draw .draw-effective summary { cursor: pointer; color: var(--draw-accent); }
+.ms-draw .draw-effective p { overflow-wrap: anywhere; white-space: pre-wrap; margin: 6px 0 0; }
+.ms-draw .draw-setting-row > span { font-weight: 600; min-width: 38px; }
+.ms-draw .draw-choices, .ms-draw .draw-ratios {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.ms-draw :is(.draw-choices, .draw-ratios) button {
+  border: var(--draw-line);
+  background: transparent;
+  color: var(--ms-ink-2);
+  border-radius: 5px;
+  padding: 5px 0;
+  min-height: 32px;
+  cursor: pointer;
+  font: 550 0.82rem/1.4 var(--ms-font);
+}
+.ms-draw :is(.draw-choices, .draw-ratios) button:hover { border-color: var(--ms-border-strong); color: var(--ms-ink); }
+.ms-draw :is(.draw-choices, .draw-ratios) button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--draw-accent) 60%, transparent);
+  background: var(--draw-tint);
+  color: var(--draw-accent);
+}
+.ms-draw .draw-ratios { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ms-draw .draw-ratios button {
+  display: grid;
+  grid-template-rows: 20px auto;
+  place-items: center;
+  gap: 4px;
+  font: 0.78rem/1.4 var(--ms-mono);
+}
+.ms-draw .draw-ratios span {
+  width: min(21px, 18px * var(--draw-ratio));
+  aspect-ratio: var(--draw-ratio);
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+}
+.ms-draw .draw-dimension {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 9px;
+  font-size: 0.82rem;
+  color: var(--ms-ink-2);
+  border: 1px solid var(--ms-border-strong);
+  border-radius: 5px;
+  background: var(--draw-field);
+}
+.ms-draw .draw-dimension .ms-input { background: transparent; border: 0; box-shadow: none; text-align: center; padding: 8px 2px; }
+.ms-draw .draw-dimensions .ms-btn { padding: 5px; }
+.ms-draw .draw-sampling { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.ms-draw .draw-sampling input { padding-inline: 7px; }
+.ms-draw .draw-slot { padding: 6px 10px 10px; background: var(--draw-field); border-radius: 5px; scroll-margin: 80px; }
+.ms-draw .draw-slot:focus { outline-color: var(--draw-accent); }
+.ms-draw .draw-slot-head { justify-content: space-between; font-size: 0.86rem; margin-bottom: 6px; }
+.ms-draw .draw-slot-fields { display: grid; grid-template-columns: minmax(0, 1fr) 82px; gap: 8px; }
+.ms-draw .draw-workflow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px var(--draw-pad);
+  overflow-wrap: anywhere;
+}
+.ms-draw .draw-workflow-link { max-width: 100%; padding-inline: 2px; }
+.ms-draw .draw-workflow-link span:first-of-type { text-overflow: ellipsis; overflow: hidden; }
+.ms-draw .draw-workflow :is(.ms-switcher-wrap, .ms-stack, .ms-row, .ms-managed-row > *) { min-width: 0; max-width: 100%; }
+.ms-draw .draw-workflow .ms-managed-row { flex-wrap: wrap; }
+
+/* Canvas and contact sheet */
+.ms-draw .draw-preview {
+  position: sticky;
+  top: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: var(--draw-pad);
+  overflow-wrap: anywhere;
+}
+.ms-draw :is(.draw-preview-head, .draw-result-actions, .draw-progress .ms-row) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.ms-draw .draw-preview-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+.ms-draw .draw-preview-head .ms-mono { margin-right: auto; }
+.ms-draw .draw-progress { display: grid; gap: 7px; color: var(--draw-accent); }
+.ms-draw .ms-progress-fill { background: var(--draw-accent); }
+.ms-draw .ms-stage {
+  container-type: size;
+  height: clamp(362px, 100svh - 286px, 780px);
+  min-height: 0;
+  padding: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ms-stage-bg) 64%, transparent);
+}
+.ms-draw .ms-stage:has(.draw-artboard) {
+  background-image: radial-gradient(var(--ms-border) 0.8px, transparent 1px);
+  background-size: 16px 16px;
+  background-position: center;
+}
+.ms-draw .draw-artboard {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(84cqw, 82cqh * var(--draw-ratio));
+  aspect-ratio: var(--draw-ratio);
+  background: var(--ms-surface);
+  color: var(--ms-ink-3);
+  outline: var(--draw-line);
+}
+.ms-draw .draw-artboard::before, .ms-draw .draw-artboard::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-inline: var(--draw-line);
+  width: 33.333%;
+}
+.ms-draw .draw-artboard::after { border: 0; border-block: var(--draw-line); width: auto; height: 33.333%; }
+.ms-draw .draw-artboard svg { max-width: 25%; max-height: 25%; }
+.ms-draw .draw-result {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: zoom-in;
+}
+.ms-draw .draw-result:focus-visible { outline-offset: -3px; }
+.ms-draw .draw-result img { max-height: 100cqh; max-width: 100cqw; box-shadow: none; border-radius: 0; }
+.ms-draw .draw-history { padding-top: 8px; border-top: var(--draw-line); min-width: 0; }
+.ms-draw .draw-history h3 { font-size: 0.86rem; }
+.ms-draw .ms-filmstrip {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 5px 0;
+}
+.ms-draw .ms-filmstrip-item { flex: 0 0 62px; height: 62px; }
+.ms-draw .ms-filmstrip-item:focus-visible { outline-offset: -2px; }
+
+@media (max-width: 960px) {
+  .ms-draw .draw-preview { top: 58px; }
+}
+@container workbench (max-width: 720px) {
+  .ms-draw .ms-draw-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; --draw-pad: 12px; }
+  .ms-draw .draw-preview { position: static; gap: 9px; }
+  .ms-draw .ms-stage { height: clamp(222px, 84cqw, 58svh); }
+  .ms-draw .ms-param-mobile-bar {
+    display: flex;
+    width: 100%;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-top: var(--draw-line);
+    border-radius: 0;
+  }
+  .ms-draw .ms-param-body.mobile-collapsed { display: none; }
+  .ms-draw .draw-workflow { padding-block: 6px; }
+  .ms-draw .draw-prompt .ms-textarea { height: 94px; }
+}
+@container inspector (max-width: 386px) {
+  .ms-draw .draw-tools .ms-btn { padding-inline: 2px; }
+  .ms-draw .draw-sampling { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ms-draw .draw-submit:has(.ms-btn-danger) .draw-generate { order: 1; flex-basis: 100%; }
+  .ms-draw .draw-submit .ms-btn-danger { margin-left: auto; }
+  .ms-draw .draw-choices button { font-size: 0.78rem; }
+}
+@container inspector (max-width: 343px) {
+  .ms-draw .draw-tools .ms-btn svg { display: none; }
+  .ms-draw .draw-setting-row > span { min-width: 0; }
+  .ms-draw .draw-dimension { padding-inline: 6px; }
+  .ms-draw .draw-submit { gap: 6px; }
+  .ms-draw .draw-generate { padding-inline: 6px; font-size: 0.9rem; }
+  .ms-draw .draw-ratios { gap: 3px; }
+  .ms-draw .draw-value { font-size: 0.76rem; }
+  .ms-draw .ms-param-mobile-bar .draw-value { white-space: normal; text-align: right; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ms-draw :is(button, a, input, select, textarea, .ms-progress-fill) { transition: none; }
+}

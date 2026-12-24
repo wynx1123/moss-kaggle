@@ -1,0 +1,69 @@
+.civ-drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(600px, 100vw);
+  height: 100dvh;
+  max-width: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--ms-border);
+  background: var(--ms-bg);
+  color: var(--ms-ink);
+  box-shadow: var(--ms-shadow-lg);
+  font-size: .84rem;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.civ-drawer[open] { display: flex; flex-direction: column; }
+.civ-drawer::backdrop { background: rgba(14, 14, 12, .41); }
+.civ-header, .civ-footer { padding: 18px 22px; background: var(--ms-surface-solid); }
+.civ-header { display: grid; gap: 14px; border-bottom: 1px solid var(--ms-border); }
+.civ-caption { font: 600 10px var(--ms-mono); letter-spacing: .15em; color: var(--ms-signal); }
+.civ-header h2 { font: 700 1.65rem/1.35 var(--ms-display); margin: 3px 0 0; }
+.civ-between, .civ-node { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.civ-node { flex-wrap: nowrap; padding: 10px 12px; border-radius: var(--ms-radius-sm); background: var(--ms-surface-2); font-size: .8rem; color: var(--ms-ink-2); line-height: 1.65; }
+.civ-node strong { color: var(--ms-ink); }
+.civ-search { display: grid; gap: 7px; grid-template-columns: auto minmax(0, 1fr) auto; }
+.civ-header .ms-select { width: auto; font-size: .82rem; }
+.civ-search .ms-input { min-width: 0; }
+.civ-results { padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.civ-results > * { flex: none; }
+.civ-card { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 14px; padding: 12px; background: var(--ms-surface-solid); border: 1px solid var(--ms-border); border-radius: var(--ms-radius); }
+.civ-preview { position: relative; min-height: 140px; border-radius: var(--ms-radius-sm); background: var(--ms-surface-2); color: var(--ms-ink-3); overflow: hidden; display: grid; place-items: center; }
+.civ-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.civ-copy { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.civ-copy h3 { margin: 0; font-size: 1rem; line-height: 1.4; flex: 1; }
+.civ-copy .ms-btn[aria-pressed=true] { color: var(--ms-signal); }
+.civ-copy .ms-chip { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.civ-meta, .civ-actions a { margin: 0; color: var(--ms-ink-2); font-size: .8rem; }
+.civ-actions { margin-top: auto; padding-top: 6px; }
+.civ-actions a { display: inline-flex; gap: 4px; align-items: center; text-underline-offset: 3px; }
+.civ-warning { color: var(--ms-amber); }
+.civ-empty { text-align: center; padding: 38px 12px; color: var(--ms-ink-2); }
+.civ-footer { border-top: 1px solid var(--ms-border); color: var(--ms-ink-2); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.civ-footer progress { width: 100%; height: 7px; accent-color: var(--ms-signal); }
+.civ-token { display: flex; gap: 8px; margin-top: 10px; }
+.civ-slot { overflow-wrap: anywhere; }
+.civ-slot:focus { outline: 2px solid var(--ms-signal); outline-offset: 2px; }
+.civ-weights { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.civ-weights > .ms-input, .civ-workflow-name, .civ-workflows { grid-column: 1 / -1; }
+.civ-workflows { display: grid; gap: 10px; font-size: .82rem; }
+.civ-workflows > .civ-between { padding-top: 10px; border-top: 1px solid var(--ms-border); }
+.civ-workflows > .civ-between > div { flex: 1 1 180px; min-width: 0; }
+.civ-weights label { font: .77rem var(--ms-mono); color: var(--ms-ink-2); }
+.civ-weights label input { margin-top: 4px; }
+@media (max-width: 520px) {
+  .civ-header, .civ-results, .civ-footer { padding: 12px; }
+  .civ-header { gap: 10px; }
+  .civ-card { grid-template-columns: 80px minmax(0, 1fr); gap: 10px; padding: 10px; }
+  .civ-preview { max-height: 130px; min-height: 110px; }
+  .civ-search .ms-input { font-size: .85rem; }
+  .civ-drawer .ms-btn { min-height: 34px; }
+}
+@media (max-height: 630px) {
+  .civ-header { flex: none; }
+  .civ-results { overflow: visible; }
+  .civ-footer { position: sticky; bottom: 0; }
+}

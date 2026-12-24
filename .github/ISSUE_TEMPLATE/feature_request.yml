@@ -1,0 +1,17 @@
+name: 功能建议
+description: 说说你想完成的创作任务
+body:
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 想完成什么任务，现在哪一步最费时间？
+      description: 可以说明你使用的部署方式和工作流。请勿粘贴私有链接、连接码或凭据。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 怎样判断功能满足了你的需求？
+      placeholder: 描述一个例子，包括输入、期望的操作和结果。
+    validations:
+      required: true

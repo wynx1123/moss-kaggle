@@ -1,0 +1,43 @@
+name: 反馈问题
+description: 记录一条可以复现的操作路径
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开页面。不要上传凭据、连接码、完整日志、私有地址或运行过的 Notebook。
+        涉及敏感信息的问题请按仓库 SECURITY.md 私下反馈。
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: 运行方式
+      options:
+        - 离线演示
+        - 本机或服务器 Python
+        - Docker
+        - Cloudflare
+        - Notebook
+        - Android
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 版本和环境
+      placeholder: 提交短哈希或版本号、操作系统、浏览器、算力平台
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最短复现步骤
+      description: 如果尝试过离线演示，请说明是否也能复现。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果和实际结果
+      description: 如需补充环境信息，可从「负载探针 → 脱敏诊断」预览并下载 JSON。分享前请核对内容，避免粘贴原始日志或凭据。
+    validations:
+      required: true

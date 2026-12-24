@@ -1,0 +1,91 @@
+.ms-settings { max-width: 1150px; margin: 0 auto; min-width: 0; }
+.ms-settings-head { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+.ms-settings-head h1 { font-size: 1.35rem; margin: 0; font-weight: 670; }
+.ms-settings-head .ms-api-link { margin-left: auto; }
+.ms-settings .ms-seg-btn, .ms-settings-tabs button { min-height: 33px; font-size: .89rem; font-weight: 560; }
+.ms-settings .ms-seg-btn { flex-shrink: 0; padding: 6px 13px; }
+.ms-settings .ms-seg-btn.active { color: var(--ms-accent); }
+.ms-settings-tabs {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  border-bottom: 1px solid var(--ms-border);
+  margin: 19px 0 22px;
+}
+.ms-settings-tabs button {
+  padding: 10px 0;
+  font-size: .95rem;
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--ms-ink-2);
+  cursor: pointer;
+}
+.ms-settings-tabs button:is(:hover, [aria-selected="true"]) { color: var(--ms-accent); }
+.ms-settings-tabs button[aria-selected="true"] { border-bottom-color: currentColor; font-weight: 660; }
+.ms-settings-content, .ms-settings-content > * { min-width: 0; }
+.ms-settings :is(h2, h3, p) { margin-block: 0; }
+.ms-settings :is(.ms-select, .ms-input) { min-height: 35px; max-width: 100%; }
+.ms-settings .ms-media-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ms-settings :is(.ms-media-fields, .ms-grid-2) > label { font-size: .86rem; color: var(--ms-ink-2); }
+.ms-settings :is(.ms-media-fields, .ms-grid-2) > label > :is(select, input:not([type=checkbox])) { margin-top: 5px; }
+.ms-settings .ms-managed-row { overflow-wrap: anywhere; }
+.ms-settings a { color: var(--ms-accent); }
+.ms-settings .ms-cu-chart { border-radius: 6px; }
+.ms-settings .ms-cu-chart svg { max-height: 240px; }
+.ms-settings .ms-usage-summary { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.ms-settings .ms-usage-summary strong { font: 600 1.65rem var(--ms-mono); }
+.ms-general { display: grid; gap: 28px; max-width: 860px; }
+.ms-general h2 { margin: 0 0 6px; font-size: 1.01rem; font-weight: 670; }
+.ms-setting-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding-block: 15px;
+  border-bottom: 1px solid var(--ms-border);
+  flex-wrap: wrap;
+}
+.ms-setting-name { display: flex; align-items: center; gap: 11px; font-size: .93rem; font-weight: 520; }
+.ms-setting-name svg { color: var(--ms-ink-3); }
+.ms-setting-name small { display: block; font-size: .78rem; color: var(--ms-ink-3); font-weight: 400; margin-top: 2px; }
+.ms-settings-links { display: flex; gap: 20px; flex-wrap: wrap; }
+.ms-settings-links a { display: flex; align-items: center; gap: 6px; color: var(--ms-ink-2); text-decoration: none; font-size: .86rem; }
+.ms-settings-links a:hover { color: var(--ms-accent); }
+.ms-settings-links a:last-child { margin-left: auto; color: var(--ms-danger); }
+.ms-mobile-tools { display: none; }
+.ms-server-form { display: flex; gap: 8px; }
+.ms-notification-form { padding-block: 12px; max-width: 840px; }
+.ms-password-form { display: grid; gap: 14px; padding: 16px 0 6px; border-bottom: 1px solid var(--ms-border); }
+.ms-password-form .ms-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.ms-password-error { color: var(--ms-danger); font-size: .85rem; }
+.ms-password-actions { justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.ms-password-actions button:first-child { margin-right: auto; }
+.ms-event-options { display: flex; flex-wrap: wrap; gap: 10px 20px; border: 0; margin: 0; padding: 8px 0; }
+.ms-event-options legend { color: var(--ms-ink-2); font-size: .86rem; }
+.ms-notification-form label:has([type=checkbox]) { display: flex; align-items: center; gap: 5px; font-size: .86rem; }
+:root[data-wallpaper] .ms-settings { background: var(--ms-surface); padding: 18px; }
+@media (max-width: 960px) {
+  .ms-mobile-tools { display: flex; gap: 8px; }
+  .ms-mobile-tools button { flex: 1; min-height: 38px; }
+}
+@media (max-width: 660px) {
+  .ms-settings-head { gap: 10px; justify-content: space-between; }
+  .ms-settings-head h1 { font-size: 1.1rem; }
+  .ms-settings-head .ms-seg { flex: 1 0 100%; order: 2; }
+  .ms-settings .ms-seg-btn { flex: 1 0 auto; justify-content: center; font-size: .86rem; min-height: 36px; padding-inline: 9px; }
+  .ms-settings-head .ms-seg-btn, .ms-setting-row .ms-seg:has(button:nth-child(3)) .ms-seg-btn { flex-basis: 0; white-space: nowrap; }
+  .ms-settings-tabs { margin: 8px 0 16px; gap: 0 10px; flex-wrap: wrap; justify-content: space-between; }
+  .ms-settings-tabs button { font-size: .84rem; }
+  .ms-general { gap: 22px; }
+  .ms-setting-row { padding-block: 12px; }
+  .ms-setting-row .ms-seg:has(button:nth-child(3)) { flex: 1 0 100%; }
+  .ms-settings .ms-usage-summary strong { font-size: 1.1rem; }
+  .ms-settings .ms-usage-summary div { padding-left: 9px; }
+  .ms-settings .ms-media-fields, .ms-notification-form .ms-grid-2, .ms-password-form .ms-grid-2 { grid-template-columns: minmax(0, 1fr); }
+  :root[data-wallpaper] .ms-settings { padding: 10px; }
+}
+@media (max-width: 369px) {
+  .ms-settings-tabs { gap: 0 6px; justify-content: flex-start; }
+  .ms-settings-tabs button { flex: 1 0 auto; }
+}

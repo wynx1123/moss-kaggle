@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<base href="__BASE__/">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#f5f8fa" />
+<title>Koma Studio · 管理</title>
+<link rel="stylesheet" href="studio.css?v=3.0.0" />
+<script src="studio.js?v=3.0.0"></script>
+<script src="power_controls.js?v=3.0.0"></script>
+<style>
+  :root, :root[data-theme="light"] {
+    --font:"DM Sans","Segoe UI Variable Text","PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
+    --bg:#f5f8fa; --card:#fff; --field:#f6f8fa; --raise:#eaf0f2;
+    --txt:#121615; --muted:#47555b; --dim:#58666c; --line:#ccd5d9; --line-soft:#e1e7ea;
+    --brand:#007c68; --brand-hi:#006956; --on-brand:#fff; --bad:#b42a3c; --warn:#895507;
+    --ok:var(--brand); --brand-dim:color-mix(in srgb,var(--brand) 10%,var(--card));
+    --sheet:color-mix(in srgb,var(--card) 55%,var(--surface));
+    --mono:"IBM Plex Mono","Cascadia Mono",Consolas,monospace;
+  }
+  :root[data-theme="dark"] {
+    --bg:#121615; --card:#1b201f; --field:#151a19; --raise:#292f2e;
+    --txt:#f5f8fa; --muted:#bec9cc; --dim:#a6b2b6; --line:#3c4647; --line-soft:#303938;
+    --brand:#53dfbe; --brand-hi:#78ebd0; --on-brand:#121615; --bad:#ff9fa6; --warn:#efbf72;
+  }
+  * { box-sizing:border-box; }
+  .admin-page {
+    --gutter:32px;
+    margin:0; max-width:none; padding:0; min-height:100vh; font:14px/1.6 var(--font);
+    font-variant-numeric:tabular-nums; overflow-wrap:anywhere; accent-color:var(--brand);
+  }
+  .admin-page::after { opacity:calc(.5 + var(--wall-overlay) * .5); }
+  .admin-page [hidden] { display:none !important; }
+  .admin-page .top, .top + nav, main {
+    width:min(100%,1120px); margin:auto; padding-inline:max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right));
+    background:var(--sheet); backdrop-filter:blur(var(--glass-blur));
+  }
+  .admin-page .top {
+    display:grid; grid-template-columns:auto 1fr auto auto; grid-template-areas:"wordmark nav appearance exit";
+    align-items:center; gap:20px; padding-top:env(safe-area-inset-top); border-bottom:1px solid var(--line);
+  }
+  .top + nav { flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .top + nav a { padding:7px 14px; color:var(--muted); text-decoration:none; }
+  .top + nav a[aria-current], .top + nav a:hover { background:var(--brand-dim); color:var(--brand); }
+  .top + nav small { color:var(--muted); text-align:center; }
+  .wordmark {
+    grid-area:wordmark; display:flex; align-items:center; gap:10px; color:inherit; text-decoration:none;
+    font:700 19px/1.25 var(--font);
+  }
+  .wordmark svg { width:25px; height:25px; fill:none; stroke:var(--brand); stroke-width:2.25; stroke-linecap:round; }
+  .actions { display:contents; }
+  .top nav { grid-area:nav; display:flex; justify-content:flex-end; gap:24px; }
+  .top nav a, #btnLogout {
+    display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:0; min-height:68px;
+    color:var(--muted); text-decoration:none; font:500 14px var(--font); border:0; background:transparent; cursor:pointer;
+  }
+  .top nav a[aria-current] { color:var(--brand); font-weight:650; box-shadow:inset 0 -2px var(--brand); }
+  .top nav a:hover, #btnLogout:hover { color:var(--brand); }
+  /* The Worker inserts these links before the first navigation item. */
+  .top nav a[href="setup"] { order:1; }
+  .top nav a[href="cloudflare"] { order:2; }
+  .top .edge-nav-link span { display:none; }
+  .top .edge-nav-link .edge-link-text { display:inline; font-weight:inherit; }
+  .top .appearance-trigger { grid-area:appearance; height:40px; border-radius:8px; }
+  #btnLogout { grid-area:exit; min-height:44px; }
+  main { padding-bottom:calc(24px + env(safe-area-inset-bottom)); }
+  main>section, main>details { padding-block:24px; border-bottom:1px solid var(--line); }
+  main>section:last-child { border-bottom:0; }
+  h1, h2, h3, p { margin:0; }
+  h1 { font-size:24px; line-height:1.4; }
+  h2, .api summary { font-size:18px; font-weight:650; }
+  h3 { font-size:14px; font-weight:600; }
+  .section-head, .section-title, .commands, .wfhead, .wfbtns {
+    display:flex; flex-wrap:wrap; align-items:center; gap:8px;
+  }
+  .section-head { justify-content:space-between; gap:14px; margin-bottom:16px; }
+  .section-title { gap:14px; }
+  main button, #adminCancelLink {
+    display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:38px; padding:7px 14px;
+    border:1px solid var(--line); border-radius:8px; background:var(--card); color:var(--txt);
+    text-decoration:none; font:600 13px/1.5 var(--font); cursor:pointer;
+  }
+  main button:hover:enabled, #adminCancelLink:hover { background:var(--raise); border-color:var(--brand); }
+  main button:disabled { opacity:.5; cursor:not-allowed; }
+  .commands.power button { min-width:100px; min-height:42px; font-size:14px; }
+  #btnOn:enabled, .power-policy-actions button:enabled { background:var(--brand); color:var(--on-brand); border-color:var(--brand); }
+  #btnOn:hover:enabled, .power-policy-actions button:hover:enabled { background:var(--brand-hi); }
+  #btnOff:enabled, .danger button, [data-del], .danger h2, #stError { color:var(--bad); }
+  .danger button:hover:enabled, [data-del]:hover:enabled, #btnOff:hover:enabled { border-color:var(--bad); }
+  .icon { width:16px; height:16px; flex:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; fill:none; }
+  .hint, #wfActive, .wfmsg, .api p { color:var(--muted); font-size:13px; }
+  .admin-page .pill { display:inline-flex; align-items:center; gap:7px; background:none; color:var(--muted); font-weight:600; }
+  .pill::before { content:""; width:7px; height:7px; background:currentColor; border-radius:50%; }
+  .pill.on, .wfmsg.good, .wfname.active, .wftag { color:var(--ok); }
+  .pill.busy, .wfmsg.bad { color:var(--warn); }
+  .pill.err { color:var(--bad); }
+  .facts, .runtime { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 36px; }
+  .kv { display:grid; grid-template-columns:106px minmax(0,1fr); gap:12px; padding:7px 0; font-size:13px; }
+  .kv span { color:var(--muted); }
+  .kv b { font-weight:500; }
+  .facts .kv:last-child { grid-column:1/-1; }
+  #adminCancelLink, #stError:not(:empty) { margin-top:12px; }
+  .power-policy summary { align-items:center; justify-content:flex-start; gap:0; flex-wrap:wrap; padding-block:5px; font-size:14px; }
+  .power-policy summary::before { content:"▸"; margin-right:7px; }
+  .power-policy[open] summary::before { content:"▾"; }
+  .power-policy summary span { flex:1 1 auto; font-size:13px; }
+  .power-policy input[type="checkbox"] { margin:0; width:18px; height:18px; }
+  .power-policy form { max-width:640px; }
+  #wfActive { margin-top:3px; }
+  .wfrow { border-top:1px solid var(--line-soft); padding-block:10px; }
+  .wfname { flex:1; font-size:14px; min-width:0; }
+  .wfname.active { font-weight:600; }
+  .wftag { font-size:12px; margin-right:6px; }
+  .wfbtns button { padding:6px 12px; min-height:34px; }
+  .wfmsg { margin-top:6px; white-space:pre-wrap; }
+  .logbox {
+    background:var(--field); border:1px solid var(--line-soft); border-radius:8px; padding:12px;
+    font:13px/1.65 var(--mono); overflow:auto; max-height:280px; white-space:pre-wrap; margin:8px 0 0;
+  }
+  code { font:13px/1.65 var(--mono); color:var(--txt); }
+  .api summary { cursor:pointer; }
+  .api .section-head { margin:16px 0 8px; }
+  .api p { margin-top:10px; }
+  .danger .section-head { margin-bottom:8px; }
+  .toast {
+    position:fixed; left:50%; transform:translateX(-50%); bottom:calc(18px + env(safe-area-inset-bottom));
+    background:var(--txt); color:var(--card); padding:12px 16px; border-radius:8px; font-size:14px;
+    width:max-content; max-width:calc(100% - 32px); display:none; z-index:99;
+  }
+  @media (max-width:860px) {
+    .admin-page { --gutter:20px; }
+    .admin-page .top { grid-template-columns:1fr auto auto; grid-template-areas:"wordmark appearance exit" "nav nav nav"; gap:4px 14px; padding-top:calc(8px + env(safe-area-inset-top)); }
+    .top nav { justify-content:flex-start; gap:20px; }
+    .top nav a { min-height:44px; }
+    .top .appearance-trigger { width:42px; padding:0; }
+    .top .appearance-trigger span { display:none; }
+    .runtime { grid-template-columns:minmax(0,1fr); gap:16px; }
+    main button, .wfbtns button, #adminCancelLink { min-height:44px; }
+    .power-policy input[type="number"] { font-size:16px; min-height:42px; }
+  }
+  @media (max-width:640px) {
+    .admin-page { --gutter:16px; }
+    .top + nav { flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .top + nav a { padding:7px 14px; color:var(--muted); text-decoration:none; }
+  .top + nav a[aria-current], .top + nav a:hover { background:var(--brand-dim); color:var(--brand); }
+  .top + nav small { color:var(--muted); text-align:center; }
+  .wordmark { gap:6px; font-size:17px; }
+    .top nav { gap:14px; }
+    .top nav a { font-size:13px; }
+    .top nav:has(.edge-nav-link) { justify-content:space-between; gap:4px; }
+    main>section, main>details { padding-block:18px; }
+    h1 { font-size:21px; }
+    .facts { grid-template-columns:minmax(0,1fr); }
+    .kv { grid-template-columns:98px minmax(0,1fr); gap:8px; }
+    .kv b { text-align:right; }
+    .commands, .wfbtns { width:100%; gap:6px; }
+    .commands button, .wfbtns button { flex:1 1 auto; padding-inline:6px; }
+    .section-head { gap:10px; margin-bottom:12px; }
+    .wfhead { gap:10px; }
+    .wfrow { padding-block:14px; }
+    .power-policy summary { min-height:44px; }
+    .power-policy summary span { flex-basis:100%; text-align:left; }
+  }
+</style>
+</head>
+<body class="admin-page">
+
+<header class="top">
+  <a class="wordmark" href="./">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16 3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94"/></svg>
+    Koma Studio
+  </a>
+  <div class="actions">
+    <nav aria-label="面板导航">
+      <a href="./">工作台</a>
+      <a href="admin" aria-current="page">引擎管理</a>
+    </nav>
+    <button type="button" id="btnLogout">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>退出
+    </button>
+  </div>
+</header>
+
+<main>
+  <section aria-labelledby="engineTitle">
+    <div class="section-head">
+      <div class="section-title">
+        <h1 id="engineTitle">引擎管理</h1>
+        <span class="pill" id="pill" role="status">读取中…</span>
+      </div>
+      <div class="commands power">
+        <button id="btnOn"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>开机</button>
+        <button id="btnOff">关机</button>
+      </div>
+    </div>
+    <div class="facts">
+      <div class="kv"><span id="stPlatformLabel">Kaggle kernel</span><b id="stKernel">—</b></div>
+      <div class="kv"><span>运行时长</span><b id="stElapsed">—</b></div>
+      <div class="kv"><span>上游 URL</span><b id="stUrl">—</b></div>
+      <div class="kv"><span>运行阶段</span><b id="stPhase">—</b></div>
+      <div class="kv"><span>详情</span><b id="stDetail">—</b></div>
+    </div>
+    <a id="adminCancelLink" hidden target="_blank" rel="noopener">到平台确认停止 ↗</a>
+    <div class="hint" id="stError" role="alert"></div>
+  </section>
+
+  <section aria-labelledby="workflowsTitle">
+    <div class="section-head">
+      <div>
+        <h2 id="workflowsTitle">工作流管理</h2>
+        <p id="wfActive" role="status">—</p>
+      </div>
+      <div class="commands">
+        <button id="wfRefresh"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>刷新列表</button>
+        <button id="wfCheckAll">校验当前</button>
+        <button id="wfOff">切回内置</button>
+      </div>
+    </div>
+    <div id="wfList"></div>
+    <p class="hint">校验只检查依赖。上传、映射和导出请前往工作台的「工作流」。</p>
+  </section>
+
+  <section aria-labelledby="runtimeTitle">
+    <div class="section-head">
+      <h2 id="runtimeTitle">运行信息</h2>
+      <button id="btnInfoRefresh"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>刷新</button>
+    </div>
+    <div class="runtime">
+      <div>
+        <div class="kv"><span>控制台版本</span><b id="ifVersion">—</b></div>
+        <div class="kv"><span>启动时间</span><b id="ifStart">—</b></div>
+        <div class="kv"><span>已运行</span><b id="ifUptime">—</b></div>
+        <div class="kv"><span>运行环境</span><b id="ifPython">—</b></div>
+        <div class="kv"><span>KOMA_KERNEL</span><b id="ifKernel">—</b></div>
+        <div class="kv"><span>上游健康检查</span><b id="ifHealth">—</b></div>
+        <div class="kv"><span>Bearer 通道</span><b id="ifApiKey">—</b></div>
+      </div>
+      <div>
+        <h3 id="logTitle">最近日志</h3>
+        <pre class="logbox" id="ifLog" aria-labelledby="logTitle" tabindex="0">加载中…</pre>
+      </div>
+    </div>
+  </section>
+
+  <details class="api">
+    <summary>API 用法</summary>
+    <p>Base URL　<code id="apiBase">—</code></p>
+    <p>OpenAI 客户端在地址后加 <code>/v1</code>，NovelAI 客户端直接使用上方地址。</p>
+    <p>标准接口 <code>/v1/models</code>、<code>/v1/images/generations</code>、<code>/ai/generate-image</code> 和流式接口接受 <code>Authorization: Bearer &lt;KOMA_API_KEY&gt;</code>。管理接口需要登录 Cookie。</p>
+    <div class="section-head">
+      <h3>生图请求示例</h3>
+      <button id="btnCopyCurl"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>复制 curl</button>
+    </div>
+    <pre class="logbox" id="apiCurl" tabindex="0">—</pre>
+    <p><code>/api/generate</code> 返回图片直链，标准接口按请求格式返回。</p>
+  </details>
+
+  <section class="danger" aria-labelledby="dangerTitle">
+    <div class="section-head">
+      <h2 id="dangerTitle">危险操作</h2>
+      <div class="commands">
+        <button id="btnForceOn">强制开机</button>
+        <button id="btnForceOff">强制关机</button>
+      </div>
+    </div>
+    <p class="hint" id="forcePowerHint">由当前平台分配 GPU，释放时间以平台确认为准。</p>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const PHASES = {
+  checking:  ["检查中", "pill busy"],
+  off:       ["已关机", "pill"],
+  booting:   ["启动中", "pill busy"],
+  deploying: ["部署中", "pill busy"],
+  ready:     ["就绪", "pill on"],
+  stopping:  ["关机中", "pill busy"],
+  error:     ["出错", "pill err"]
+};
+
+let busy = false;
+let toastTimer = null;
+let lastWorkflow = null;
+let apiCurlText = "";
+const wfNotes = {};          // 工作流名 -> {cls, text}
+
+function toast(msg, ms) {
+  const t = $("#toast");
+  t.textContent = window.KomaRuntimeStatus.errorMessage(msg);
+  t.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.display = "none"; }, ms || 3600);
+}
+
+function fmtDur(sec) {
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+  const m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  if (d) return d + " 天 " + h + " 小时";
+  if (h) return h + " 小时 " + m + " 分";
+  if (m) return m + " 分 " + s + " 秒";
+  return s + " 秒";
+}
+
+async function apiFetch(url, opts) {
+  const r = await fetch(url, opts || {});
+  if (r.status === 401) {
+    location.href = "login";
+    throw new Error("unauthorized");
+  }
+  return r;
+}
+
+async function apiJson(url, opts) {
+  const r = await apiFetch(url, opts);
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = { error: "HTTP " + r.status }; }
+  return { r: r, j: j };
+}
+
+/* ---------------- 状态 ---------------- */
+let statusPending = null;
+let currentRuntimeProvider = window.KomaRuntimeStatus.providerOf();
+function refreshStatus() {
+  if (!statusPending) statusPending = readStatus().finally(() => { statusPending = null; });
+  return statusPending;
+}
+async function readStatus() {
+  try {
+    const res = await apiJson("api/status", {signal:AbortSignal.timeout(8000)});
+    if (!res.r.ok) throw new Error("HTTP " + res.r.status);
+    const s = res.j;
+    const runtimeView = window.KomaRuntimeStatus.presentation(s);
+    currentRuntimeProvider = runtimeView.provider;
+    const p = PHASES[s.phase] || ["未知", "pill"];
+    const pill = $("#pill");
+    pill.textContent = runtimeView.queued ? runtimeView.phaseLabel : p[0];
+    pill.className = p[1];
+    $("#stPhase").textContent = s.phase || "—";
+    $("#stKernel").textContent = s.kernel || s.kaggle || "—";
+    $("#stPlatformLabel").textContent = currentRuntimeProvider === 'colab' ? 'Colab 运行时' : 'Kaggle kernel';
+    $("#stUrl").textContent = s.url || "—";
+    $("#stElapsed").textContent = s.phase === "off" ? "—" : fmtDur(s.elapsed);
+    $("#stDetail").textContent = window.KomaRuntimeStatus.errorMessage(s.detail) || runtimeView.phaseHint || "—";
+    $("#stError").textContent = runtimeView.error ? ("最近错误：" + runtimeView.error) : "";
+    const link = $("#adminCancelLink"); link.hidden = !runtimeView.showStopLink;
+    link.href = runtimeView.stopLink; link.textContent = runtimeView.stopLabel;
+    $("#forcePowerHint").textContent = runtimeView.powerSummary;
+    $("#btnOn").disabled  = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || (s.phase !== "off" && s.phase !== "error");
+    $("#btnOff").disabled = (currentRuntimeProvider === 'colab' && !s.runtime_managed) || busy || s.phase === "off";
+    $("#btnForceOn").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
+    $("#btnForceOff").disabled = currentRuntimeProvider === 'colab' && !s.runtime_managed;
+    $("#btnOff").textContent = s.phase === "stopping" ? "重试停止" : (runtimeView.queued && s.phase !== "ready") || s.phase === "booting" ? "取消排队" : "关机";
+  } catch (e) {
+    if (String(e.message) === "unauthorized") return;
+    const pill = $("#pill");
+    pill.textContent = "离线";
+    pill.className = "pill err";
+  }
+}
+
+async function power(action) {
+  if (busy) return;
+  busy = true;
+  try {
+    const res = await apiJson("api/power", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: action })
+    });
+    toast(res.j.msg || res.j.error || "已发送");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("请求失败：" + e.message);
+  } finally {
+    busy = false;
+    refreshStatus();
+  }
+}
+
+async function forcePower(action) {
+  if (busy) return;
+  if (!confirm((action === "on" ? "强制开机" : "强制关机") + "？将请求 " + (currentRuntimeProvider === 'colab' ? 'Colab' : 'Kaggle') + " 处理本部署的 GPU；释放仍需平台确认。")) return;
+  busy = true;
+  try {
+    const res = await apiJson("api/admin/force-power", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: action })
+    });
+    toast(res.j.msg || res.j.error || "已发送");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("请求失败：" + e.message);
+  } finally {
+    busy = false;
+    refreshStatus();
+  }
+}
+
+/* ---------------- 工作流 ---------------- */
+function renderWorkflow(j) {
+  lastWorkflow = j;
+  let offlineSelection = false;
+  try {offlineSelection = JSON.parse(document.getElementById('koma-edge-config')?.textContent || '{}').deployment === 'cloudflare';} catch {}
+  const canSelect = j.online || offlineSelection;
+  $("#wfActive").textContent = j.active ? (j.runtime_verified ? "GPU 已确认生效：" : "已保存选择，待 GPU 验证：") + j.active : "内置流程";
+  const list = $("#wfList");
+  if (!j.names || !j.names.length) {
+    list.innerHTML = '<p class="hint">暂无自定义工作流。</p>';
+    return;
+  }
+  list.innerHTML = j.names.map(function (name) {
+    const n = esc(name);
+    const note = wfNotes[name];
+    return '<div class="wfrow">' +
+      '<div class="wfhead">' +
+        '<span class="wfname' + (name === j.active ? " active" : "") + '" title="' + n + '">' + n + '</span>' +
+        (name === j.active ? '<span class="wftag">' + (j.runtime_verified ? '已生效' : '待恢复') + '</span>' : "") +
+        '<span class="wfbtns">' +
+          '<button data-use="' + n + '"' + (canSelect ? '' : ' disabled') + '>' + (!j.online && offlineSelection ? '选择待开机' : '启用') + '</button>' +
+          '<button data-check="' + n + '">校验</button>' +
+          '<button data-del="' + n + '">删除</button>' +
+        '</span>' +
+      '</div>' +
+      (note ? '<div class="wfmsg ' + note.cls + '">' + esc(note.text) + '</div>' : "") +
+    '</div>';
+  }).join("");
+  list.querySelectorAll("[data-use]").forEach(function (b) { b.onclick = function () { wfUse(b.dataset.use); }; });
+  list.querySelectorAll("[data-check]").forEach(function (b) { b.onclick = function () { wfCheck(b.dataset.check); }; });
+  list.querySelectorAll("[data-del]").forEach(function (b) { b.onclick = function () { wfDelete(b.dataset.del); }; });
+}
+
+async function loadWorkflow() {
+  try {
+    const res = await apiJson("api/workflows");
+    if (res.j.error) {
+      $("#wfActive").textContent = res.j.error;
+      $("#wfList").innerHTML = "";
+      return;
+    }
+    renderWorkflow(res.j);
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") {
+      $("#wfActive").textContent = "读不到工作流（上游不可达）";
+    }
+  }
+}
+
+async function wfUse(name) {
+  try {
+    const res = await apiJson("api/workflows/use", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: name })
+    });
+    toast(res.j.error || (res.j.runtime_verified === false ? "已保存选择，GPU 开机后验证并应用：" + name : "GPU 已确认启用：" + name));
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("启用失败：" + e.message);
+  }
+  loadWorkflow();
+}
+
+async function wfCheck(name) {
+  wfNotes[name] = { cls: "", text: "校验中…" };
+  if (lastWorkflow) renderWorkflow(lastWorkflow);
+  try {
+    const res = await apiJson("api/workflows/check", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({name: name})
+    });
+    const j = res.j;
+    if (j.error) {
+      wfNotes[name] = { cls: "bad", text: j.error };
+    } else {
+      const miss = [];
+      if (j.missing_nodes && j.missing_nodes.length) miss.push("缺节点：" + j.missing_nodes.join(", "));
+      if (j.missing_models && j.missing_models.length) miss.push("缺模型：" + j.missing_models.join(", "));
+      if (!j.verified) miss.push("机器未运行或校验失败，依赖尚未确认");
+      if (j.invalid_inputs && j.invalid_inputs.length) miss.push(j.invalid_inputs.join("\n"));
+      if (j.unverified_models && j.unverified_models.length) miss.push("部分自定义模型输入尚未确认");
+      wfNotes[name] = miss.length
+        ? { cls: "bad", text: miss.join("\n") }
+        : { cls: "good", text: "节点和模型齐全，可以直接跑" };
+    }
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") wfNotes[name] = { cls: "bad", text: "校验失败：" + e.message };
+  }
+  loadWorkflow();
+}
+
+async function wfDelete(name) {
+  if (!confirm("删除工作流 " + name + "？")) return;
+  try {
+    const res = await apiJson("api/workflows/" + encodeURIComponent(name), { method: "DELETE" });
+    toast(res.j.error || "已删除");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("删除失败：" + e.message);
+  }
+  delete wfNotes[name];
+  loadWorkflow();
+}
+
+async function wfOff() {
+  try {
+    const res = await apiJson("api/workflows/off", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}"
+    });
+    toast(res.j.error || "已切回内置流程");
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("操作失败：" + e.message);
+  }
+  loadWorkflow();
+}
+
+async function wfCheckActive() {
+  try {
+    const j = (await apiJson("api/workflows")).j;
+    if (j.error) { toast(j.error); return; }
+    if (!j.active) { toast("当前用的是内置流程，没有可校验的工作流"); return; }
+    wfCheck(j.active);
+  } catch (e) {
+    if (String(e.message) !== "unauthorized") toast("校验失败：" + e.message);
+  }
+}
+
+/* ---------------- 运行信息 ---------------- */
+async function loadInfo() {
+  try {
+    const res = await apiJson("api/admin/info");
+    const j = res.j;
+    $("#ifVersion").textContent = j.version || "—";
+    $("#ifStart").textContent = j.started_at_text || "—";
+    $("#ifUptime").textContent = fmtDur(j.uptime);
+    $("#ifPython").textContent = j.python || "—";
+    $("#ifKernel").textContent = j.kernel || "—";
+    const h = j.upstream_health || {};
+    if (!h.at) {
+      $("#ifHealth").textContent = "尚未检查（机器没在跑时不做健康检查）";
+    } else {
+      $("#ifHealth").textContent = (h.ok ? "正常" : "异常") + " · " + (h.at_text || "") +
+        (h.detail ? " · " + h.detail : "");
+      $("#ifHealth").style.color = h.ok ? "var(--ok)" : "var(--warn)";
+    }
+    $("#ifApiKey").textContent = j.api_key_enabled
+      ? "已开启（标准生图接口及 /api/generate 接受 Bearer）"
+      : "未设置 KOMA_API_KEY（只接受登录 cookie）";
+    const lines = j.logs || [];
+    const box = $("#ifLog");
+    const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
+    box.textContent = lines.length ? lines.join("\n") : "（暂无日志）";
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    if (String(e.message) === "unauthorized") return;
+    $("#ifLog").textContent = "读取运行信息失败：" + e.message;
+  }
+}
+
+/* ---------------- API 用法 ---------------- */
+function buildApiUsage() {
+  const base = new URL(".", document.baseURI).href.replace(/\/$/, "");
+  $("#apiBase").textContent = base;
+  const payload = '{"model":"moss-image","prompt":"an anime key visual, 1girl, silver hair, rooftop at dusk",' +
+    '"n":1,"size":"1024x1024","steps":8,"response_format":"url"}';
+  apiCurlText = [
+    "curl -X POST '" + base + "/api/generate' \\",
+    "  -H 'Content-Type: application/json' \\",
+    "  -H 'Authorization: Bearer $KOMA_API_KEY' \\",
+    "  -d '" + payload + "' \\",
+    "  -o out.json"
+  ].join("\n");
+  $("#apiCurl").textContent = apiCurlText;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e2) { /* ignore */ }
+    ta.remove();
+  }
+  toast("已复制");
+}
+
+/* ---------------- 绑定 ---------------- */
+$("#btnOn").onclick = function () { power("on"); };
+$("#btnOff").onclick = function () { power("off"); };
+$("#btnForceOn").onclick = function () { forcePower("on"); };
+$("#btnForceOff").onclick = function () { forcePower("off"); };
+$("#btnLogout").onclick = function () { location.href = "logout"; };
+$("#btnInfoRefresh").onclick = function () { loadInfo(); };
+$("#btnCopyCurl").onclick = function () { copyText(apiCurlText); };
+$("#wfRefresh").onclick = function () { loadWorkflow(); };
+$("#wfCheckAll").onclick = function () { wfCheckActive(); };
+$("#wfOff").onclick = function () { wfOff(); };
+
+buildApiUsage();
+refreshStatus();
+loadWorkflow();
+loadInfo();
+setInterval(refreshStatus, 3000);
+setInterval(function () { if (!document.hidden) loadInfo(); }, 10000);
+</script>
+<script src="runtime_switch.js?v=3.0.0"></script>
+</body>
+</html>

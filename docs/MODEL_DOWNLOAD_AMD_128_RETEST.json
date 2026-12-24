@@ -1,0 +1,506 @@
+[
+  {
+    "test": "large-file",
+    "connections": 64,
+    "seconds": 30.03,
+    "new_bytes": 2453667840,
+    "resumed_bytes": 0,
+    "average_MiB_s": 77.93,
+    "status": "cancelled",
+    "error": "\u5df2\u53d6\u6d88\uff1b\u76f8\u540c\u6765\u6e90\u91cd\u65b0\u4e0b\u53d1\u53ef\u7eed\u4f20",
+    "retries": 0,
+    "actual_connections": 64,
+    "samples": [
+      {
+        "t": 2.0,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 4.0,
+        "bytes": 1048576,
+        "speed_bps": 1829555,
+        "retries": 0
+      },
+      {
+        "t": 6.0,
+        "bytes": 381681664,
+        "speed_bps": 138848604,
+        "retries": 0
+      },
+      {
+        "t": 8.0,
+        "bytes": 764411904,
+        "speed_bps": 169428465,
+        "retries": 0
+      },
+      {
+        "t": 10.0,
+        "bytes": 1132462080,
+        "speed_bps": 194873327,
+        "retries": 0
+      },
+      {
+        "t": 12.0,
+        "bytes": 1429209088,
+        "speed_bps": 166897607,
+        "retries": 0
+      },
+      {
+        "t": 14.01,
+        "bytes": 1623195648,
+        "speed_bps": 133197707,
+        "retries": 0
+      },
+      {
+        "t": 16.01,
+        "bytes": 1777336320,
+        "speed_bps": 104530068,
+        "retries": 0
+      },
+      {
+        "t": 18.01,
+        "bytes": 1931476992,
+        "speed_bps": 81129261,
+        "retries": 0
+      },
+      {
+        "t": 20.01,
+        "bytes": 2060451840,
+        "speed_bps": 67974385,
+        "retries": 0
+      },
+      {
+        "t": 22.01,
+        "bytes": 2154823680,
+        "speed_bps": 59456652,
+        "retries": 0
+      },
+      {
+        "t": 24.01,
+        "bytes": 2246049792,
+        "speed_bps": 47741990,
+        "retries": 0
+      },
+      {
+        "t": 26.01,
+        "bytes": 2316304384,
+        "speed_bps": 42337962,
+        "retries": 0
+      },
+      {
+        "t": 28.01,
+        "bytes": 2376073216,
+        "speed_bps": 36406832,
+        "retries": 0
+      },
+      {
+        "t": 30.01,
+        "bytes": 2444230656,
+        "speed_bps": 34171250,
+        "retries": 0
+      }
+    ]
+  },
+  {
+    "test": "large-file",
+    "connections": 128,
+    "seconds": 30.1,
+    "new_bytes": 3883925504,
+    "resumed_bytes": 0,
+    "average_MiB_s": 123.07,
+    "status": "cancelled",
+    "error": "\u5df2\u53d6\u6d88\uff1b\u76f8\u540c\u6765\u6e90\u91cd\u65b0\u4e0b\u53d1\u53ef\u7eed\u4f20",
+    "retries": 0,
+    "actual_connections": 128,
+    "samples": [
+      {
+        "t": 2.0,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 4.0,
+        "bytes": 1048576,
+        "speed_bps": 1525242,
+        "retries": 0
+      },
+      {
+        "t": 6.03,
+        "bytes": 530579456,
+        "speed_bps": 189664971,
+        "retries": 0
+      },
+      {
+        "t": 8.04,
+        "bytes": 1049624576,
+        "speed_bps": 229984690,
+        "retries": 0
+      },
+      {
+        "t": 10.06,
+        "bytes": 1675624448,
+        "speed_bps": 289857225,
+        "retries": 0
+      },
+      {
+        "t": 12.06,
+        "bytes": 2197815296,
+        "speed_bps": 276881048,
+        "retries": 0
+      },
+      {
+        "t": 14.07,
+        "bytes": 2485125120,
+        "speed_bps": 230580834,
+        "retries": 0
+      },
+      {
+        "t": 16.07,
+        "bytes": 2761949184,
+        "speed_bps": 155927304,
+        "retries": 0
+      },
+      {
+        "t": 18.07,
+        "bytes": 2999975936,
+        "speed_bps": 126849032,
+        "retries": 0
+      },
+      {
+        "t": 20.07,
+        "bytes": 3169845248,
+        "speed_bps": 109686968,
+        "retries": 0
+      },
+      {
+        "t": 22.07,
+        "bytes": 3369074688,
+        "speed_bps": 95776153,
+        "retries": 0
+      },
+      {
+        "t": 24.07,
+        "bytes": 3504340992,
+        "speed_bps": 84359944,
+        "retries": 0
+      },
+      {
+        "t": 26.07,
+        "bytes": 3630170112,
+        "speed_bps": 76087000,
+        "retries": 0
+      },
+      {
+        "t": 28.07,
+        "bytes": 3769630720,
+        "speed_bps": 66459301,
+        "retries": 0
+      },
+      {
+        "t": 30.07,
+        "bytes": 3877634048,
+        "speed_bps": 61825207,
+        "retries": 0
+      }
+    ]
+  },
+  {
+    "test": "large-file",
+    "connections": 64,
+    "seconds": 30.05,
+    "new_bytes": 2534408192,
+    "resumed_bytes": 0,
+    "average_MiB_s": 80.42,
+    "status": "cancelled",
+    "error": "\u5df2\u53d6\u6d88\uff1b\u76f8\u540c\u6765\u6e90\u91cd\u65b0\u4e0b\u53d1\u53ef\u7eed\u4f20",
+    "retries": 0,
+    "actual_connections": 64,
+    "samples": [
+      {
+        "t": 2.0,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 4.0,
+        "bytes": 41943040,
+        "speed_bps": 41704754,
+        "retries": 0
+      },
+      {
+        "t": 6.0,
+        "bytes": 519045120,
+        "speed_bps": 165788837,
+        "retries": 0
+      },
+      {
+        "t": 8.0,
+        "bytes": 958398464,
+        "speed_bps": 182470866,
+        "retries": 0
+      },
+      {
+        "t": 10.01,
+        "bytes": 1259339776,
+        "speed_bps": 202329404,
+        "retries": 0
+      },
+      {
+        "t": 12.01,
+        "bytes": 1551892480,
+        "speed_bps": 163303322,
+        "retries": 0
+      },
+      {
+        "t": 14.01,
+        "bytes": 1732247552,
+        "speed_bps": 128813470,
+        "retries": 0
+      },
+      {
+        "t": 16.01,
+        "bytes": 1925185536,
+        "speed_bps": 100562774,
+        "retries": 0
+      },
+      {
+        "t": 18.01,
+        "bytes": 2045771776,
+        "speed_bps": 79738414,
+        "retries": 0
+      },
+      {
+        "t": 20.01,
+        "bytes": 2177892352,
+        "speed_bps": 67112827,
+        "retries": 0
+      },
+      {
+        "t": 22.01,
+        "bytes": 2264924160,
+        "speed_bps": 56597899,
+        "retries": 0
+      },
+      {
+        "t": 24.01,
+        "bytes": 2342518784,
+        "speed_bps": 44695243,
+        "retries": 0
+      },
+      {
+        "t": 26.01,
+        "bytes": 2411724800,
+        "speed_bps": 38832427,
+        "retries": 0
+      },
+      {
+        "t": 28.01,
+        "bytes": 2475687936,
+        "speed_bps": 34037601,
+        "retries": 0
+      },
+      {
+        "t": 30.01,
+        "bytes": 2528116736,
+        "speed_bps": 29212529,
+        "retries": 0
+      }
+    ]
+  },
+  {
+    "test": "large-file",
+    "connections": 128,
+    "seconds": 30.16,
+    "new_bytes": 4451205120,
+    "resumed_bytes": 0,
+    "average_MiB_s": 140.73,
+    "status": "cancelled",
+    "error": "\u5df2\u53d6\u6d88\uff1b\u76f8\u540c\u6765\u6e90\u91cd\u65b0\u4e0b\u53d1\u53ef\u7eed\u4f20",
+    "retries": 0,
+    "actual_connections": 128,
+    "samples": [
+      {
+        "t": 2.0,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 4.04,
+        "bytes": 465567744,
+        "speed_bps": 189051222,
+        "retries": 0
+      },
+      {
+        "t": 6.07,
+        "bytes": 998244352,
+        "speed_bps": 235696449,
+        "retries": 0
+      },
+      {
+        "t": 8.09,
+        "bytes": 1626341376,
+        "speed_bps": 293577617,
+        "retries": 0
+      },
+      {
+        "t": 10.12,
+        "bytes": 2255486976,
+        "speed_bps": 298135162,
+        "retries": 0
+      },
+      {
+        "t": 12.13,
+        "bytes": 2787115008,
+        "speed_bps": 278604803,
+        "retries": 0
+      },
+      {
+        "t": 14.13,
+        "bytes": 3042967552,
+        "speed_bps": 226423003,
+        "retries": 0
+      },
+      {
+        "t": 16.13,
+        "bytes": 3318743040,
+        "speed_bps": 158979391,
+        "retries": 0
+      },
+      {
+        "t": 18.13,
+        "bytes": 3524263936,
+        "speed_bps": 129073317,
+        "retries": 0
+      },
+      {
+        "t": 20.13,
+        "bytes": 3728736256,
+        "speed_bps": 107997311,
+        "retries": 0
+      },
+      {
+        "t": 22.13,
+        "bytes": 3896508416,
+        "speed_bps": 98306950,
+        "retries": 0
+      },
+      {
+        "t": 24.13,
+        "bytes": 4054843392,
+        "speed_bps": 83803697,
+        "retries": 0
+      },
+      {
+        "t": 26.13,
+        "bytes": 4204789760,
+        "speed_bps": 72686910,
+        "retries": 0
+      },
+      {
+        "t": 28.13,
+        "bytes": 4314890240,
+        "speed_bps": 67563814,
+        "retries": 0
+      },
+      {
+        "t": 30.13,
+        "bytes": 4426039296,
+        "speed_bps": 62943464,
+        "retries": 0
+      }
+    ]
+  },
+  {
+    "test": "large-file-resume",
+    "connections": 128,
+    "seconds": 20.2,
+    "new_bytes": 2958032896,
+    "resumed_bytes": 4451205120,
+    "average_MiB_s": 139.69,
+    "status": "cancelled",
+    "error": "\u5df2\u53d6\u6d88\uff1b\u76f8\u540c\u6765\u6e90\u91cd\u65b0\u4e0b\u53d1\u53ef\u7eed\u4f20",
+    "retries": 0,
+    "actual_connections": 128,
+    "samples": [
+      {
+        "t": 2.0,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 4.01,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 6.01,
+        "bytes": 0,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 8.04,
+        "bytes": 4451205120,
+        "speed_bps": 0,
+        "retries": 0
+      },
+      {
+        "t": 10.08,
+        "bytes": 4830789632,
+        "speed_bps": 180774726,
+        "retries": 0
+      },
+      {
+        "t": 12.11,
+        "bytes": 5358223360,
+        "speed_bps": 235289558,
+        "retries": 0
+      },
+      {
+        "t": 14.13,
+        "bytes": 5984223232,
+        "speed_bps": 289804338,
+        "retries": 0
+      },
+      {
+        "t": 16.16,
+        "bytes": 6601834496,
+        "speed_bps": 294823950,
+        "retries": 0
+      },
+      {
+        "t": 18.16,
+        "bytes": 7115636736,
+        "speed_bps": 273259290,
+        "retries": 0
+      },
+      {
+        "t": 20.16,
+        "bytes": 7373586432,
+        "speed_bps": 222763555,
+        "retries": 0
+      }
+    ]
+  },
+  {
+    "test": "complete-sha256",
+    "status": "done",
+    "connections": 128,
+    "bytes": 107287392,
+    "sha256": "d9f44af775ba702c6f4ca89febedff25b2823865fab25c85a33622df9ffc9042",
+    "error": "",
+    "seconds": 6.57,
+    "retries": 0
+  },
+  {
+    "test": "cleanup",
+    "removed": true
+  }
+]

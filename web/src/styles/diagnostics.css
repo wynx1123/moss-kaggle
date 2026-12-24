@@ -1,0 +1,30 @@
+.ms-diagnostics {
+  width: min(480px, calc(100% - 28px));
+  max-height: 90dvh;
+  padding: 18px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius);
+  color: var(--ms-ink);
+  background: var(--ms-surface-solid);
+  box-shadow: var(--ms-shadow-lg);
+}
+
+.ms-diagnostics::backdrop { background: rgb(12 20 28 / 45%); }
+.ms-diagnostics header svg { color: var(--ms-accent); }
+.ms-diagnostics h2 { margin: 0; font-size: 1.05rem; }
+.ms-diagnostics p { margin: 10px 0; color: var(--ms-ink-2); }
+.ms-diagnostics p[role="alert"] { color: var(--ms-danger); }
+.ms-diagnostics pre {
+  margin: 12px 0;
+  padding: 12px;
+  max-height: 40dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--ms-surface-2);
+  border-radius: var(--ms-radius-sm);
+  line-height: 1.6;
+  user-select: text;
+}
+.ms-diagnostics footer { justify-content: flex-end; margin-top: 16px; }

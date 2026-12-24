@@ -1,0 +1,7 @@
+{
+  "appId": "studio.koma.app",
+  "appName": "Koma Studio",
+  "webDir": "dist",
+  "android": {"allowMixedContent": false},
+  "server": {"androidScheme": "https"}
+}

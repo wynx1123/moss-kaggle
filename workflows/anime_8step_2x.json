@@ -1,0 +1,70 @@
+{
+  "1": {
+    "inputs": {"unet_name": "moss_image_sft_int8_convrot.safetensors", "weight_dtype": "default"},
+    "class_type": "UNETLoader",
+    "_meta": {"title": "UNet"}
+  },
+  "2": {
+    "inputs": {"clip_name": "qwen3.5_9b_w4a8_gptq.safetensors", "type": "moss_image", "device": "default"},
+    "class_type": "CLIPLoader",
+    "_meta": {"title": "Qwen3.5"}
+  },
+  "3": {
+    "inputs": {"vae_name": "flux2-vae.safetensors"},
+    "class_type": "VAELoader",
+    "_meta": {"title": "VAE"}
+  },
+  "4": {
+    "inputs": {"lora_name": "MOSS-Image-Anime-LoRA-ComfyUI.safetensors", "strength_model": 1.0,
+               "strength_clip": 0.0, "model": ["1", 0], "clip": ["2", 0]},
+    "class_type": "LoraLoader",
+    "_meta": {"title": "Anime LoRA"}
+  },
+  "5": {
+    "inputs": {"lora_name": "MOSS-Image-SFT-8-steps-dmd.safetensors", "strength_model": 1.0, "model": ["4", 0]},
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {"title": "8-step DMD"}
+  },
+  "6": {
+    "inputs": {"text": "%prompt%", "clip": ["4", 1]},
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "Positive"}
+  },
+  "7": {
+    "inputs": {"text": "%negative%", "clip": ["4", 1]},
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "Negative"}
+  },
+  "8": {
+    "inputs": {"width": "%width%", "height": "%height%", "batch_size": 1},
+    "class_type": "EmptyFlux2LatentImage",
+    "_meta": {"title": "Latent"}
+  },
+  "9": {
+    "inputs": {"seed": "%seed%", "steps": 8, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+               "denoise": 1.0, "model": ["5", 0], "positive": ["6", 0], "negative": ["7", 0],
+               "latent_image": ["8", 0]},
+    "class_type": "KSampler",
+    "_meta": {"title": "KSampler"}
+  },
+  "10": {
+    "inputs": {"samples": ["9", 0], "vae": ["3", 0]},
+    "class_type": "VAEDecode",
+    "_meta": {"title": "VAE Decode"}
+  },
+  "11": {
+    "inputs": {"model_name": "RealESRGAN_x2plus.pth"},
+    "class_type": "UpscaleModelLoader",
+    "_meta": {"title": "Upscaler"}
+  },
+  "12": {
+    "inputs": {"upscale_model": ["11", 0], "image": ["10", 0]},
+    "class_type": "ImageUpscaleWithModel",
+    "_meta": {"title": "2x Upscale"}
+  },
+  "13": {
+    "inputs": {"filename_prefix": "moss_custom_wf", "images": ["12", 0]},
+    "class_type": "SaveImage",
+    "_meta": {"title": "Save"}
+  }
+}

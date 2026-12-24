@@ -1,0 +1,213 @@
+.ms-model-settings {
+  --ms-model-accent: var(--ms-teal, #08776c);
+  container: model-settings / inline-size;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--ms-ink);
+  font: 0.86rem/1.5 var(--ms-font);
+  overflow-wrap: anywhere;
+}
+
+:root[data-theme="dark"] .ms-model-settings {
+  --ms-model-accent: var(--ms-teal, #5ed6c3);
+}
+
+.ms-model-settings :is(.ms-row, .ms-model-field, .ms-model-stack, .ms-model-grid, .ms-input, .ms-select, details) {
+  min-width: 0;
+}
+
+.ms-model-settings svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.8;
+}
+
+.ms-model-settings .ms-model-node {
+  padding: 10px 12px;
+  gap: 12px;
+  background: var(--ms-surface-2);
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  color: var(--ms-ink-2);
+  font-size: 0.8rem;
+}
+
+.ms-model-node label,
+.ms-model-settings h3,
+.ms-model-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ms-model-node label {
+  min-width: 0;
+  flex: 1 1 280px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ms-model-node .ms-select {
+  flex: 1;
+  max-width: 420px;
+}
+
+.ms-model-section,
+.ms-model-stack,
+.ms-model-field {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ms-model-section {
+  padding-block: 18px;
+}
+
+.ms-model-section + .ms-model-section {
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-model-section:last-child {
+  padding-bottom: 0;
+}
+
+.ms-model-settings h3 {
+  margin: 0 auto 0 0;
+  font: 650 1rem/1.5 var(--ms-font);
+  letter-spacing: 0;
+}
+
+.ms-model-settings h3 svg,
+.ms-model-node svg,
+.ms-model-settings output {
+  color: var(--ms-model-accent);
+}
+
+.ms-model-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 12px 16px;
+}
+
+.ms-model-field,
+.ms-model-check {
+  color: var(--ms-ink-2);
+  font-size: 0.82rem;
+  font-weight: 550;
+}
+
+.ms-model-field {
+  gap: 5px;
+}
+
+.ms-model-check {
+  cursor: pointer;
+  min-height: 26px;
+}
+
+.ms-model-settings input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--ms-model-accent);
+}
+
+.ms-model-settings .ms-model-tools {
+  align-items: end;
+}
+
+.ms-model-tools > :is(.ms-select, .ms-model-field) {
+  flex: 1 1 220px;
+}
+
+.ms-model-settings :is(.ms-input, .ms-select, .ms-textarea, .ms-btn) {
+  min-height: 34px;
+  border-radius: 5px;
+  max-width: 100%;
+  font-size: 0.85rem;
+}
+
+.ms-model-settings :is(input[type="number"], input[name$="sha256"], .ms-model-usage) {
+  font-family: var(--ms-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-model-settings .ms-model-save {
+  background: var(--ms-model-accent);
+  border-color: var(--ms-model-accent);
+  color: var(--ms-surface-solid);
+}
+
+.ms-model-settings .ms-model-save:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ms-model-accent) 84%, var(--ms-ink));
+  border-color: var(--ms-model-accent);
+}
+
+.ms-model-settings :is(input, textarea, select, button, summary):focus-visible {
+  outline: 2px solid var(--ms-model-accent);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.ms-model-details {
+  color: var(--ms-ink-2);
+  font-size: 0.84rem;
+}
+
+.ms-model-details summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 4px;
+  font-weight: 550;
+}
+
+.ms-model-details summary::marker,
+.ms-model-details summary:hover {
+  color: var(--ms-model-accent);
+}
+
+.ms-model-details[open] > :is(.ms-model-stack, .ms-model-grid) {
+  margin-block: 8px 4px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--ms-border-strong);
+}
+
+.ms-model-load-error,
+.ms-model-settings .ms-alert {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  align-items: center;
+}
+
+.ms-model-settings .ms-status-json {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  border-radius: 5px;
+}
+
+.ms-model-usage progress {
+  min-width: 90px;
+  flex: 1 1 120px;
+  height: 9px;
+  accent-color: var(--ms-model-accent);
+}
+
+@container model-settings (min-width: 740px) {
+  .ms-model-budget { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@container model-settings (max-width: 520px) {
+  .ms-model-grid { grid-template-columns: minmax(0, 1fr); }
+  .ms-model-settings .ms-model-node { gap: 7px; }
+  .ms-model-settings .ms-model-tools > :is(.ms-select, .ms-model-field) { flex-basis: 100%; }
+  .ms-model-settings :is(.ms-input, .ms-select, .ms-btn) { min-height: 38px; }
+  .ms-model-settings .ms-btn { flex: 1 1 auto; white-space: normal; }
+  .ms-model-settings .ms-alert { flex-basis: 100%; }
+  .ms-model-settings .ms-model-details[open] > :is(.ms-model-stack, .ms-model-grid) { padding-inline-start: 8px; }
+}

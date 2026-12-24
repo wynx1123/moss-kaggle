@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" class="edge-tools">
+<head>
+  <base href="__BASE__/">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f5f8fa">
+  <title>连接状态 · Koma Studio</title>
+  <link rel="stylesheet" href="studio.css">
+  <script src="studio.js"></script>
+  <link rel="stylesheet" href="cloudflare.css">
+  <script defer src="cloudflare.js"></script>
+</head>
+<body class="edge-page">
+  <header class="edge-header nav-in">
+    <a class="edge-wordmark" href="./">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m14.31 8 5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16 3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94"/></svg>
+      Koma Studio
+    </a>
+    <nav aria-label="面板导航">
+      <a href="./">工作台</a>
+      <a href="admin">引擎管理</a>
+      <a href="setup">配置引擎</a>
+      <a href="cloudflare" aria-current="page">连接状态</a>
+    </nav>
+    <span class="nav-sp" hidden></span>
+    <a class="edge-signout" href="logout">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>退出
+    </a>
+  </header>
+  <main id="edgeDashboard">
+    <div class="edge-heading">
+      <h1>连接状态</h1>
+      <button id="edgeRefresh" class="edge-primary" type="button">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/></svg>刷新状态
+      </button>
+    </div>
+    <div id="edgeError" role="alert" hidden></div>
+    <section class="edge-overview" aria-label="连接概览">
+      <div><span>控制台</span><strong id="edgeConnection" role="status">读取中</strong><span id="edgeChecked">等待首次检查</span></div>
+      <div><span>响应耗时</span><strong><span id="edgeLatency">—</span> <small>ms</small></strong><span>每 30 秒刷新</span></div>
+      <div><span>Cloudflare 节点</span><strong id="edgeColo">—</strong><span id="edgeCountry">读取中</span></div>
+      <div><span>GPU 引擎</span><strong id="edgePhase">读取中</strong><span id="edgeProvider">等待平台状态</span></div>
+    </section>
+    <div class="edge-columns">
+      <section aria-labelledby="edgeRouteTitle">
+        <h2 id="edgeRouteTitle">连接详情</h2>
+        <ul class="edge-route">
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+            <div><h3>工作台地址</h3><code id="edgePublicUrl">—</code></div>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+            <div><h3>Cloudflare 独立控制台</h3><code id="edgeRevision">—</code></div>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5M3 12A9 3 0 0 0 21 12"/></svg>
+            <div><h3>作品与设置</h3><p id="edgeBackend">—</p></div>
+            <span class="edge-route-state" id="edgeBackendState">检查中</span>
+          </li>
+          <li>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
+            <div><h3 id="edgeGpuTitle">GPU 创作引擎</h3><p id="edgeGpuDetail">等待平台状态</p><code id="edgeKernel">—</code></div>
+            <span class="edge-route-state" id="edgeGpuState">检查中</span>
+          </li>
+        </ul>
+        <nav class="edge-platforms" id="edgePlatforms" aria-label="GPU 平台" hidden></nav>
+      </section>
+      <div>
+        <section aria-labelledby="buildTitle">
+          <h2 id="buildTitle">界面同步</h2>
+          <dl>
+            <div><dt>版本指纹</dt><dd id="edgeBuildRevision">—</dd></div>
+            <div><dt>构建时间</dt><dd id="edgeBuildTime">—</dd></div>
+          </dl>
+          <details>
+            <summary>查看同步文件 <span id="edgeFileCount">— 个文件</span></summary>
+            <ul class="edge-files" id="edgeFiles"></ul>
+          </details>
+        </section>
+        <section class="edge-api">
+          <h2><label for="edgeApiBase">OpenAI Base URL</label></h2>
+          <div>
+            <input id="edgeApiBase" readonly>
+            <button id="edgeCopy" type="button">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>复制
+            </button>
+          </div>
+          <p id="edgeCopyStatus" role="status" aria-live="polite"></p>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

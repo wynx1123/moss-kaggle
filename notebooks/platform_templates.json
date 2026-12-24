@@ -1,0 +1,447 @@
+{
+  "version": 1,
+  "platforms": [
+    {
+      "id": "amd:gpu",
+      "provider": "amd",
+      "instance_type": "gpu",
+      "label": "AMD Radeon Cloud",
+      "backend": "rocm",
+      "specs": "48 GB 显存 · ROCm GPU · 支持 rcc/SSH 托管",
+      "recommended_mode": "tunnel",
+      "pitfalls": [
+        "已升级支持官方 rcc CLI + SSH 托管部署（直接通过 SSH 打包同步代码，不依赖实例端访问 GitHub），也可继续在终端使用一键部署命令。",
+        "48 GB 显存可全层卸载千问 4 35B-A3B / 千问 3 Next 80B / 千问 3.5 27B，全面支持原生 MTP 投机解码（draft-mtp）与 256K–1M 超长上下文。"
+      ],
+      "default_options": {
+        "autoSync": true,
+        "tunnel": true,
+        "withPanel": false,
+        "llmOnly": false,
+        "builtinModels": false,
+        "llmPreset": "qwen4-amd-verified"
+      },
+      "recipes": [
+        {
+          "id": "amd-qwen4-512k-mtp",
+          "title": "AMD 48G · 千问4 无审查 512K + MTP 一键部署",
+          "kind": "llm",
+          "verified": true,
+          "default_preset": "qwen4-amd-verified",
+          "summary": "128 路续传 → 双分片 SHA256 → ROCm 编译 → 512K + MTP 3 → 中文/数学/代码及草拟接受自检，全程自动。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "适用于已有约 48 GiB 显存 AMD gfx1100 实例；首次完整下载和编译需等待。模板自动启动 8081 本地面板，也可在设置中心通过公网隧道一键接入。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": false,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen4-amd-verified",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
+          "id": "amd-qwen4-official-mtp",
+          "title": "AMD 48G · Qwen4-35B-A3B 官方原版 · 原生 MTP 512K 公网接入",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen4-35b-a3b-official-mtp-q4xl",
+          "summary": "Unsloth 官方 Qwen4-35B-A3B（UD-Q4_K_XL）完整保留原生 MTP 预测头，自动启用 draft-mtp 投机解码与 --jinja 工具调用，支持公网隧道一键接入。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "如需 1M (1,048,576) 超长上下文可切换到 qwen4-35b-a3b-official-mtp-1m。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": true,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen4-35b-a3b-official-mtp-q4xl",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
+          "id": "amd-qwen4-coder-mtp",
+          "title": "AMD 48G · Qwen4-35B-A3B Coder 无审查 · 原生 MTP 512K",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen4-35b-a3b-coder-uncensored-mtp-q4",
+          "summary": "单文件 Q4_K_M 编程专精无审查版，含原生 MTP 预测头与 512K 上下文，适合接入 DeepSeek Harness 等外部 Agent 客户端。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "如需更高精度可选 qwen4-35b-a3b-coder-uncensored-mtp-q5（单文件 Q5_K_M + 256K + MTP）。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": true,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen4-35b-a3b-coder-uncensored-mtp-q4",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
+          "id": "amd-qwen4-official-1m",
+          "title": "AMD 48G · Qwen4-35B-A3B · 1M 超长 Agent + 原生 MTP",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen4-35b-a3b-official-mtp-1m",
+          "summary": "UD-IQ4_XS 仅占 29.84 GiB，在 AMD 48G 上同时拉满 1,048,576 (1M) 上下文与原生 MTP 投机解码。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "适合超长代码仓库上下文、长对话与重型多轮工具调用。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": true,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen4-35b-a3b-official-mtp-1m",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
+          "id": "amd-qwen35-27b-vision",
+          "title": "AMD 48G · 千问 3.5 27B 多模态全能工作台",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen3.5-27b-vision-q4",
+          "summary": "千问 3.5 27B 稠密模型搭配 F16 视觉投影器，兼顾多模态识图、中文写作、代码与强推理。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "也可在模型列表中切换千问 3 Next 80B 或千问 4 35B-A3B。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": true,
+            "withPanel": true,
+            "llmOnly": true,
+            "builtinModels": false,
+            "llmPreset": "qwen3.5-27b-vision-q4",
+            "llmSource": "hf-mirror",
+            "downloadConnections": 128
+          }
+        },
+        {
+          "id": "amd-gpu-moss-image",
+          "title": "AMD Radeon Cloud · MOSS INT8 8 步生图一键部署",
+          "kind": "image",
+          "verified": false,
+          "image_preset": "moss-image-int8",
+          "summary": "自动安装 ComfyUI、下载并校验四个核心权重、配置 8 步生图并启动 8081 工作台。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "从 Hugging Face 直接拉取官方 MOSS Image SFT INT8 权重、Qwen3.5 文本编码器、Flux2 VAE 和 HF 上的 DMD 8 步 LoRA；按 SHA256 校验并支持中断续传，无需 Kaggle 凭据。",
+          "default_options": {
+            "autoSync": true,
+            "tunnel": false,
+            "withPanel": true,
+            "llmOnly": false,
+            "builtinModels": true,
+            "modelSource": "huggingface",
+            "llmPreset": ""
+          }
+        },
+        {
+          "id": "amd-cloud-rocm-gateway",
+          "title": "AMD Radeon Cloud · ROCm 一键拉取与隧道自检模板",
+          "kind": "fullstack",
+          "verified": false,
+          "summary": "在 AMD 云终端粘贴单行命令，自动完成稀疏拉取、ROCm 约束锁定、网关启动与连接码输出。",
+          "entrypoint": "notebooks/bootstrap.py",
+          "notes": "启动后将终端输出的一键连接码（koma-node://...）粘贴回「设置中心 → 渠道设置 → AMD」即可使用。",
+          "default_options": {
+            "llmPreset": "",
+            "llmOnly": false
+          }
+        }
+      ]
+    },
+    {
+      "id": "colab:gpu",
+      "provider": "colab",
+      "instance_type": "gpu",
+      "label": "Google Colab",
+      "backend": "cuda",
+      "specs": "T4 / L4 / A100 · CUDA + Drive 持久化",
+      "recommended_mode": "tunnel",
+      "pitfalls": [
+        "可开启 Google Drive 持久化目录（KOMA_DRIVE_ROOT）复用已编译 llama-server 二进制与 GGUF 缓存，二次开机免重下。",
+        "Colab 免费 T4 (15G / 12.7G 内存) 推荐 Illustrious-XL / NoobAI-XL / FLUX Q4 生图或千问 3.5 9B；L4 (24G) 可跑千问 3.5 27B 与 MOSS 生图；A100 (40G+) 可跑千问 4 35B-A3B。"
+      ],
+      "default_options": {
+        "autoSync": true,
+        "tunnel": true,
+        "withPanel": false,
+        "llmOnly": true,
+        "builtinModels": false,
+        "llmPreset": "qwen3.5-9b-vision-q4"
+      },
+      "recipes": [
+        {
+          "id": "colab-qwen35-9b",
+          "title": "Colab T4 · 千问 3.5 9B 多模态工作台",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen3.5-9b-vision-q4",
+          "summary": "在免费 Colab T4 (15 GB) 上一键部署千问 3.5 9B + 视觉编码器，支持看图与流畅对话。",
+          "entrypoint": "notebooks/llm_presets.py",
+          "notes": "如果是 L4 (24 GB) 显卡，推荐直接选千问 3.5 27B 或千问 3.5 35B-A3B。"
+        },
+        {
+          "id": "colab-koma-llm-notebook",
+          "title": "Colab A100 · Qwen4-35B-A3B 多模态对话工作台",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen4-uncensored",
+          "summary": "在现有 Colab GPU 终端自动安装依赖、编译 CUDA 运行时并加载 Qwen4-35B-A3B 多模态模型。",
+          "entrypoint": "notebooks/llm_presets.py",
+          "notes": "也可直接在 Colab 打开仓库中的 colab/koma_llm.ipynb，或在「渠道设置」切换至 Colab 通道自动化托管。"
+        }
+      ]
+    },
+    {
+      "id": "kaggle:gpu",
+      "provider": "kaggle",
+      "instance_type": "gpu",
+      "label": "Kaggle Kernel",
+      "backend": "cuda",
+      "specs": "P100 / 2xT4 · 批量持久化工作流",
+      "recommended_mode": "panel",
+      "pitfalls": [
+        "依赖 ~/.kaggle/kaggle.json 凭据并结合 batch/koma_batch.ipynb 持久化运行，适合长耗时文生图与图生视频任务。",
+        "受 Kaggle 9/12 小时会话限制，建议在「渠道设置 → 自动开关机策略」打开空闲休眠和自动续接。"
+      ],
+      "default_options": {
+        "autoSync": false,
+        "tunnel": false,
+        "withPanel": false,
+        "llmOnly": false,
+        "builtinModels": true,
+        "llmPreset": ""
+      },
+      "recipes": [
+        {
+          "id": "kaggle-moss-batch",
+          "title": "Kaggle Batch Kernel · MOSS 持久化生图/视频节点",
+          "kind": "image",
+          "verified": false,
+          "summary": "先在设置中心完成 Kaggle 授权并开启自动公网回连，即可一键开机部署生图/视频引擎。",
+          "entrypoint": "batch/koma_batch.ipynb",
+          "custom_command": "kaggle kernels push -p batch",
+          "notes": "推送或由后台控制台自动唤醒后，节点通过回调隧道自动注册进 Studio。"
+        }
+      ]
+    },
+    {
+      "id": "local:any",
+      "provider": "local",
+      "instance_type": "local",
+      "label": "本地运行 (Win / Mac / Linux)",
+      "backend": "auto",
+      "specs": "本机 CPU / CUDA / Metal / ROCm · 跨平台 CLI",
+      "recommended_mode": "panel",
+      "pitfalls": [
+        "已取消对 Linux fcntl 的硬编码依赖，Windows 与 macOS 均可用统一 CLI 自动并发拉取、校验 SHA256 并跑通自检。",
+        "需预先在 PATH 中安装 llama-server（或通过 --llama-server / KOMA_LLAMA_SERVER 指定可执行文件路径；Linux 可传 --build-llama 自动编译）。"
+      ],
+      "default_options": {
+        "autoSync": false,
+        "tunnel": false,
+        "withPanel": true,
+        "llmOnly": true,
+        "builtinModels": false,
+        "llmPreset": "qwen3.5-9b-vision-q4"
+      },
+      "recipes": [
+        {
+          "id": "local-auto-runner",
+          "title": "本地自动化全流程（千问 3.5 9B 多模态 + 4 项自检）",
+          "kind": "llm",
+          "verified": false,
+          "default_preset": "qwen3.5-9b-vision-q4",
+          "summary": "一条命令在本机完成 GGUF + mmproj 下载校验、起 koma_api 与 panel 本地对话页，并执行中文/数学/编程/看图自检。",
+          "entrypoint": "notebooks/llm_presets.py",
+          "notes": "先运行 download 仅校验拉取，或直接运行 run 启动本地闭环；支持通过 --template-file 加载自定义导出的模板 JSON。"
+        }
+      ]
+    }
+  ],
+  "image_templates": {
+    "illustrious-xl-v2": {
+      "id": "illustrious-xl-v2",
+      "title": "Illustrious-XL v2.0 · 二次元插画主力（单文件）",
+      "description": "单文件 6.46 GiB 开箱即用，二次元、动漫角色与插画质量极稳，免费 Colab T4 (15G) 和 8–12G 本机显卡都能流畅跑。",
+      "style_tag": "二次元 / 插画",
+      "recommended_vram_gb": 8,
+      "recommended_ram_gb": 10,
+      "platforms": [
+        "colab:gpu",
+        "kaggle:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "quantization": "FP16 单文件 Checkpoint",
+      "steps": 24,
+      "cfg": 6.5,
+      "sampler": "euler_ancestral",
+      "scheduler": "normal",
+      "notes": "免费 T4 最省心的生图方案：只下 1 个文件、不爆 12.7G 内存，配合常规 SDXL 工作流即可出图。",
+      "files": [
+        {
+          "filename": "checkpoints/Illustrious-XL-v2.0.safetensors",
+          "size": 6938040674,
+          "sha256": "c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331",
+          "url": "https://huggingface.co/OnomaAIResearch/Illustrious-XL-v2.0/resolve/69459c1fe6f46db41ab31e6114f05acc0e06bcaa/Illustrious-XL-v2.0.safetensors"
+        }
+      ]
+    },
+    "noobai-xl-v1.1": {
+      "id": "noobai-xl-v1.1",
+      "title": "NoobAI-XL v1.1 · 角色精绘与画师标签（单文件）",
+      "description": "基于 Illustrious-XL 深度强化，对 Danbooru 角色与画风词响应极准，单文件 6.62 GiB，T4 与 12G 显卡直接流畅出图。",
+      "style_tag": "二次元 / 角色控图",
+      "recommended_vram_gb": 8,
+      "recommended_ram_gb": 10,
+      "platforms": [
+        "colab:gpu",
+        "kaggle:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "quantization": "FP16 单文件 Checkpoint",
+      "steps": 28,
+      "cfg": 5.5,
+      "sampler": "euler_ancestral",
+      "scheduler": "normal",
+      "notes": "适合搭配画师库与角色卡使用，单文件下载快，Colab T4 不会触发内存不足。",
+      "files": [
+        {
+          "filename": "checkpoints/NoobAI-XL-v1.1.safetensors",
+          "size": 7105349958,
+          "sha256": "6681e8e4b134c81f16533acedb0d406d7e5e366e1624b4105178c64d00b05d51",
+          "url": "https://huggingface.co/Laxhar/noobai-XL-1.1/resolve/814a274af2b8097c0828819d561ec74c7d0c6cea/NoobAI-XL-v1.1.safetensors"
+        }
+      ]
+    },
+    "flux1-schnell-q4": {
+      "id": "flux1-schnell-q4",
+      "title": "FLUX.1-schnell Q4 · 4 步极速写实生图",
+      "description": "4 步即可出高清图，写实光影、海报与英文文字排版优秀；已配齐 GGUF Q4 主模型 + T5 Q4 + CLIP + VAE（总计 9.56 GiB），Colab T4 可直接流畅跑。",
+      "style_tag": "写实 / 4步极速",
+      "recommended_vram_gb": 12,
+      "recommended_ram_gb": 12,
+      "platforms": [
+        "colab:gpu",
+        "kaggle:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "quantization": "GGUF Q4_K_S + T5 Q4_K_M",
+      "steps": 4,
+      "cfg": 1,
+      "sampler": "euler",
+      "scheduler": "simple",
+      "notes": "全部采用无门禁开源镜像权重，无需申请 HF Token；T4 15G 显存下 4 步出图极快。",
+      "files": [
+        {
+          "filename": "unet/flux1-schnell-Q4_K_S.gguf",
+          "size": 6783943712,
+          "sha256": "4fd16477b3a5296d0cf722c4b92a9fd7f30d09ac7495826e4465d8de9c9fd973",
+          "url": "https://huggingface.co/city96/FLUX.1-schnell-gguf/resolve/f495746ed9c5efcf4661f53ef05401dceadc17d2/flux1-schnell-Q4_K_S.gguf"
+        },
+        {
+          "filename": "clip/t5-v1_1-xxl-encoder-Q4_K_M.gguf",
+          "size": 2896123072,
+          "sha256": "6be2b0b7e2de7cf2919340c88cb802a103a997ce46c53131cec91958c1db1af4",
+          "url": "https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q4_K_M.gguf"
+        },
+        {
+          "filename": "clip/clip_l.safetensors",
+          "size": 246144152,
+          "sha256": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors"
+        },
+        {
+          "filename": "vae/ae.safetensors",
+          "size": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+          "url": "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/5b072540ef86570fecb8249c505f23d5bdeb88cd/split_files/vae/ae.safetensors"
+        }
+      ]
+    },
+    "flux1-dev-q4": {
+      "id": "flux1-dev-q4",
+      "title": "FLUX.1-dev Q4 · 高质感写实与复杂构图",
+      "description": "写实质感、皮肤纹理与复杂提示词理解更强的 FLUX.1-dev GGUF Q4 套装（总计 9.58 GiB），15G T4 / 24G L4 均可运行。",
+      "style_tag": "写实 / 高细节",
+      "recommended_vram_gb": 12,
+      "recommended_ram_gb": 12,
+      "platforms": [
+        "colab:gpu",
+        "kaggle:gpu",
+        "amd:gpu",
+        "local:any"
+      ],
+      "quantization": "GGUF Q4_K_S + T5 Q4_K_M",
+      "steps": 20,
+      "cfg": 1,
+      "sampler": "euler",
+      "scheduler": "simple",
+      "notes": "与 FLUX.1-schnell 共用 T5 / CLIP / VAE，已下过 schnell 的机器只需再下主权重即可。",
+      "files": [
+        {
+          "filename": "unet/flux1-dev-Q4_K_S.gguf",
+          "size": 6805988640,
+          "sha256": "75bb19459b5240c9f373b5af527584af15b675867fa142efadf7478d6abbf62b",
+          "url": "https://huggingface.co/city96/FLUX.1-dev-gguf/resolve/3c60ac659f4b1f2ab3ca8bd4488272069b36a148/flux1-dev-Q4_K_S.gguf"
+        },
+        {
+          "filename": "clip/t5-v1_1-xxl-encoder-Q4_K_M.gguf",
+          "size": 2896123072,
+          "sha256": "6be2b0b7e2de7cf2919340c88cb802a103a997ce46c53131cec91958c1db1af4",
+          "url": "https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/005a6ea51a7d0b84d677b3e633bb52a8c85a83d9/t5-v1_1-xxl-encoder-Q4_K_M.gguf"
+        },
+        {
+          "filename": "clip/clip_l.safetensors",
+          "size": 246144152,
+          "sha256": "660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd",
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5/clip_l.safetensors"
+        },
+        {
+          "filename": "vae/ae.safetensors",
+          "size": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+          "url": "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/5b072540ef86570fecb8249c505f23d5bdeb88cd/split_files/vae/ae.safetensors"
+        }
+      ]
+    },
+    "moss-image-int8": {
+      "id": "moss-image-int8",
+      "title": "MOSS-Image INT8 · 原生中文 8 步生图",
+      "description": "项目原生中文生图套装（MOSS SFT INT8 + 千问 3.5 9B 编码器 + Flux2 VAE + 8 步加速 LoRA，总计 15.83 GiB），直接写中文即可精准构图。",
+      "style_tag": "中文直出 / 原生工作流",
+      "recommended_vram_gb": 16,
+      "recommended_ram_gb": 16,
+      "platforms": [
+        "amd:gpu",
+        "colab:gpu",
+        "kaggle:gpu",
+        "local:any"
+      ],
+      "manifest": "huggingface",
+      "model_paths": [
+        "diffusion_models/moss_image_sft_int8_convrot.safetensors",
+        "text_encoders/qwen3.5_9b_int8_convrot.safetensors",
+        "vae/flux2-vae_small.safetensors",
+        "loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors"
+      ],
+      "dataset": "Hugging Face: Comfy-Org/MOSS-Image + mossloras/moss-image-lora-archive",
+      "quantization": "INT8 ConvRot",
+      "steps": 8,
+      "cfg": 1,
+      "sampler": "euler",
+      "scheduler": "simple",
+      "notes": "推荐 24 GB 显存（L4 / 4090）或 48 GB AMD 流畅运行；Colab 免费 T4 因系统内存仅 12.7 GB，加载 9.1 GB 文本编码器时容易偏紧。"
+    }
+  }
+}

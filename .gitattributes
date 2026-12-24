@@ -1,0 +1,12 @@
+*.sh text eol=lf
+*.command text eol=lf
+**/gradlew text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Historical investigations and handoff notes are not runtime dependencies.
+/scripts/legacy export-ignore
+/scripts/cancel_kernel.py export-ignore
+/docs/archive export-ignore
+/docs/GEMINI_REVIEW_CHECKLIST.md export-ignore
+/docs/GEMINI_REVIEW_HANDOVER.md export-ignore

@@ -1,0 +1,18 @@
+{
+  "title": "MOSS Image 6LoRA 8-Step DMD Models",
+  "id": "your-username/moss-image-6lora-8step-dmd-models",
+  "licenses": [
+    {
+      "name": "other"
+    }
+  ],
+  "subtitle": "MOSS-Image + PornMaster checkpoint, Qwen3.5 text encoder, FLUX2 VAE, 6 LoRAs",
+  "description": "ComfyUI model bundle for the workflow `MOSS_6LoRA_8步DMD_推荐组合.json`.\n\nLayout mirrors ComfyUI/model dirs so it can be symlinked straight in:\n\n```\nmoss-models/\n  diffusion_models/Moss-大师pornmasterMoss_v1_int8_convrot.safetensors\n  text_encoders/qwen3.5_9b_int8_convrot.safetensors\n  vae/flux2-vae_small.safetensors\n  loras/MOSS_DMD_8STEP_QKV_FORGE_FIX.safetensors\n  loras/moss_anima_pure_text_slider_rank16.safetensors\n  loras/MOSS_35mm_film_style_v2_000000552.safetensors\n  loras/细节增强.safetensors\n  loras/moss_age_silder_rank2.safetensors\n  loras/MOSS_Pretty_AsiaFace_Slider.safetensors\n```\n\nUse: add as a dataset source to a notebook, then symlink each subdir into `ComfyUI/models/`.\n\nProvenance: Civitai model versions 3413227 / 3422966 / 3414043 / 3449403 / 3412961 / 3414383 / 3467697, plus HuggingFace `Comfy-Org/MOSS-Image`. All files SHA256-verified against the publisher manifest.",
+  "keywords": [
+    "moss",
+    "comfyui",
+    "lora",
+    "text-to-image",
+    "diffusion"
+  ]
+}

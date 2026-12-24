@@ -1,0 +1,83 @@
+/* The Worker build adds cloudflare.css for the shared navigation and theme. */
+#setupForm p, #storageState, #setupMessage { color:var(--muted); font-size:13px; }
+#setupForm p:not(:empty) { margin-top:7px; }
+#setupForm a { color:var(--brand); text-underline-offset:3px; }
+#setupForm code { font:13px/1.6 var(--mono); color:var(--txt); }
+.setup-providers, .setup-hardware {
+  display:grid;
+  grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);
+  gap:32px;
+}
+.setup-providers { padding-block:24px; }
+.setup-providers>section { padding-right:32px; border-right:1px solid var(--line); }
+.setup-models, .setup-gpu, .setup-save { padding-top:20px; border-top:1px solid var(--line); }
+.setup-models { margin-top:20px; }
+.setup-title { display:flex; align-items:center; justify-content:space-between; gap:6px 12px; flex-wrap:wrap; }
+.setup-title span { font-size:13px; color:var(--muted); }
+.setup-title .ready { color:var(--brand); font-weight:600; }
+.setup-state { display:inline-flex; align-items:center; gap:7px; }
+.setup-state::before { content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
+.setup-oauth, #colabAccountsBox { margin-top:14px; }
+#colabAccountsBox { padding-bottom:10px; border-bottom:1px solid var(--line-soft); }
+#colabAccountsList .setup-btn-row { margin:0; }
+#colabAccountsList span { flex:1 1 180px; min-width:0; }
+#colabAccountsList button { font-size:13px; padding:6px 10px; }
+.setup-field { display:block; font-size:14px; font-weight:600; margin-top:14px; }
+#setupForm :is(input:not([type="checkbox"]), select, textarea) {
+  display:block;
+  width:100%; min-width:0; max-width:100%; min-height:42px;
+  margin-top:7px; padding:9px 12px;
+  border:1px solid var(--line); border-radius:8px;
+  font:400 14px/1.5 var(--font);
+  background:var(--card); color:var(--txt);
+}
+#setupForm :is(input, textarea)::placeholder { opacity:1; color:var(--dim); }
+#setupForm :is(input, select):disabled { color:var(--muted); background:var(--raise); cursor:not-allowed; }
+#setupForm textarea { resize:vertical; }
+#setupForm input[type="file"] { padding:4px; background:var(--field); text-overflow:ellipsis; }
+#setupForm input::file-selector-button {
+  background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:6px;
+  margin-right:10px; padding:7px 12px; cursor:pointer; font:600 13px var(--font);
+}
+#setupForm input::file-selector-button:hover { border-color:var(--brand); }
+.setup-check { display:flex; align-items:center; gap:9px; margin-top:8px; min-height:32px; cursor:pointer; }
+.setup-check input { flex:none; margin:0; width:18px; height:18px; accent-color:var(--brand); cursor:pointer; }
+#setupForm details { margin-top:8px; }
+#setupForm details details { margin-top:0; }
+#setupForm summary { cursor:pointer; padding-block:7px; color:var(--muted); font-size:13px; }
+#setupForm summary:hover, #setupForm details[open]>summary { color:var(--brand); }
+#colabClientDetails .setup-field { margin-top:2px; font-size:13px; }
+.setup-command {
+  display:block; margin-block:8px; padding:12px; border-radius:8px;
+  background:var(--field); border:1px solid var(--line-soft); white-space:pre-wrap;
+}
+.setup-btn-row, .setup-save, .setup-options { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.setup-btn-row { margin-top:12px; }
+.setup-btn-row>* { min-width:0; max-width:100%; }
+#setupForm #colabExportPassword { flex:1 1 180px; margin:0; }
+#setupForm .setup-feedback:not(:empty) { color:var(--txt); }
+.setup-options { gap:0 26px; margin-block:10px 22px; }
+.setup-save { gap:12px 20px; }
+.setup-save a { display:inline-flex; align-items:center; min-height:44px; text-decoration:none; }
+.setup-save a:hover { text-decoration:underline; }
+#saveSetup { min-width:134px; min-height:44px; }
+#setupMessage { flex:1 1 180px; }
+#setupMessage:empty { display:none; }
+
+@media (max-width:860px) {
+  .setup-providers { grid-template-columns:minmax(0,1fr); gap:20px; padding-block:18px; }
+  .setup-providers>section { padding:0 0 16px; border-right:0; border-bottom:1px solid var(--line); }
+  .setup-hardware { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+  #setupForm :is(input:not([type="checkbox"],[type="file"]), select, textarea) { font-size:16px; }
+  #setupForm input::file-selector-button { min-height:38px; }
+  #setupForm summary { padding-block:11px; }
+  #setupForm details { margin-top:4px; }
+  .setup-options { display:grid; gap:0; }
+  .setup-check { min-height:44px; margin-top:2px; }
+}
+@media (max-width:540px) {
+  .setup-hardware { grid-template-columns:minmax(0,1fr); gap:0; }
+  .setup-btn-row>button, .setup-btn-link { flex:1 1 auto; }
+  #setupForm #colabExportPassword { flex-basis:100%; }
+  #setupMessage { flex-basis:100%; }
+}
