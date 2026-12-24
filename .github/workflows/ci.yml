@@ -155,9 +155,12 @@ jobs:
           cache-dependency-path: |
             mobile/android/**/*.gradle
             mobile/android/gradle/wrapper/gradle-wrapper.properties
-      - name: Install Android SDK components
+      - name: Ensure Android SDK components are installed
         shell: bash
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
       - run: npm --prefix mobile ci
       - run: npm --prefix mobile run sync
       - name: Compile debug APK
